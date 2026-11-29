@@ -1,1 +1,9 @@
+pluginManagement {
+    repositories {
+        // Maven Central's Google Cloud mirror keeps hosted builds off the shared throttled endpoint.
+        maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = 'backend'
