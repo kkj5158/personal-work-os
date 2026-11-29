@@ -2,6 +2,11 @@ import type { ArchivePeriod, Challenge, ChecklistItem, DailyRecord, DietData, We
 import { isActiveOn } from "@/lib/checklist-core/stats";
 export const today = () => new Intl.DateTimeFormat("sv-SE", {timeZone:"Asia/Seoul"}).format(new Date());
 export function addDays(date:string,n:number) { const d=new Date(date+"T00:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
+export function isDietDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
 export function weekStart(date:string) {return addDays(date,-((new Date(date+"T00:00:00Z").getUTCDay()+6)%7));}
 export const monthStart=(date:string)=>date.slice(0,7)+"-01";
 export function monthEnd(date:string) {const d=new Date(date+"T00:00:00Z");return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).toISOString().slice(0,10);}

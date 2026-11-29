@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type PointerEvent } from "react";
 import type { DietData, ReferenceBand, ReferenceLine } from "@/lib/diet/types";
 import { weightAnalytics } from "@/lib/diet/weightAnalytics";
 import "./home-chart.css";
@@ -9,10 +9,12 @@ type Series = { id?: string; name: string; color: string; values: (number | null
 type Marker = { id: string; date: string; value: number; label: string; color: string };
 const fmt = (n: number) => Number(n.toFixed(2)).toLocaleString("ko-KR");
 
-export function SeriesChart({ dates, series, lines = [], bands = [], unit = "", bar = false, markers = [] }: {
-  dates: string[]; series: Series[]; lines?: ReferenceLine[]; bands?: ReferenceBand[]; unit?: string; bar?: boolean; markers?: Marker[];
+export function SeriesChart({ dates, series, lines = [], bands = [], unit = "", bar = false, markers = [], onZoom }: {
+  dates: string[]; series: Series[]; lines?: ReferenceLine[]; bands?: ReferenceBand[]; unit?: string; bar?: boolean; markers?: Marker[]; onZoom?: (from: string, to: string) => void;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
+  const drag = useRef<number | null>(null);
+  const [brush, setBrush] = useState<[number, number] | null>(null);
   const visibleLines = lines.filter(line => line.visible && Number.isFinite(line.value));
   const visibleBands = bands.filter(band => band.visible && Number.isFinite(band.min) && Number.isFinite(band.max) && band.min < band.max);
   const plottedMarkers = markers.filter(marker => dates.includes(marker.date) && Number.isFinite(marker.value));
@@ -28,6 +30,13 @@ export function SeriesChart({ dates, series, lines = [], bands = [], unit = "", 
   const x = (i: number) => left + (bar ? (i + .5) / Math.max(1, dates.length) : dates.length > 1 ? i / (dates.length - 1) : .5) * plotWidth;
   const y = (value: number) => top + (max - value) / (max - min || 1) * plotHeight;
   const dateTicks = Array.from(new Set(Array.from({ length: Math.min(7, dates.length) }, (_, i) => Math.round(i * (dates.length - 1) / Math.max(1, Math.min(7, dates.length) - 1)))));
+  function pointerIndex(event: PointerEvent<SVGSVGElement>, inside = false) {
+    const transform = event.currentTarget.getScreenCTM();
+    if (!transform || dates.length < 2) return null;
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
+    if (inside && (point.x < left || point.x > width - right || point.y < top || point.y > height - bottom)) return null;
+    return Math.min(dates.length - 1, Math.max(0, Math.round((point.x - left) / plotWidth * (dates.length - 1))));
+  }
   const activeIndex = selected != null && selected < dates.length ? selected : null;
   const makePath = (s: Series) => {
     let open = false;
@@ -47,7 +56,29 @@ export function SeriesChart({ dates, series, lines = [], bands = [], unit = "", 
     </div>
     {dates.length === 0 || extent.length === 0 ? <div className="diet-chart-empty">선택한 기간에 표시할 기록이 없습니다.</div> : <>
       <div className="diet-chart-scroll">
-        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${series.map(s => s.name).join(", ")} 추이 (${unit})`}>
+        <svg
+          onPointerDown={event => {
+            if (!onZoom || event.pointerType !== "mouse" || event.button !== 0) return;
+            const index = pointerIndex(event, true);
+            if (index === null) return;
+            drag.current = index;
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={event => {
+            if (drag.current === null) return;
+            const index = pointerIndex(event);
+            if (index !== null) setBrush([Math.min(index, drag.current), Math.max(index, drag.current)]);
+          }}
+          onPointerCancel={() => { drag.current = null; setBrush(null); }}
+          onPointerUp={event => {
+            if (drag.current === null) return;
+            const start = drag.current;
+            const end = pointerIndex(event);
+            drag.current = null;
+            setBrush(null);
+            if (end !== null && start !== end) onZoom?.(dates[Math.min(start, end)], dates[Math.max(start, end)]);
+          }}
+          viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${series.map(s => s.name).join(", ")} 추이 (${unit})`}>
           <text x={left} y={14} className="diet-chart-axis">{unit}</text>
           {visibleBands.map(band => <g key={band.id}>
             <rect x={left} y={y(band.max)} width={plotWidth} height={y(band.min) - y(band.max)} fill={band.color} opacity={.1} />
@@ -65,6 +96,8 @@ export function SeriesChart({ dates, series, lines = [], bands = [], unit = "", 
           {plottedMarkers.map(marker => <path key={marker.id} d={`M${x(dates.indexOf(marker.date))},${y(marker.value) - 6} l6,6 -6,6 -6,-6 Z`} fill="white" stroke={marker.color} strokeWidth={2}><title>{`${marker.date} · ${marker.label}: ${fmt(marker.value)} ${unit}`}</title></path>)}
           {dateTicks.map(i => <text key={i} x={x(i)} y={height - 13} textAnchor="middle" className="diet-chart-axis">{dates[i].slice(5).replaceAll("-", "/")}</text>)}
           {activeIndex != null && <line x1={x(activeIndex)} x2={x(activeIndex)} y1={top} y2={height - bottom} stroke="#a7b2c2" strokeDasharray="3 3" />}
+          {brush && <rect x={x(brush[0])} width={x(brush[1]) - x(brush[0])} y={top} height={plotHeight}
+            fill="#6fa3df" opacity={.22} pointerEvents="none"/>}
           {dates.map((date, i) => <rect key={date} x={Math.max(left, x(i) - plotWidth / Math.max(1, dates.length - (bar ? 0 : 1)) / 2)} y={top} width={Math.min(plotWidth / Math.max(1, dates.length - (bar ? 0 : 1)), width - right - Math.max(left, x(i) - plotWidth / Math.max(1, dates.length - (bar ? 0 : 1)) / 2))} height={plotHeight} fill="transparent" tabIndex={0} role="button" aria-label={`${date}: ${series.map(s => `${s.name} ${s.values[i] == null ? "미입력" : `${fmt(s.values[i]!)} ${unit}`}`).join(", ")}`} onMouseEnter={() => setSelected(i)} onMouseLeave={() => setSelected(null)} onFocus={() => setSelected(i)} onBlur={() => setSelected(null)} onClick={() => setSelected(i)} onKeyDown={e => { if (e.key === "Escape") setSelected(null); }} />)}
         </svg>
       </div>

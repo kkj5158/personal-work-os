@@ -9,7 +9,7 @@ const page={limit:integer(1,100,50),offset:integer(0,10000,0)};
 const definitions=[
  ['get_sleep_context',{timezone:{type:'string',enum:['Asia/Seoul']}}],
  ['get_recovery_context',{timezone:{type:'string',enum:['Asia/Seoul']}}],
- ['get_diet_context',period],['get_diet_daily_context',period],['get_diet_progress_context',period],
+ ['get_diet_context',period],['get_diet_daily_context',period],['get_diet_progress_context',period],['get_diet_strategy_context',period],
  ['get_calendar_context',period],['get_work_records_context',period],['get_checklist_catalog_context',{}],
  ['get_checklist_records_context',period],
  ['get_workflow_projects_context',{...page,status:{type:'string',enum:['READY','ACTIVE','PAUSED','DONE']}}],

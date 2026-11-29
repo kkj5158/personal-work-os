@@ -4,6 +4,7 @@ import React,{act} from "react";
 import {createRoot} from "react-dom/client";
 import {JSDOM} from "jsdom";
 import Record from "./Record";
+import DietChecklist from "./DietChecklist";
 import type {CheckChange,DietStore,Importance} from "@/lib/diet/types";
 import {addDays,checklistStats,today} from "@/lib/diet/model";
 
@@ -17,7 +18,7 @@ test("independent filters, shared checklist grid, numeric records untouched, arc
  const store:DietStore={data:{days:[],checks:[],goals:[],milestones:[],challenges:[],settings:{},items:[...items,{...items[0],id:"9",title:"archived-item",active:false}],archivePeriods:[{itemId:"9",archivedOn:today(),restoredOn:null}]},busy:false,error:"",save:noop,remove:async(_,id)=>{deleted.push(id);},restore:async id=>{restored.push(id);},saveDay:async day=>{days.push(day);},saveCheck:noop,saveChecks:async changes=>{batches.push(changes);},saveSettings:noop,reorder:noop,reorderHome:noop};
  const root=createRoot(document.getElementById("root")!);
  const button=(label:string)=>{const b=document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)??[...document.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent===label);assert.ok(b,label);return b;};
- await act(()=>root.render(<Record store={store}/>));
+ await act(()=>root.render(<><Record store={store}/><DietChecklist store={store}/></>));
  // Numeric and checklist filters stay independent.
  await act(()=>button("수치 OPTIONAL").click());
  assert.equal(button("수치 OPTIONAL").getAttribute("aria-pressed"),"false");
@@ -30,6 +31,8 @@ test("independent filters, shared checklist grid, numeric records untouched, arc
  assert.ok(numeric.textContent?.includes("공복 시간"));assert.ok(!numeric.textContent?.includes("허리둘레"));
  // Shared grid: one full-cell button per cell, no legacy ✓/×/기록 못함 group, no per-cell checkboxes.
  assert.ok(checklist.querySelector('table[aria-label="DIET 체크리스트 기록"]'));
+ assert.equal(button("체크리스트 2주").getAttribute("aria-pressed"),"true");
+ assert.equal(checklist.querySelectorAll("th.ckc-datehead").length,14);
  assert.equal(checklist.querySelectorAll('td input[type="checkbox"]').length,0);
  assert.equal([...checklist.querySelectorAll("td button")].filter(b=>b.textContent==="기록 못함").length,0);
  const cell=checklist.querySelector<HTMLButtonElement>(`[data-cell][aria-label^="${today()} item-CORE"]`)!;

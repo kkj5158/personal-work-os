@@ -21,6 +21,7 @@ public interface ObjectStorage extends AutoCloseable {
     }
     FilePolicy.Verified promoteAndVerify(UUID owner, String stagingKey, String finalKey, FilePolicy.Claim claim);
     SignedTicket presignGet(UUID owner, String finalKey, String displayName);
+    default SignedTicket presignImage(UUID owner, String finalKey, String mime) { throw new StorageFailure(StorageFailure.Code.DISABLED); }
     default void download(UUID owner, String finalKey, long expectedSize, java.io.OutputStream destination) {
         throw new StorageFailure(StorageFailure.Code.DISABLED);
     }

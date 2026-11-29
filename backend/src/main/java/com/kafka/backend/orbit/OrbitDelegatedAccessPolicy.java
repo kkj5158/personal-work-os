@@ -9,7 +9,7 @@ import java.util.stream.Collectors;
 public final class OrbitDelegatedAccessPolicy {
     private final Set<String> clients;
     private static final Set<String> ROUTES=Set.of(
-        "get_sleep_context","get_recovery_context","get_diet_context","get_diet_daily_context","get_diet_progress_context",
+        "get_sleep_context","get_recovery_context","get_diet_context","get_diet_daily_context","get_diet_progress_context","get_diet_strategy_context",
         "get_calendar_context","get_work_records_context","get_checklist_catalog_context","get_checklist_records_context",
         "get_workflow_projects_context","get_workflow_tasks_context","get_workflow_day_context","get_workflow_plan_context",
         "get_workflow_waiting_context","get_money_overview_context","get_money_transactions_context","get_money_accounts_context",

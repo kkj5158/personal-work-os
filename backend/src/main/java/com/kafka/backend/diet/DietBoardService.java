@@ -23,7 +23,7 @@ public class DietBoardService {
     public DietBoardService(JdbcTemplate db,CurrentUserProvider users){this.db=db;this.users=users;}
     private UUID owner(){return users.getCurrentUserId();}
     // Serialize only this owner's Phase 2 writes, without touching Phase 1 records.
-    private void lock(){db.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))","diet-board:"+owner());}
+    void lock(){db.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))","diet-board:"+owner());}
     private static void require(boolean ok,String message){if(!ok)throw new InvalidRequestException(message);}
     private static String text(String value,int max,boolean required){String s=Objects.requireNonNullElse(value,"").trim();require(s.length()<=max&&(!required||!s.isEmpty()),"텍스트 길이와 필수 항목을 확인하세요.");return s;}
     private String table(String kind){return switch(kind){case "sections"->"diet_gallery_sections";case "columns"->"diet_gallery_columns";case "blocks"->"diet_gallery_blocks";case "identities"->"diet_identity_blocks";default->throw new InvalidRequestException("잘못된 항목입니다.");};}
@@ -93,6 +93,6 @@ public class DietBoardService {
         lock();String table=table(kind);owned(table,id);
         if(kind.equals("columns"))require(db.queryForObject("select count(*) from diet_gallery_columns where owner_id=? and section_id=(select section_id from diet_gallery_columns where owner_id=? and id=?)",Integer.class,owner(),owner(),id)>1,"섹션에는 열이 하나 이상 필요합니다.");
         db.update("delete from "+table+" where owner_id=? and id=?",owner(),id);
-        db.update("delete from journal_media m where diet_owner_id=? and not exists(select 1 from diet_gallery_blocks b where b.media_id=m.id) and not exists(select 1 from diet_camera_media c where c.image_ref=m.id)",owner());
+        db.update("delete from journal_media m where diet_owner_id=? and not exists(select 1 from diet_gallery_blocks b where b.media_id=m.id) and not exists(select 1 from diet_camera_media c where c.image_ref=m.id) and not exists(select 1 from diet_presentation_images p where p.media_id=m.id)",owner());
     }
 }

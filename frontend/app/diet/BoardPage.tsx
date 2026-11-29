@@ -22,7 +22,7 @@ function DropColumn({column,children}:{column:Column;children:ReactNode}){
  const {setNodeRef,isOver}=useDroppable({id:`drop:${column.id}`,data:{kind:"drop",parentId:column.id}});
  return <div ref={setNodeRef} className={`db-blocks ${isOver?"db-over":""}`}>{children}</div>;
 }
-function PrivateImage({id}:{id:string}){
+export function PrivateImage({ id, inline = false }: { id: string; inline?: boolean }){
  const [url,setUrl]=useState(""),[failed,setFailed]=useState(false),[attempt,setAttempt]=useState(0);
  useEffect(()=>{let live=true,objectUrl="";const abort=new AbortController();
   void (async()=>{try{const client=createSupabaseBrowserClient();const session=client?(await client.auth.getSession()).data.session:null;
@@ -30,10 +30,11 @@ function PrivateImage({id}:{id:string}){
    if(!response.ok)throw new Error();objectUrl=URL.createObjectURL(await response.blob());if(live)setUrl(objectUrl);else URL.revokeObjectURL(objectUrl);
   }catch{if(live)setFailed(true);}})();return()=>{live=false;abort.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
  },[id,attempt]);
+ if(failed&&inline)return <small>사진 불러오기 실패</small>;
  if(failed)return <button onClick={()=>{setFailed(false);setAttempt(a=>a+1);}}>이미지 다시 불러오기</button>;
  // Authenticated blobs use the shared private media store, not a public image URL.
  // eslint-disable-next-line @next/next/no-img-element
- return url?<img src={url} alt="갤러리 이미지" draggable={false}/>:<p>이미지 불러오는 중…</p>;
+ return url?<img src={url} alt="갤러리 이미지" draggable={false}/>:<span>이미지 불러오는 중…</span>;
 }
 export default function BoardPage({mode}:{mode:"gallery"|"identity"}){
  const store=useBoard(),{data,busy,loading}=store;

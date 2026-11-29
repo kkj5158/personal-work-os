@@ -34,7 +34,7 @@ export function DietChecklist({ store, date, readonly }: { store: DietStore; dat
   }, [readonly, data]);
   const summary = checklistStats(data, items.map(i => i.id), date, date, true);
   return <>
-    <div className="diet-dashboard-section-title"><h4>오늘의 체크리스트</h4><span>{summary.success} / {summary.eligible} 완료 · {summary.rate == null ? "집계 대기" : `${Math.round(summary.rate)}%`}</span>{mutations.saving && <small role="status">저장 중…</small>}<a href={`/diet/record?date=${date}`}>체크리스트 관리 ↗</a></div>
+    <div className="diet-dashboard-section-title"><h4>오늘의 체크리스트</h4><span>{summary.success} / {summary.eligible} 완료 · {summary.rate == null ? "집계 대기" : `${Math.round(summary.rate)}%`}</span>{mutations.saving && <small role="status">저장 중…</small>}<a href={`/diet/checklist?date=${date}`}>체크리스트 관리 ↗</a></div>
     {summary.rate != null && <progress aria-label="체크리스트 성공률" value={summary.rate} max={100}/>}
     <ChecklistGrid singleDay label={`${date} DIET 체크리스트`} groups={IMPORTANCES.map(importance => ({ id: importance, label: importance, rows: items.filter(i => i.importance === importance).sort((a, b) => a.sortOrder - b.sortOrder).map(i => ({ id: i.id, label: i.title })) })).filter(g => g.rows.length)} dates={[{ date }]} today={today()} mutations={mutations} availability={availability}/>
     {mutations.error && <div role="alert">{mutations.error}<button onClick={mutations.retry}>재시도</button><button onClick={mutations.clearError}>확인</button></div>}

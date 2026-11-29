@@ -9,7 +9,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 class LogHeaders extends OncePerRequestFilter {
   @Override
   protected boolean shouldNotFilter(HttpServletRequest r) {
-    return !r.getRequestURI().startsWith("/api/log/");
+    var path = r.getRequestURI().substring(r.getContextPath().length());
+    return !path.startsWith("/api/log/") && !path.startsWith("/api/diet/log/");
   }
 
   @Override

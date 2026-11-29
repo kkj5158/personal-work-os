@@ -16,7 +16,12 @@ class LogMaintenance {
   }
 
   @Scheduled(fixedDelayString = "${LOG_CLEANUP_DELAY_MS:3600000}")
-  void cleanup() {
+  void cleanup() { cleanup(s); }
+
+  @Scheduled(fixedDelayString = "${LOG_CLEANUP_DELAY_MS:3600000}")
+  void cleanupDiet() { cleanup(s.dietScope()); }
+
+  private void cleanup(LogService s) {
     if (!s.storage.objects.enabled()) return;
     for (var row :
         s.db.queryForList(

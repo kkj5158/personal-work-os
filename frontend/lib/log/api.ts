@@ -56,15 +56,17 @@ export type Feed = {
   total: number;
   stats: Stats;
 };
-export const profilePath = (id: string) =>
-  `/api/log/profiles/${encodeURIComponent(id)}`;
+export type LogScope = "blog" | "diet";
+export const logBase = (scope: LogScope) => scope === "diet" ? "/api/diet/log" : "/api/log";
+export const profilePath = (id: string, scope: LogScope = "blog") =>
+  `${logBase(scope)}/profiles/${encodeURIComponent(id)}`;
 export const logRequest = <T>(
   owner: string,
   path: string,
   method = "GET",
   body?: unknown,
 ) => apiClient.scoped<T>(owner, path, method, body);
-export const loadState = () => apiClient.get<State>("/api/log/state");
+export const loadState = (scope: LogScope = "blog") => apiClient.get<State>(logBase(scope) + "/state");
 
 /** Callers retain the same create ID until BOTH acknowledgements arrive. A draft read failure is safely replayable. */
 export async function publishDraft(
@@ -76,8 +78,9 @@ export async function publishDraft(
     images: string[];
     draftRevision: number;
   },
+  scope: LogScope = "blog",
 ) {
-  const base = profilePath(profile);
+  const base = profilePath(profile, scope);
   const post = await logRequest<Post>(owner, `${base}/posts`, "POST", payload);
   const draft = await logRequest<Draft>(owner, `${base}/draft`);
   return { post, draft };
@@ -87,6 +90,7 @@ export async function imageBlob(
   owner: string,
   profile: string,
   id: string,
+  scope: LogScope = "blog",
 ): Promise<Blob> {
   const supabase = createSupabaseBrowserClient();
   const session = supabase
@@ -95,7 +99,7 @@ export async function imageBlob(
   if (isAuthRequired() && session?.user.id !== owner)
     throw new ApiError(401, "로그인 사용자가 바뀌었습니다.");
   const response = await fetch(
-    `${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8080"}${profilePath(profile)}/images/${encodeURIComponent(id)}`,
+    `${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8080"}${profilePath(profile, scope)}/images/${encodeURIComponent(id)}`,
     {
       headers: session
         ? { Authorization: `Bearer ${session.access_token}` }
@@ -117,6 +121,7 @@ export async function uploadImage(
     phase?: (phase: UploadPhase) => void;
     signal?: AbortSignal;
     maxBytes?: number;
+    scope?: LogScope;
   } = {},
 ): Promise<string> {
   options.phase?.("validating");
@@ -139,7 +144,7 @@ export async function uploadImage(
     url: string;
     headers: Record<string, string>;
     ready?: boolean;
-  }>(owner, `${profilePath(profile)}/images`, "POST", {
+  }>(owner, `${profilePath(profile, options.scope)}/images`, "POST", {
     id: options.id ?? crypto.randomUUID(),
     name: `photo.${extension}`,
     sizeBytes: file.size,
@@ -156,7 +161,7 @@ export async function uploadImage(
     throw new ApiError(401, "로그인 사용자가 바뀌었습니다.");
   options.phase?.("uploading");
   const put = await fetch(
-    `${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8080"}${profilePath(profile)}/images/${ticket.id}/bytes`,
+    `${process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8080"}${profilePath(profile, options.scope)}/images/${ticket.id}/bytes`,
     {
       method: "PUT",
       headers: {
@@ -174,7 +179,7 @@ export async function uploadImage(
   options.phase?.("finalizing");
   await logRequest(
     owner,
-    `${profilePath(profile)}/images/${ticket.id}/complete`,
+    `${profilePath(profile, options.scope)}/images/${ticket.id}/complete`,
     "POST",
     {},
   );

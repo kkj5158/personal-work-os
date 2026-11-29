@@ -1,4 +1,6 @@
 "use client";
+import { useLogScope, LogScopeContext } from "@/lib/log/scope";
+import { DietThreadsProvider, useDietThreads } from "../diet/DietThreads";
 import {
   useCallback,
   useEffect,
@@ -13,6 +15,7 @@ import {
   loadState,
   logRequest,
   profilePath,
+  type LogScope,
   publishDraft,
   type Draft,
   type Feed,
@@ -83,9 +86,12 @@ function Timeline({
   settings: () => Promise<void>;
   notify: (message: string) => void;
 }) {
+  const scope = useLogScope();
+  const threads = useDietThreads();
+  const [crossPost, setCrossPost] = useState(false);
   const owner = state.ownerId,
     pid = profile.id,
-    base = profilePath(pid);
+    base = profilePath(pid, scope);
   const [view, setView] = useState("profile"),
     [tab, setTab] = useState("threads"),
     [query, setQuery] = useState(""),
@@ -378,21 +384,32 @@ function Timeline({
     setTab("threads");
     setTimeout(() => void refreshRef.current(), 0);
   }
-  async function publish() {
+  function publish() {
     if (publishingRef.current || attachments.blocked) return;
+    if (crossPost && threads?.connected) {
+      threads.open({ owner, profile: pid, text: draftRef.current.text, images: draftRef.current.images,
+        privatePost: publishPrivate });
+      return;
+    }
+    void publishPrivate();
+  }
+
+  async function publishPrivate(): Promise<Post | null> {
+    if (publishingRef.current || attachments.blocked) return null;
     publishingRef.current = true;
     setPublishing(true);
     setError("");
     try {
-      if (!(await saveDraft())) return;
+      if (!(await saveDraft())) return null;
       const payload = {
         id: postId.current,
         text: draftRef.current.text,
         images: draftRef.current.images,
         draftRevision: draftRef.current.revision,
       };
-      const { post, draft: d } = await publishDraft(owner, pid, payload);
-      if (!alive.current) return;
+      const { post, draft: d } = await publishDraft(owner, pid, payload, scope);
+      if (!alive.current) return null;
+      setCrossPost(false);
       postId.current = crypto.randomUUID();
       dirty.current = false;
       draftRef.current = d;
@@ -405,8 +422,10 @@ function Timeline({
       }));
       void refreshRef.current();
       notify("내 기록에 게시했습니다.");
+      return post;
     } catch (e) {
       if (alive.current) setError(errorText(e));
+      return null;
     } finally {
       publishingRef.current = false;
       if (alive.current) setPublishing(false);
@@ -697,6 +716,10 @@ function Timeline({
                         disabled={publishing}
                       />
                     </div>
+                    {threads?.connected && <label className="diet-inline">
+                      <input type="checkbox" checked={crossPost} disabled={publishing}
+                        onChange={event => setCrossPost(event.target.checked)}/> Threads에도 발행
+                    </label>}
                     <div className="compose-tools">
                       <div className="compose-icons">
                         <button
@@ -1162,7 +1185,14 @@ function Settings({
   );
 }
 
-export default function LogApp() {
+export default function LogApp({ scope = "blog" }: { scope?: LogScope }) {
+  return <LogScopeContext.Provider value={scope}>
+    {scope === "diet" ? <DietThreadsProvider><LogSurface key={scope}/></DietThreadsProvider> : <LogSurface key={scope}/>}
+  </LogScopeContext.Provider>;
+}
+
+function LogSurface() {
+  const scope = useLogScope();
   const [state, setState] = useState<State | null>(null),
     [error, setError] = useState(""),
     [manager, setManager] = useState<{ edit?: string } | null>(null),
@@ -1184,7 +1214,7 @@ export default function LogApp() {
   const refresh = useCallback(async () => {
     const seq = ++generation.current;
     try {
-      const result = await loadState();
+      const result = await loadState(scope);
       if (seq !== generation.current) return;
       if (owner.current && owner.current !== result.ownerId) {
         setEpoch((x) => x + 1);
@@ -1198,7 +1228,7 @@ export default function LogApp() {
     } catch (e) {
       if (seq === generation.current) setError(errorText(e));
     }
-  }, []);
+  }, [scope]);
   useEffect(() => {
     const timer = setTimeout(() => void refresh(), 0);
     const supabase = createSupabaseBrowserClient();
@@ -1237,7 +1267,7 @@ export default function LogApp() {
     if (!state || !(await ready())) return;
     const next = await logRequest<State>(
       state.ownerId,
-      `${profilePath(id)}/active`,
+      `${profilePath(id, scope)}/active`,
       "PUT",
     );
     setState(next);
@@ -1251,13 +1281,14 @@ export default function LogApp() {
   }
   async function openSettings() {
     if (!(await ready())) return;
+    if (scope === "diet") { setManager({ edit: state?.activeProfileId ?? undefined }); return; }
     setSettings(true);
   }
   const profile =
     state?.profiles.find((p) => p.id === state.activeProfileId) ??
     state?.profiles[0];
   return (
-    <div className="pos-log page">
+    <div className={scope === "diet" ? "pos-log page pos-log-embedded" : "pos-log page"}>
       <LogSymbols />
       {error && (
         <div className="error-banner" role="alert">
@@ -1289,14 +1320,14 @@ export default function LogApp() {
               <button
                 className="icon-btn"
                 aria-label="LOG 설정"
-                onClick={() => setSettings(true)}
+                onClick={() => void openSettings()}
               >
                 <Icon name="bars" />
               </button>
               <button
                 className="mobile-logo"
                 title="LOG 설정"
-                onClick={() => setSettings(true)}
+                onClick={() => void openSettings()}
               >
                 LOG
               </button>
@@ -1314,7 +1345,7 @@ export default function LogApp() {
                 <button
                   className="icon-btn"
                   title="LOG 설정"
-                  onClick={() => setSettings(true)}
+                  onClick={() => void openSettings()}
                 >
                   <Icon name="more" />
                 </button>
@@ -1348,7 +1379,7 @@ export default function LogApp() {
           activate={activate}
         />
       )}{" "}
-      {state && settings && (
+      {state && settings && scope === "blog" && (
         <Settings
           state={state}
           close={() => setSettings(false)}

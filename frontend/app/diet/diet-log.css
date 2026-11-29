@@ -1,0 +1,24 @@
+.diet-log-layout { display: grid; grid-template-columns: minmax(0, 602px) minmax(300px, 470px); align-items: start; gap: clamp(16px, 3vw, 42px); }
+.diet-log-feed, .diet-log-day { min-width: 0; }
+.diet-log-day { border: 1px solid #dce3ec; border-radius: 8px; padding: 14px; background: #fafbfd; }
+.diet-log-day .diet-record-section { margin: 9px 0; }
+.diet-log-day > a { display: block; margin: 8px 0; }
+.diet-legacy-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diet-log-feed .pos-log-embedded { min-height: 0; }
+.diet-log-feed .pos-log-embedded .center-shell { width: 100%; max-width: 602px; padding: 0; margin: 0; }
+.diet-log-feed .pos-log-embedded .side { position: static; width: 100%; height: auto; padding: 0; display: flex; flex-flow: row wrap; border: 0; }
+.diet-log-feed .pos-log-embedded .side-brand { display: none; }
+.diet-log-feed .pos-log-embedded .side-nav { display: flex; flex-flow: row wrap; gap: 3px; }
+.diet-log-feed .pos-log-embedded .side-bottom { margin: 0; }
+.diet-log-feed .pos-log-embedded .nav-link { width: auto; gap: 4px; }
+.diet-log-feed .pos-log-embedded .nav-link span { display: inline; }
+.diet-log-feed .pos-log-embedded .side-divider { display: none; }
+.diet-log-feed .pos-log-embedded .mobile-header { display: none; }
+.diet-log-feed .pos-log-embedded .fab { position: static; box-shadow: none; }
+@media (max-width: 1000px) { .diet-log-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+
+.diet-threads-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.diet-threads-photos img { width: 100%; aspect-ratio: 1; object-fit: contain; }
+.diet-threads-post { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; font-size: 12px; }
+.diet-log-day .ckc .ckc-asidehead, .diet-log-day .ckc .ckc-aside { min-width: 110px; }
+.diet-log-feed .pos-log-embedded .mobile-nav { position: static; }

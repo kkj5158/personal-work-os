@@ -1,9 +1,11 @@
 "use client";
+import { useLogScope } from "@/lib/log/scope";
 import { useEffect, useRef, useState } from "react";
 import {
   errorText,
   logRequest,
   profilePath,
+  logBase,
   uploadImage,
   type Profile,
   type State,
@@ -21,6 +23,7 @@ export function ProfileEditor({
   done: (profile: Profile) => void;
   cancel: () => void;
 }) {
+  const scope = useLogScope();
   const [name, setName] = useState(profile?.name ?? ""),
     [handle, setHandle] = useState(profile?.handle ?? ""),
     [bio, setBio] = useState(profile?.bio ?? ""),
@@ -46,22 +49,22 @@ export function ProfileEditor({
     setError("");
     try {
       let next = profile
-        ? await logRequest<Profile>(owner, profilePath(id), "PUT", {
+        ? await logRequest<Profile>(owner, profilePath(id, scope), "PUT", {
             name,
             handle,
             bio,
             avatar,
             revision: profile.revision,
           })
-        : await logRequest<Profile>(owner, "/api/log/profiles", "POST", {
+        : await logRequest<Profile>(owner, logBase(scope) + "/profiles", "POST", {
             id: id,
             name,
             handle,
             bio,
           });
       if (!profile && avatarFile) {
-        const image = await uploadImage(owner, next.id, avatarFile);
-        next = await logRequest<Profile>(owner, profilePath(next.id), "PUT", {
+        const image = await uploadImage(owner, next.id, avatarFile, { scope });
+        next = await logRequest<Profile>(owner, profilePath(next.id, scope), "PUT", {
           name,
           handle,
           bio,
@@ -91,7 +94,7 @@ export function ProfileEditor({
     }
     setBusy(true);
     try {
-      setAvatar(await uploadImage(owner, id, value));
+      setAvatar(await uploadImage(owner, id, value, { scope }));
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -210,6 +213,7 @@ export function ProfileManager({
   activate: (id: string) => Promise<void>;
   initialEdit?: string;
 }) {
+  const scope = useLogScope();
   const [editor, setEditor] = useState<string | null>(
       initialEdit ?? (state.profiles.length ? null : "new"),
     ),
@@ -222,7 +226,7 @@ export function ProfileManager({
     try {
       const next = await logRequest<State>(
         state.ownerId,
-        `${profilePath(deleting.id)}/delete`,
+        `${profilePath(deleting.id, scope)}/delete`,
         "POST",
         { revision: deleting.revision, confirm: true },
       );

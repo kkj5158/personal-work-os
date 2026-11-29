@@ -1,4 +1,5 @@
 "use client";
+import { useLogScope } from "@/lib/log/scope";
 import {
   useEffect,
   useLayoutEffect,
@@ -80,16 +81,17 @@ export function PrivateImage({
   onClick?: () => void;
   retryButton?: boolean;
 }) {
+  const scope = useLogScope();
   const [retry, setRetry] = useState(0),
     [result, setResult] = useState<{
       key: string;
       src: string;
       failed: boolean;
     } | null>(null);
-  const key = `${owner}:${profile}:${id}:${retry}`;
+  const key = scope + ":" + `${owner}:${profile}:${id}:${retry}`;
   useEffect(() => {
     let live = true;
-    const image = acquireImage(owner, profile, id);
+    const image = acquireImage(owner, profile, id, scope);
     image.url
       .then((url) => {
         if (live) setResult({ key, src: url, failed: false });
@@ -101,7 +103,7 @@ export function PrivateImage({
       live = false;
       image.release();
     };
-  }, [owner, profile, id, key]);
+  }, [owner, profile, id, key, scope]);
   if (result?.key === key && result.failed && !retryButton)
     return (
       <span className="image-error">
