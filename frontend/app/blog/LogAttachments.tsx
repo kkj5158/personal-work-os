@@ -1,4 +1,5 @@
 "use client";
+import { useLogScope } from "@/lib/log/scope";
 import {
   useEffect,
   useLayoutEffect,
@@ -23,6 +24,7 @@ export function useAttachments(
   limit = DEFAULT_IMAGE_LIMIT,
   maxBytes = MAX_IMAGE_BYTES,
 ) {
+  const scope = useLogScope();
   const [, render] = useState(0),
     changeRef = useRef(change),
     idsRef = useRef(images);
@@ -36,6 +38,7 @@ export function useAttachments(
       (file, id, phase, signal) =>
         uploadImage(owner, profile, file, {
           id,
+          scope,
           phase,
           signal,
           maxBytes: queue.maxBytes,

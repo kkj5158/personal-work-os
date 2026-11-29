@@ -18,7 +18,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Service
 public class LogService {
-  final JdbcTemplate db;
+  final LogDatabase db;
+  private final JdbcTemplate jdbc;
+  private final boolean diet;
   final CurrentUserProvider users;
   final LogStorage storage;
   final TransactionTemplate tx;
@@ -31,15 +33,28 @@ public class LogService {
     return Math.clamp(configuredMaxImagesPerPost, 1, 100);
   }
 
+  @org.springframework.beans.factory.annotation.Autowired
   public LogService(
       JdbcTemplate db,
       CurrentUserProvider users,
       LogStorage storage,
       PlatformTransactionManager manager) {
-    this.db = db;
+    this(db, users, storage, new TransactionTemplate(manager), false, 20);
+  }
+
+  private LogService(JdbcTemplate jdbc, CurrentUserProvider users, LogStorage storage,
+                     TransactionTemplate tx, boolean diet, int maxImages) {
+    this.jdbc = jdbc;
+    this.db = new LogDatabase(jdbc, diet);
     this.users = users;
     this.storage = storage;
-    this.tx = new TransactionTemplate(manager);
+    this.tx = tx;
+    this.diet = diet;
+    this.configuredMaxImagesPerPost = maxImages;
+  }
+
+  LogService dietScope() {
+    return diet ? this : new LogService(jdbc, users, storage, tx, true, configuredMaxImagesPerPost);
   }
 
   UUID owner() {

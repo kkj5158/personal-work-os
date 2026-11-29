@@ -129,6 +129,19 @@ public final class S3ObjectStorage implements ObjectStorage {
             return ticket(signed.url(), signed.signedHeaders(), DOWNLOAD_TTL);
         } catch (RuntimeException ex) { throw new StorageFailure(UNAVAILABLE); }
     }
+    @Override
+    public SignedTicket presignImage(UUID owner, String finalKey, String mime) {
+        key(owner, finalKey, "final");
+        if (!"image/jpeg".equals(mime) && !"image/png".equals(mime)) throw new StorageFailure(INVALID_FILE);
+        try {
+            var ttl = java.time.Duration.ofMinutes(10);
+            var get = GetObjectRequest.builder().bucket(settings.bucket()).key(finalKey)
+                .responseContentDisposition("inline").responseContentType(mime)
+                .responseCacheControl("private, no-store").build();
+            var signed = presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(ttl).getObjectRequest(get).build());
+            return ticket(signed.url(), signed.signedHeaders(), ttl);
+        } catch (RuntimeException ex) { throw new StorageFailure(UNAVAILABLE); }
+    }
     /** Backend proxy path when provider response headers cannot enforce nosniff. Does not close caller's stream. */
     public void download(UUID owner, String finalKey, long expectedSize, OutputStream destination) {
         key(owner,finalKey,"final");

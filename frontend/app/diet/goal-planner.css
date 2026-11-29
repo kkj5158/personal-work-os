@@ -1,0 +1,16 @@
+.diet-goal-planner { width: 100%; max-width: 1220px; margin-inline: auto; }
+.diet-planner-scroll { overflow-x: auto; border: 1px solid #dce3ec; border-radius: 7px; }
+.diet-planner-grid { display: grid; min-width: 460px; }
+.diet-planner-grid.timeline { min-width: 1320px; }
+.diet-planner-weekday { padding: 8px; text-align: center; color: #596b80; background: #f4f7fa; }
+.diet-planner-row { display: grid; grid-column: 1 / -1; min-height: 84px; border-top: 1px solid #dce3ec; padding-bottom: 2px; }
+.diet .diet-planner-date { padding: 5px 7px; text-align: start; display: flex; align-items: flex-start; border: 0; border-radius: 0; border-right: 1px solid #e7edf4; overflow: hidden; user-select: none; }
+.diet .diet-planner-date[data-neighbor] { background: #f8f9fb; color: #7d8897; }
+.diet .diet-planner-date[data-today] { color: #235c9c; font-weight: 750; }
+.diet .diet-planner-date[data-preview] { background: #e3effb; }
+.diet-planner-bar { position: relative; display: flex; margin: 1px 3px; padding-inline: 8px; z-index: 1; min-width: 0; overflow: hidden; border-inline-start: 3px solid; background: #edf3fb; border-radius: 4px; }
+.diet .diet-planner-bar button { flex: 1; min-width: 0; border: 0; background: transparent; text-align: left; font-size: 12px; text-overflow: ellipsis; overflow: hidden; padding: 3px 0; }
+.diet-planner-resize { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
+.diet-planner-resize[data-edge=start] { left: 0; }
+.diet-planner-resize[data-edge=end] { right: 0; }
+@media (pointer: coarse) { .diet-planner-resize { display: none; } }

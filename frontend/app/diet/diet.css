@@ -7,3 +7,33 @@
 /* The embedded header grows when its workspace modules wrap on narrow screens. */
 .diet-refined .note-system-embedded .note-topbar{flex:0 0 auto}
 .diet-refined>.diet{padding-inline:clamp(18px,2vw,36px)}.diet-refined .diet-content-column{max-width:1380px;width:100%;margin-inline:auto;min-width:0}.diet-refined .note-system-embedded{display:block;width:100%;height:auto;min-width:0;min-height:560px;font-size:12px}.diet-refined .note-system-embedded .note-shell{margin-left:0;width:100%;min-width:0}.diet-refined .note-system-embedded .note-topbar{flex-wrap:wrap;gap:6px;padding:8px 10px;height:auto;min-height:44px}.note-embedded-workspace{font-size:12px;white-space:nowrap}.note-embedded-modules{display:flex;gap:4px;flex-wrap:wrap;min-width:0}.diet-refined .note-system-embedded .note-content{min-width:0;padding:12px}.diet-refined .note-system-embedded .daily-feed{max-width:100%}.diet-refined .note-system-embedded button{font-size:12px}.diet-refined .diet-heading{margin-bottom:14px;padding-bottom:10px}@media(max-width:1100px){.diet-refined>.diet{padding-inline:18px}}@media(max-width:760px){.diet-refined>.diet{padding-inline:14px}.diet-refined .note-system-embedded .note-content{padding:8px 0}.diet-refined .note-system-embedded .note-topbar{padding-inline:0}}
+
+/* Keep shared checklist hit targets and navigation while tightening only DIET. */
+.diet-checklist-record .ckc .ckc-rowhead { min-width: 144px; max-width: 200px; padding-inline: 10px !important; overflow-wrap: anywhere; }
+.diet-checklist-record .ckc .ckc-scroll { width: fit-content; max-width: 100%; }
+.diet-checklist-record .ckc .ckc-datehead { width: 46px; min-width: 43px; }
+.diet-checklist-record .ckc .ckc-group th { height: 28px; }
+.diet-check-fortnight .ckc .ckc-datehead:nth-child(9),
+.diet-check-fortnight .ckc .ckc-td:nth-child(9) { border-left: 2px solid #a5b3c4; }
+.diet-mini-calendars { display: grid; grid-template-columns: repeat(auto-fit, minmax(152px, 1fr)); gap: 10px; }
+.diet-mini-calendars article { border: 1px solid #dce3ec; border-radius: 8px; padding: 10px; }
+.diet-mini-calendars h3 { margin: 0; }
+.diet-mini-days { margin-top: 7px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
+.diet-mini-days time { padding-block: 2px; border-radius: 3px; background: #f4f6f9; font-size: 11px; }
+.diet-mini-days time[data-success] { color: #205b39; background: #d9efdf; font-weight: 650; }
+.diet .diet-record-table input::placeholder { color: #748295; }
+.diet .diet-record-table input:not(:placeholder-shown) { color: #203247; font-weight: 650; }
+
+.diet-shell.diet-v1-home-shell > .diet { padding-inline: clamp(14px, 3vw, 44px); }
+.diet-v1-home { max-width: 1520px; margin-inline: auto; }
+.diet-home-calendar-scroll { overflow-x: auto; }
+.diet .diet-home-calendar { min-width: 620px; table-layout: fixed; }
+.diet-home-calendar th, .diet-home-calendar td { padding: 7px; }
+.diet-home-calendar td[data-neighbor] { background: #f8f9fb; color: #758194; }
+.diet-home-calendar td[data-today] { background: #eaf1fa; }
+.diet-home-calendar td > a { display: grid; min-height: 48px; color: inherit; }
+.diet-home-calendar td strong { display: block; font-variant-numeric: tabular-nums; }
+.diet-home-calendar [data-direction="-1"] { color: #247571; }
+.diet-home-calendar [data-direction="1"] { color: #845a36; }
+.diet-week-summary { background: #f5f7fa; }
+@media(max-width: 620px) { .diet-shell > .diet { padding-top: 52px; } }

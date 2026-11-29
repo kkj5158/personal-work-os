@@ -1,2 +1,7 @@
 import DietSystem from "../DietSystem";
-export default function Page(){return <DietSystem/>;}
+import { isDietDate } from "@/lib/diet/model";
+
+export default async function Page({ searchParams }: { searchParams: Promise<{ date?: string | string[] }> }) {
+  const { date } = await searchParams;
+  return <DietSystem initialDate={typeof date === "string" && isDietDate(date) ? date : undefined}/>;
+}

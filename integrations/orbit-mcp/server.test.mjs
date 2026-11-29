@@ -1,8 +1,8 @@
 import {test}from'node:test';
 import assert from'node:assert/strict';
 import {tools,validate,call,dispatch}from'./server.mjs';
-test('exactly 20 read tools and no arbitrary URL/SQL/user selector',()=>{
- assert.equal(new Set(tools.map(t=>t.name)).size,20);
+test('exactly 21 read tools and no arbitrary URL/SQL/user selector',()=>{
+ assert.equal(new Set(tools.map(t=>t.name)).size,21);
  for(const tool of tools){assert.equal(tool.annotations.readOnlyHint,true);assert.equal(tool.inputSchema.additionalProperties,false);validate(tool.name,{});}
  for(const [name,args]of [['query',{}],['get_diet_context',{userId:'a'}],['get_workflow_tasks_context',{limit:101}],['get_diet_context',{from:'2026-01-01'}]])assert.throws(()=>validate(name,args));
  assert.throws(()=>validate('get_diet_context',JSON.parse('{"__proto__":"untrusted"}')));
@@ -23,6 +23,6 @@ test('only approved GET operation, auth in header, and bounded JSON',async()=>{
 });
 test('MCP initialize/list and sanitized errors',async()=>{
  assert.equal((await dispatch({id:1,method:'initialize'})).result.serverInfo.name,'orbit-pos-context-v1');
- assert.equal((await dispatch({id:2,method:'tools/list'})).result.tools.length,20);
+ assert.equal((await dispatch({id:2,method:'tools/list'})).result.tools.length,21);
  assert.equal((await dispatch({id:3,method:'tools/call',params:{name:'sql'}})).result.isError,true);
 });

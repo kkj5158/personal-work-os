@@ -1,4 +1,6 @@
 "use client";
+import { useLogScope } from "@/lib/log/scope";
+import { ThreadsPostControl } from "../diet/DietThreads";
 import {
   useCallback,
   useEffect,
@@ -70,6 +72,7 @@ export function ReplyCard({
   refresh: () => void;
   setGuard: GuardSink;
 }) {
+  const scope = useLogScope();
   const [editing, setEditing] = useState(false),
     [text, setText] = useState(reply.text),
     [error, setError] = useState(""),
@@ -82,7 +85,7 @@ export function ReplyCard({
       try {
         await logRequest(
           owner,
-          `${profilePath(profile.id)}/posts/${post.id}/replies/${reply.id}`,
+          `${profilePath(profile.id, scope)}/posts/${post.id}/replies/${reply.id}`,
           "PUT",
           { text, revision: reply.revision },
         );
@@ -117,7 +120,7 @@ export function ReplyCard({
     try {
       await logRequest(
         owner,
-        `${profilePath(profile.id)}/posts/${post.id}/replies/${reply.id}/delete`,
+        `${profilePath(profile.id, scope)}/posts/${post.id}/replies/${reply.id}/delete`,
         "POST",
         { revision: reply.revision, confirm: true },
       );
@@ -241,11 +244,12 @@ function ReplyItem({
   notify: (message: string) => void;
   setGuard: GuardSink;
 }) {
+  const scope = useLogScope();
   const [editing, setEditing] = useState(false),
     [text, setText] = useState(reply.text),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const base = `${profilePath(profile.id)}/posts/${postId}/replies/${reply.id}`;
+  const base = `${profilePath(profile.id, scope)}/posts/${postId}/replies/${reply.id}`;
   async function save() {
     if (busy) return false;
     setBusy(true);
@@ -377,6 +381,7 @@ export function LogPost({
   maxImages,
   maxImageBytes,
 }: Props) {
+  const scope = useLogScope();
   const [editing, setEditing] = useState(false),
     [text, setText] = useState(p.text),
     [images, setImages] = useState(p.images),
@@ -407,7 +412,7 @@ export function LogPost({
     (files) => attachments.add(files),
     busy || !editing,
   );
-  const base = `${profilePath(profile.id)}/posts/${p.id}`;
+  const base = `${profilePath(profile.id, scope)}/posts/${p.id}`;
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -657,6 +662,7 @@ export function LogPost({
               )}
             </div>
           </div>
+          {scope === "diet" && !editing && <ThreadsPostControl owner={owner} profile={profile.id} post={p}/>}
           {p.pinned && (
             <div className="subtle-line pinmark">
               <Icon name="pin" />
