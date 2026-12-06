@@ -6,6 +6,8 @@ import {
   logRequest,
   profilePath,
   logBase,
+  notifyProfileChange,
+  selectedProfile,
   uploadImage,
   type Profile,
   type State,
@@ -73,6 +75,7 @@ export function ProfileEditor({
         });
       }
       done(next);
+      notifyProfileChange();
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -152,7 +155,7 @@ export function ProfileEditor({
         className="field-input"
         id="log-profile-name"
         disabled={busy}
-        maxLength={40}
+        maxLength={100}
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
@@ -175,7 +178,7 @@ export function ProfileEditor({
         id="log-profile-bio"
         disabled={busy}
         rows={3}
-        maxLength={300}
+        maxLength={4000}
         value={bio}
         onChange={(e) => setBio(e.target.value)}
       />
@@ -231,6 +234,7 @@ export function ProfileManager({
         { revision: deleting.revision, confirm: true },
       );
       change(next);
+      notifyProfileChange();
       setDeleting(null);
     } catch (e) {
       setError(errorText(e));
@@ -255,7 +259,7 @@ export function ProfileManager({
           {state.profiles.map((p) => (
             <div
               key={p.id}
-              className={`profile-manager-row ${p.id === state.activeProfileId ? "is-active" : ""}`}
+              className={`profile-manager-row ${p.id === selectedProfile(state)?.id ? "is-active" : ""}`}
             >
               <Avatar owner={state.ownerId} profile={p} size="avatar-sm" />
               <div className="profile-manager-detail">
@@ -264,14 +268,14 @@ export function ProfileManager({
               </div>
               <div className="profile-manager-ops">
                 <button
-                  disabled={busy || p.id === state.activeProfileId}
+                  disabled={busy || p.id === selectedProfile(state)?.id}
                   onClick={() =>
                     void activate(p.id)
                       .then(close)
                       .catch((e) => setError(errorText(e)))
                   }
                 >
-                  {p.id === state.activeProfileId ? "사용 중" : "전환"}
+                  {p.id === selectedProfile(state)?.id ? "사용 중" : "전환"}
                 </button>
                 <button
                   disabled={busy}
@@ -300,9 +304,8 @@ export function ProfileManager({
           <div className="profile-manager-confirm">
             <b>{deleting.name} 프로필을 삭제할까요?</b>
             <p>
-              이 프로필의 게시글·답글·사진·임시저장에 접근할 수 없게 됩니다.
-              다른 프로필은 유지됩니다. 삭제 후 복구를 위한 보존 기간은
-              30일입니다.
+              공유 프로필이 LOG와 다이어트 LOG의 목록에서 숨겨집니다.
+              게시글 또는 임시저장이 남아 있는 프로필은 삭제할 수 없습니다.
             </p>
             <div className="dialog-buttons">
               <button

@@ -14,7 +14,10 @@ import {
   errorText,
   loadState,
   logRequest,
+  notifyProfileChange,
   profilePath,
+  selectedProfile,
+  subscribeProfiles,
   type LogScope,
   publishDraft,
   type Draft,
@@ -1202,6 +1205,7 @@ function LogSurface() {
   const guard = useRef<Guard>(null),
     owner = useRef<string | null>(null),
     generation = useRef(0);
+  const visibleProfile = useRef<string | undefined>(undefined);
   const register = useCallback((fn: Guard) => {
     guard.current = fn;
   }, []);
@@ -1216,6 +1220,13 @@ function LogSurface() {
     try {
       const result = await loadState(scope);
       if (seq !== generation.current) return;
+      const nextProfile = selectedProfile(result)?.id;
+      if (owner.current === result.ownerId && visibleProfile.current !== nextProfile &&
+          nextProfile && guard.current && !(await guard.current())) {
+        notify("입력을 저장한 뒤 다시 시도해주세요.");
+        return;
+      }
+      if (seq !== generation.current) return;
       if (owner.current && owner.current !== result.ownerId) {
         setEpoch((x) => x + 1);
         setManager(null);
@@ -1223,14 +1234,18 @@ function LogSurface() {
         guard.current = null;
       }
       owner.current = result.ownerId;
+      visibleProfile.current = nextProfile;
       setState(result);
       setError("");
     } catch (e) {
       if (seq === generation.current) setError(errorText(e));
     }
-  }, [scope]);
+  }, [notify, scope]);
   useEffect(() => {
     const timer = setTimeout(() => void refresh(), 0);
+    const sync = () => void refresh();
+    const unsubscribe = subscribeProfiles(scope, sync);
+    window.addEventListener("focus", sync);
     const supabase = createSupabaseBrowserClient();
     const { data } = supabase?.auth.onAuthStateChange((_event, session) => {
       if (owner.current && session?.user.id !== owner.current) {
@@ -1246,9 +1261,11 @@ function LogSurface() {
     }) ?? { data: null };
     return () => {
       clearTimeout(timer);
+      window.removeEventListener("focus", sync);
+      unsubscribe();
       data?.subscription.unsubscribe();
     };
-  }, [refresh]);
+  }, [refresh, scope]);
   async function ready() {
     if (guard.current && !(await guard.current())) {
       notify("입력을 저장한 뒤 다시 시도해주세요.");
@@ -1270,8 +1287,11 @@ function LogSurface() {
       `${profilePath(id, scope)}/active`,
       "PUT",
     );
+    generation.current++;
+    visibleProfile.current = selectedProfile(next)?.id;
     setState(next);
     setEpoch((x) => x + 1);
+    notifyProfileChange(scope);
   }
   async function manage(edit = false) {
     if (!(await ready())) return;
@@ -1284,9 +1304,7 @@ function LogSurface() {
     if (scope === "diet") { setManager({ edit: state?.activeProfileId ?? undefined }); return; }
     setSettings(true);
   }
-  const profile =
-    state?.profiles.find((p) => p.id === state.activeProfileId) ??
-    state?.profiles[0];
+  const profile = selectedProfile(state);
   return (
     <div className={scope === "diet" ? "pos-log page pos-log-embedded" : "pos-log page"}>
       <LogSymbols />
@@ -1372,7 +1390,9 @@ function LogSurface() {
           initialEdit={manager.edit}
           close={() => setManager(null)}
           change={(next) => {
-            const changed = next.activeProfileId !== state.activeProfileId;
+            const changed = selectedProfile(next)?.id !== visibleProfile.current;
+            visibleProfile.current = selectedProfile(next)?.id;
+            generation.current++;
             setState(next);
             if (changed) setEpoch((n) => n + 1);
           }}

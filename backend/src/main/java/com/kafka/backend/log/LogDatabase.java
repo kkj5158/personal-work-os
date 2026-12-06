@@ -5,10 +5,10 @@ import java.util.List;
 import java.util.regex.Pattern;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-/** Both LOG surfaces execute the same static statements against isolated relations. */
+/** Content and selection are scoped to each LOG surface. Profile metadata is shared. */
 final class LogDatabase {
   private static final Pattern TABLE = Pattern.compile(
-      "\\blog_(workspaces|profiles|images|posts|post_images|replies|drafts|draft_images)\\b");
+      "(?<![.])\\blog_(workspaces|images|posts|post_images|replies|drafts|draft_images)\\b");
   private final JdbcTemplate jdbc;
   private final boolean diet;
 

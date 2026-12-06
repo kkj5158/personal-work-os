@@ -57,16 +57,22 @@ public class LogService {
     return diet ? this : new LogService(jdbc, users, storage, tx, true, configuredMaxImagesPerPost);
   }
 
+  String avatarColumn() {
+    return diet ? "diet_avatar_id" : "avatar_id";
+  }
+
   UUID owner() {
     return users.getCurrentUserId();
   }
 
   <T> T locked(UUID owner, Supplier<T> work) {
     return tx.execute(status -> {
-      db.update(
-          "insert into log_workspaces(owner_id) values(?) on conflict(owner_id) do nothing", owner);
-      db.queryForObject(
-          "select owner_id from log_workspaces where owner_id=? for update", UUID.class, owner);
+      jdbc.update(
+          "insert into public.log_workspaces(owner_id) values(?) on conflict(owner_id) do nothing", owner);
+      jdbc.queryForObject(
+          "select owner_id from public.log_workspaces where owner_id=? for update", UUID.class, owner);
+      if (diet) jdbc.update(
+          "insert into diet_log.log_workspaces(owner_id) values(?) on conflict(owner_id) do nothing", owner);
       return work.get();
     });
   }
@@ -159,27 +165,31 @@ public class LogService {
     result.put("name", r.get("name"));
     result.put("handle", r.get("handle"));
     result.put("bio", r.get("bio"));
-    result.put("avatar", r.get("avatar_id"));
+    result.put("avatar", avatar(r));
     result.put("revision", r.get("revision"));
     return result;
   }
 
+  private static UUID avatar(Map<String, Object> row) {
+    for (String column : List.of("avatar_id", "diet_avatar_id", "journal_avatar_id")) {
+      if (row.get(column) instanceof UUID id) return id;
+    }
+    return null;
+  }
+
   public Map<String, Object> state() {
     UUID o = owner();
-    var profiles =
-        db
-            .queryForList(
-                "select * from log_profiles where owner_id=? and deleted_at is null order by"
-                    + " created_at,id",
-                o)
-            .stream()
-            .map(this::profileView)
-            .toList();
-    var rows = db.queryForList("select active_profile_id from log_workspaces where owner_id=?", o);
+    var rows = db.queryForList("""
+        select p.*,w.active_profile_id
+        from (select cast(? as uuid) as owner_id) requested
+        left join log_workspaces w on w.owner_id=requested.owner_id
+        left join log_profiles p on p.owner_id=requested.owner_id and p.deleted_at is null
+        order by p.created_at,p.id
+        """, o);
     var result = new LinkedHashMap<String, Object>();
     result.put("ownerId", o);
-    result.put("profiles", profiles);
-    result.put("activeProfileId", rows.isEmpty() ? null : rows.getFirst().get("active_profile_id"));
+    result.put("profiles", rows.stream().filter(row -> row.get("id") != null).map(this::profileView).toList());
+    result.put("activeProfileId", rows.getFirst().get("active_profile_id"));
     result.put("storageEnabled", storage.objects.enabled());
     result.put("maxImagesPerPost", maxImagesPerPost());
     result.put("maxImageBytes", MAX_IMAGE_BYTES);
@@ -202,17 +212,10 @@ public class LogService {
                   Integer.class,
                   o)
               >= 30) throw error(400, "프로필은 최대 30개입니다.");
-          String name = text(b, "name", 40, true).strip(),
+          String name = text(b, "name", 100, true).strip(),
               handle = handle(o, id, b),
-              bio = text(b, "bio", 300, false);
-          db.update(
-              "insert into log_profiles(id,owner_id,name,handle,bio) values(?,?,?,?,?)",
-              id,
-              o,
-              name,
-              handle,
-              bio);
-          db.update("insert into log_drafts(owner_id,profile_id) values(?,?)", o, id);
+              bio = text(b, "bio", 4000, false);
+          insertProfile(o, id, name, handle, bio);
           db.update(
               "update log_workspaces set active_profile_id=coalesce(active_profile_id,?) where"
                   + " owner_id=?",
@@ -220,6 +223,13 @@ public class LogService {
               o);
           return profileView(profile(o, id));
         });
+  }
+
+  private void insertProfile(UUID owner, UUID id, String name, String handle, String bio) {
+    jdbc.update("insert into public.log_profiles(id,owner_id,name,handle,bio) values(?,?,?,?,?)",
+        id, owner, name, handle, bio);
+    jdbc.update("insert into public.log_drafts(owner_id,profile_id) values(?,?)", owner, id);
+    jdbc.update("insert into diet_log.log_drafts(owner_id,profile_id) values(?,?)", owner, id);
   }
 
   String handle(UUID o, UUID p, Map<String, Object> b) {
@@ -245,20 +255,25 @@ public class LogService {
           var r = profile(o, p);
           revision(r, b);
           UUID avatar = b.get("avatar") == null ? null : uuid(b.get("avatar"));
-          if (avatar != null)
+          var oldAvatar = avatar(r);
+          if (avatar != null && !avatar.equals(oldAvatar))
             one(
                 "select id from log_images where owner_id=? and profile_id=? and id=? and"
                     + " state='READY'",
                 o,
                 p,
                 avatar);
+          var requestedHandle = text(b, "handle", 32, true).strip().replaceFirst("^@", "");
+          boolean sameImage = Objects.equals(avatar, oldAvatar);
           db.update(
-              "update log_profiles set name=?,handle=?,bio=?,avatar_id=?,revision=revision+1 where"
+              "update log_profiles set name=?,handle=?,bio=?,avatar_id=?,diet_avatar_id=?,journal_avatar_id=?,revision=revision+1 where"
                   + " owner_id=? and id=?",
-              text(b, "name", 40, true).strip(),
-              handle(o, p, b),
-              text(b, "bio", 300, false),
-              avatar,
+              text(b, "name", 100, true).strip(),
+              requestedHandle.equals(r.get("handle")) ? requestedHandle : handle(o, p, b),
+              text(b, "bio", 4000, false),
+              sameImage ? r.get("avatar_id") : diet ? null : avatar,
+              sameImage ? r.get("diet_avatar_id") : diet ? avatar : null,
+              sameImage ? r.get("journal_avatar_id") : null,
               o,
               p);
           return profileView(profile(o, p));
@@ -276,6 +291,49 @@ public class LogService {
         });
   }
 
+  public record DietIdentity(UUID id, String name, String bio, UUID journalAvatar, long revision) {}
+
+  public DietIdentity dietIdentity() {
+    return jdbc.query("""
+        select p.id,p.name,p.bio,p.journal_avatar_id,p.revision from public.log_profiles p
+        left join diet_log.log_workspaces w on w.owner_id=p.owner_id
+        where p.owner_id=? and p.deleted_at is null
+        order by (p.id=w.active_profile_id) desc nulls last,p.created_at,p.id limit 1
+        """, (r, n) -> new DietIdentity(r.getObject("id", UUID.class), r.getString("name"),
+        r.getString("bio"), r.getObject("journal_avatar_id", UUID.class), r.getLong("revision")), owner())
+        .stream().findFirst().orElse(new DietIdentity(null, "", "", null, 0));
+  }
+
+  /** Compatibility writes from the DIET presentation API use the selected shared profile. */
+  public void updateDietIdentity(UUID expectedId, Long expectedRevision, String name, String bio,
+                                 boolean changePhoto, UUID mediaId) {
+    UUID owner = owner();
+    dietScope().locked(owner, () -> {
+      var current = dietIdentity();
+      if (expectedRevision != null && (!Objects.equals(expectedId, current.id()) ||
+          expectedRevision != current.revision()))
+        throw error(409, "프로필이 변경되었습니다. 다시 불러오세요.");
+      UUID id = current.id();
+      if (id == null) {
+        if ((name == null || name.isBlank()) && (bio == null || bio.isBlank()) && mediaId == null) return null;
+        id = UUID.randomUUID();
+        String handle = "diet." + id.toString().replace("-", "").substring(0, 27);
+        insertProfile(owner, id, name == null || name.isBlank() ? "다이어트 프로필" : name, handle, bio == null ? "" : bio);
+        jdbc.update("update diet_log.log_workspaces set active_profile_id=? where owner_id=?", id, owner);
+      } else if (name != null && (!current.name().equals(name) || !current.bio().equals(bio))) {
+        jdbc.update("update public.log_profiles set name=?,bio=?,revision=revision+1 where owner_id=? and id=?",
+            name.isBlank() ? "다이어트 프로필" : name, bio, owner, id);
+      }
+      if (changePhoto) {
+        jdbc.update("""
+            update public.log_profiles set avatar_id=null,diet_avatar_id=null,journal_avatar_id=?,revision=revision+1
+            where owner_id=? and id=?
+            """, mediaId, owner, id);
+      }
+      return null;
+    });
+  }
+
   public Map<String, Object> deleteProfile(UUID p, Map<String, Object> b) {
     UUID o = owner();
     return locked(
@@ -284,6 +342,16 @@ public class LogService {
           var r = profile(o, p);
           revision(r, b);
           if (!Boolean.TRUE.equals(b.get("confirm"))) throw error(400, "프로필 삭제 확인이 필요합니다.");
+          if (Boolean.TRUE.equals(jdbc.queryForObject("""
+              select exists(select 1 from public.log_posts where owner_id=? and profile_id=?
+                            union all select 1 from diet_log.log_posts where owner_id=? and profile_id=?
+                            union all select 1 from public.log_drafts where owner_id=? and profile_id=? and text<>''
+                            union all select 1 from diet_log.log_drafts where owner_id=? and profile_id=? and text<>''
+                            union all select 1 from public.log_draft_images where owner_id=? and profile_id=?
+                            union all select 1 from diet_log.log_draft_images where owner_id=? and profile_id=?
+                            union all select 1 from diet_log.threads_publications where owner_id=? and profile_id=?)
+              """, Boolean.class, o,p,o,p,o,p,o,p,o,p,o,p,o,p)))
+            throw error(409, "LOG 또는 다이어트 LOG에 기록이 남아 있는 프로필은 삭제할 수 없습니다.");
           var rest =
               db.queryForList(
                   "select id from log_profiles where owner_id=? and deleted_at is null and id<>?"
@@ -291,12 +359,9 @@ public class LogService {
                   o,
                   p);
           if (rest.isEmpty()) throw error(409, "마지막 프로필은 삭제할 수 없습니다. 새 프로필을 먼저 추가해주세요.");
-          db.update(
-              "update log_workspaces set active_profile_id=? where owner_id=? and"
-                  + " active_profile_id=?",
-              rest.getFirst().get("id"),
-              o,
-              p);
+          Object fallback = rest.getFirst().get("id");
+          jdbc.update("update public.log_workspaces set active_profile_id=? where owner_id=? and active_profile_id=?", fallback, o, p);
+          jdbc.update("update diet_log.log_workspaces set active_profile_id=? where owner_id=? and active_profile_id=?", fallback, o, p);
           db.update(
               "update log_profiles set deleted_at=current_timestamp,revision=revision+1 where"
                   + " owner_id=? and id=?",
@@ -985,8 +1050,25 @@ public class LogService {
 
   public ImageBytes download(UUID p, UUID id) {
     UUID o = owner();
-    var r = image(o, p, id);
-    if (!"READY".equals(r.get("state"))) throw error(404, "사진을 찾을 수 없습니다.");
+    var shared = profile(o, p);
+    var images = db.queryForList(
+        "select * from log_images where owner_id=? and profile_id=? and id=? and state='READY'", o, p, id);
+    if (!images.isEmpty()) return storedImage(o, images.getFirst());
+    if (id.equals(shared.get("journal_avatar_id"))) {
+      return jdbc.query("select data,mime_type from journal_media where diet_owner_id=? and id=?",
+          (row, n) -> new ImageBytes(row.getBytes("data"), row.getString("mime_type")), o, id)
+          .stream().findFirst().orElseThrow(() -> error(404, "사진을 찾을 수 없습니다."));
+    }
+    if (id.equals(shared.get(diet ? "avatar_id" : "diet_avatar_id"))) {
+      var opposite = new LogDatabase(jdbc, !diet);
+      var avatar = opposite.queryForList(
+          "select * from log_images where owner_id=? and profile_id=? and id=? and state='READY'", o, p, id);
+      if (!avatar.isEmpty()) return storedImage(o, avatar.getFirst());
+    }
+    throw error(404, "사진을 찾을 수 없습니다.");
+  }
+
+  private ImageBytes storedImage(UUID o, Map<String, Object> r) {
     var output = new ByteArrayOutputStream();
     storage.objects.download(
         o, r.get("final_key").toString(), ((Number) r.get("size_bytes")).longValue(), output);

@@ -5,6 +5,7 @@ import com.kafka.backend.common.InvalidRequestException;
 import com.kafka.backend.common.OptimisticLockConflictException;
 import com.kafka.backend.common.RasterMedia;
 import com.kafka.backend.common.ResourceNotFoundException;
+import com.kafka.backend.log.LogService;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
@@ -21,28 +22,35 @@ public class DietPresentation {
     private final JdbcTemplate db;
     private final CurrentUserProvider users;
     private final DietBoardService board;
+    private final LogService log;
 
-    public DietPresentation(JdbcTemplate db, CurrentUserProvider users, DietBoardService board) {
+    public DietPresentation(JdbcTemplate db, CurrentUserProvider users, DietBoardService board, LogService log) {
         this.db = db;
         this.users = users;
         this.board = board;
+        this.log = log;
     }
 
-    public record Profile(String name, String motto, String bio, String goals, List<Double> weights, long revision) {}
+    public record Profile(String name, String motto, String bio, String goals, List<Double> weights, long revision,
+                          UUID identityId, Long identityRevision, Boolean updateIdentity) {}
     public record Image(int slot, UUID mediaId) {}
     public record State(Profile profile, List<Image> images) {}
-    public record ImageChange(UUID mediaId, String data, Long revision) {}
+    public record ImageChange(UUID mediaId, String data, Long revision, UUID identityId, Long identityRevision) {}
 
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public State read() {
         var owner = users.getCurrentUserId();
+        var identity = log.dietIdentity();
         var profile = db.query("""
-                select name, motto, bio, goals, weights, revision from diet_presentation where owner_id = ?
-                """, (rs, row) -> new Profile(rs.getString("name"), rs.getString("motto"), rs.getString("bio"),
-                rs.getString("goals"), Arrays.asList((Double[]) rs.getArray("weights").getArray()), rs.getLong("revision")), owner)
-                .stream().findFirst().orElseGet(() -> new Profile("", "", "", "", List.of(110d, 100d, 90d, 80d, 70d), 0));
+                select motto, goals, weights, revision from diet_presentation where owner_id = ?
+                """, (rs, row) -> new Profile(identity.name(), rs.getString("motto"), identity.bio(),
+                rs.getString("goals"), Arrays.asList((Double[]) rs.getArray("weights").getArray()), rs.getLong("revision"),
+                identity.id(), identity.revision(), null), owner)
+                .stream().findFirst().orElseGet(() -> new Profile(identity.name(), "", identity.bio(), "",
+                        List.of(110d, 100d, 90d, 80d, 70d), 0, identity.id(), identity.revision(), null));
         var images = db.query("select slot, media_id from diet_presentation_images where owner_id = ? order by slot",
                 (rs, row) -> new Image(rs.getInt("slot"), rs.getObject("media_id", UUID.class)), owner);
+        if (identity.journalAvatar() != null) images.addFirst(new Image(-1, identity.journalAvatar()));
         return new State(profile, images);
     }
 
@@ -52,10 +60,14 @@ public class DietPresentation {
             throw new InvalidRequestException("체중 열 5개의 값을 확인하세요.");
         }
         var owner = lock(draft.revision());
+        if (!Boolean.FALSE.equals(draft.updateIdentity())) {
+            log.updateDietIdentity(draft.identityId(), draft.identityRevision(), text(draft.name(), 100),
+                    text(draft.bio(), 4000), false, null);
+        }
         db.update("""
-                update diet_presentation set name = ?, motto = ?, bio = ?, goals = ?, weights = array[?,?,?,?,?]::double precision[]
+                update diet_presentation set motto = ?, goals = ?, weights = array[?,?,?,?,?]::double precision[]
                 where owner_id = ?
-                """, text(draft.name(), 100), text(draft.motto(), 200), text(draft.bio(), 4000), text(draft.goals(), 4000),
+                """, text(draft.motto(), 200), text(draft.goals(), 4000),
                 weights.get(0), weights.get(1), weights.get(2), weights.get(3), weights.get(4), owner);
         return read();
     }
@@ -75,11 +87,14 @@ public class DietPresentation {
         } else if (id != null && !Boolean.TRUE.equals(db.queryForObject("""
                 select exists(select 1 from journal_media where id = ? and diet_owner_id = ?
                     and (exists(select 1 from diet_gallery_blocks where owner_id = ? and media_id = ?)
-                    or exists(select 1 from diet_presentation_images where owner_id = ? and media_id = ?)))
-                """, Boolean.class, id, owner, owner, id, owner, id))) {
+                    or exists(select 1 from diet_presentation_images where owner_id = ? and media_id = ?)
+                    or exists(select 1 from public.log_profiles where owner_id = ? and journal_avatar_id = ?)))
+                """, Boolean.class, id, owner, owner, id, owner, id, owner, id))) {
             throw new ResourceNotFoundException("갤러리 사진을 찾을 수 없습니다.");
         }
-        if (id == null) {
+        if (slot == -1) {
+            log.updateDietIdentity(change.identityId(), change.identityRevision(), null, null, true, id);
+        } else if (id == null) {
             db.update("delete from diet_presentation_images where owner_id = ? and slot = ?", owner, slot);
         } else {
             db.update("""

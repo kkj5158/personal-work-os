@@ -46,7 +46,7 @@ public class DietStrategyContext {
                   select cast(p.created_at at time zone 'Asia/Seoul' as date) as entry_date,
                          p.created_at, p.id::text as tie, p.text as body, 'DIET_LOG' as source
                     from diet_log.log_posts p
-                    join diet_log.log_profiles f on f.owner_id = p.owner_id and f.id = p.profile_id
+                    join public.log_profiles f on f.owner_id = p.owner_id and f.id = p.profile_id
                    where p.owner_id = ? and f.deleted_at is null and not p.archived and length(trim(p.text)) > 0
                      and p.created_at >= ?::date::timestamp at time zone 'Asia/Seoul'
                      and p.created_at < (?::date + 1)::timestamp at time zone 'Asia/Seoul'

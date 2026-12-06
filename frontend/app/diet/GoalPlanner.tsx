@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { addDays, daysBetween, monthEnd, monthStart, today, weekStart } from "@/lib/diet/model";
 import { plannerApi, type PlannerGoal } from "@/lib/diet/planner";
+import type { DailyRecord } from "@/lib/diet/types";
 import { subscribeEntityChanges, publishEntityChange } from "@/lib/windowSync";
 import { WorkLogModal } from "../worklog/WorkLogModal";
 import "./goal-planner.css";
@@ -59,8 +60,10 @@ export function usePlannerGoals(enabled = true) {
   return { goals, setGoals, error, loading, reload: () => setGeneration(value => value + 1) };
 }
 
-export default function GoalPlanner({ initialDate }: { initialDate?: string }) {
+export default function GoalPlanner({ initialDate, days }: { initialDate?: string; days: DailyRecord[] }) {
   const goals = usePlannerGoals();
+  const weights = useMemo(() => new Map(days.flatMap(({ date, morningWeight }) =>
+    morningWeight != null && Number.isFinite(morningWeight) ? [[date, morningWeight] as const] : [])), [days]);
   const [date, setDate] = useState(initialDate ?? today);
   const [view, setView] = useState<View>("month");
   const [draft, setDraft] = useState<PlannerGoal | null>(null);
@@ -180,14 +183,21 @@ export default function GoalPlanner({ initialDate }: { initialDate?: string }) {
               lanes[lane] = end;
             return { goal, start, end, lane };
           });
-          return <div key={first} className="diet-planner-row" style={{ gridTemplateColumns: "subgrid", gridTemplateRows: "29px repeat(" + Math.max(2, lanes.length) + ", 26px)" }}>
-            {row.map((day, index) => <button type="button" key={day} className="diet-planner-date"
+          return <div key={first} className="diet-planner-row" style={{ gridTemplateColumns: "subgrid", gridTemplateRows: `${view === "timeline" ? 29 : 37}px repeat(${Math.max(2, lanes.length)}, 26px)` }}>
+            {row.map((day, index) => {
+              const weight = view === "timeline" ? undefined : weights.get(day);
+              const measurement = weight == null ? "" : `${weight} kg`;
+              return <button type="button" key={day} className="diet-planner-date"
               data-planner-date={day} data-today={day === today() || undefined}
               data-neighbor={view === "month" && day.slice(0, 7) !== date.slice(0, 7) || undefined}
               data-preview={preview && day >= preview[0] && day <= preview[1] || undefined}
               style={{ gridColumn: index + 1, gridRow: "1 / -1" }}
-              aria-label={day + " 목표 추가"} onPointerDown={event => begin(event, day, "range")}
-              onClick={() => { if (!ignoreClick.current) open(newGoal(day)); }}>{Number(day.slice(8))}</button>)}
+              aria-label={day + (measurement ? ` 아침 체중 ${measurement}` : "") + " 목표 추가"} onPointerDown={event => begin(event, day, "range")}
+              onClick={() => { if (!ignoreClick.current) open(newGoal(day)); }}>
+                <span>{Number(day.slice(8))}</span>
+                {measurement && <span className="diet-planner-weight">{measurement}</span>}
+              </button>;
+            })}
             {bars.map(({ goal, start, end, lane }) => {
               return <div className="diet-planner-bar" key={goal.id} style={{
                 gridColumn: (row.indexOf(start) + 1) + " / " + (row.indexOf(end) + 2), gridRow: lane + 2,

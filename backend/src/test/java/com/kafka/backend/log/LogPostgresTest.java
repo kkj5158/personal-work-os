@@ -27,30 +27,46 @@ class LogPostgresTest {
   JdbcTemplate db;
   LogService s;
   TestObjects objects;
-  String schema;
+  String database;
   DriverManagerDataSource source;
 
   @BeforeEach
-  void setup() throws Exception {
-    schema = "log_test_" + UUID.randomUUID().toString().replace("-", "");
-    source = new DriverManagerDataSource(System.getenv("LOG_TEST_DB"), "log_test", "");
+  void setup(TestInfo info) throws Exception {
+    database = "log_test_" + UUID.randomUUID().toString().replace("-", "");
+    admin().execute("create database " + database);
+    source = new DriverManagerDataSource(System.getenv("LOG_TEST_DB").replaceFirst("/postgres$", "/" + database), "log_test", "");
     db = new JdbcTemplate(source);
-    db.execute("create schema " + schema);
-    source.setUrl(System.getenv("LOG_TEST_DB") + "?currentSchema=" + schema + ",public");
-    db.execute(Files.readString(Path.of("src/main/resources/db/migration/V108__log_v4.sql")));
-    db.execute(
-        Files.readString(
-            Path.of("src/main/resources/db/migration/V114__log_multi_image_attachments.sql")));
+    db.execute("""
+        create schema auth;
+        create table auth.users(id uuid primary key);
+        create table journal_media(id uuid primary key,diet_owner_id uuid,mime_type text,data bytea);
+        """);
+    migrate("V108__log_v4.sql");
+    migrate("V114__log_multi_image_attachments.sql");
+    migrate("V137__diet_presentation.sql");
+    migrate("V139__diet_log_namespace.sql");
+    migrate("V140__diet_threads.sql");
+    if (!info.getTestMethod().orElseThrow().getName().equals("sharedMigrationPreservesAllThreeLegacyIdentities")) {
+      migrate("V141__shared_pos_profiles.sql");
+    }
     objects = new TestObjects();
     s =
         new LogService(
             db, current::get, new LogStorage(objects), new DataSourceTransactionManager(source));
   }
 
+  private JdbcTemplate admin() {
+    return new JdbcTemplate(new DriverManagerDataSource(System.getenv("LOG_TEST_DB"), "log_test", ""));
+  }
+
+  private void migrate(String file) throws IOException {
+    db.execute(Files.readString(Path.of("src/main/resources/db/migration", file)));
+  }
+
   @AfterEach
   void cleanup() {
     current.remove();
-    if (db != null) db.execute("drop schema " + schema + " cascade");
+    if (database != null) admin().execute("drop database if exists " + database);
   }
 
   Map<String, Object> profile(String handle) {
@@ -99,6 +115,70 @@ class LogPostgresTest {
     s.deleteProfile(id(p), Map.of("revision", 1, "confirm", true));
     assertThat(s.state()).containsEntry("activeProfileId", id(second));
     denied(() -> s.activate(id(p)), 404);
+  }
+
+  @Test
+  void sharedProfileSelectionContentAndAvatarStayCorrectAcrossBothScopes() throws Exception {
+    var diet = s.dietScope();
+    UUID first = id(profile("first")), second = id(profile("second"));
+    assertThat(diet.state()).containsEntry("profiles", s.state().get("profiles"));
+    diet.activate(second);
+    assertThat(diet.dietIdentity().id()).isEqualTo(second);
+    assertThat(s.state()).containsEntry("activeProfileId", first);
+    UUID blogPost = id(post(second, "LOG"));
+    UUID dietPost = id(diet.createPost(second, Map.of("id", UUID.randomUUID(), "text", "DIET")));
+    denied(() -> diet.getPost(second, blogPost), 404);
+    denied(() -> s.getPost(second, dietPost), 404);
+    denied(() -> s.deleteProfile(second, Map.of("revision", 1, "confirm", true)), 409);
+
+    UUID original = readyImage(second);
+    denied(() -> diet.download(second, original), 404);
+    var edited = s.updateProfile(second, Map.of("revision", 1, "name", "공유 이름", "handle", "second", "avatar", original));
+    assertThat(diet.dietIdentity().name()).isEqualTo("공유 이름");
+    assertThat(diet.download(second, original).bytes()).isEqualTo(TestObjects.PNG);
+    UUID replacement = UUID.randomUUID();
+    diet.ticket(second, claim(replacement, TestObjects.PNG));
+    objects.bytes.put(diet.image(OWNER, second, replacement).get("staging_key").toString(), TestObjects.PNG);
+    diet.complete(second, replacement);
+    diet.updateProfile(second, Map.of("revision", edited.get("revision"), "name", "공유 이름", "handle", "second", "avatar", replacement));
+    db.update("update diet_log.log_images set created_at=now()-interval '2 days' where id=?", replacement);
+    new LogMaintenance(s).cleanupDiet();
+    denied(() -> diet.download(second, original), 404);
+    assertThat(s.download(second, replacement).bytes()).isEqualTo(TestObjects.PNG);
+    s.updateProfile(second, Map.of("revision", 3, "name", "공유 이름", "handle", "second"));
+    assertThat(s.profileView(s.profile(OWNER, second))).containsEntry("avatar", null);
+    denied(() -> s.download(second, replacement), 404);
+  }
+
+  @Test
+  void sharedMigrationPreservesAllThreeLegacyIdentities() throws Exception {
+    UUID blog = UUID.randomUUID(), diet = UUID.randomUUID(), post = UUID.randomUUID(),
+        reply = UUID.randomUUID(), media = UUID.randomUUID();
+    db.update("insert into auth.users values (?)", OWNER);
+    db.update("insert into public.log_workspaces(owner_id) values (?)", OWNER);
+    db.update("insert into diet_log.log_workspaces(owner_id) values (?)", OWNER);
+    db.update("insert into public.log_profiles(id,owner_id,name,handle) values (?,?,'표준','same')", blog, OWNER);
+    db.update("insert into diet_log.log_profiles(id,owner_id,name,handle) values (?,?,'다이어트','same')", diet, OWNER);
+    db.update("update public.log_workspaces set active_profile_id=? where owner_id=?", blog, OWNER);
+    db.update("update diet_log.log_workspaces set active_profile_id=? where owner_id=?", diet, OWNER);
+    db.update("insert into diet_log.log_posts(id,owner_id,profile_id,text) values (?,?,?,'게시물')", post, OWNER, diet);
+    db.update("insert into diet_log.log_replies(id,owner_id,profile_id,post_id,text) values (?,?,?,?,'답글')", reply, OWNER, diet, post);
+    db.update("insert into journal_media values (?,?,'image/png',?)", media, OWNER, TestObjects.PNG);
+    db.update("insert into diet_presentation(owner_id,name,bio,motto,goals) values (?,'기존 홈',?,'동기','목표')", OWNER, "다".repeat(600));
+    db.update("insert into diet_presentation_images values (?,-1,?),(?,0,?)", OWNER, media, OWNER, media);
+
+    migrate("V141__shared_pos_profiles.sql");
+
+    assertThat(s.state()).containsEntry("activeProfileId", blog);
+    assertThat(s.dietScope().state()).containsEntry("activeProfileId", diet);
+    assertThat(db.queryForObject("select count(*) from log_profiles where handle='same'", Integer.class)).isEqualTo(2);
+    assertThat(s.dietScope().getPost(diet, post)).containsEntry("text", "게시물");
+    assertThat(db.queryForObject("select text from diet_log.log_replies where id=?", String.class, reply)).isEqualTo("답글");
+    assertThat(db.queryForObject("select count(*) from diet_presentation_images where slot=0 and media_id=?", Integer.class, media)).isEqualTo(1);
+    assertThat(db.queryForObject("select motto || goals from diet_presentation where owner_id=?", String.class, OWNER)).isEqualTo("동기목표");
+    var home = db.queryForMap("select * from log_profiles where journal_avatar_id=?", media);
+    assertThat(home).containsEntry("name", "기존 홈").containsEntry("bio", "다".repeat(600));
+    assertThat(s.download(id(home), media).bytes()).isEqualTo(TestObjects.PNG);
   }
 
   @Test
