@@ -2,6 +2,7 @@ import { apiClient, ApiError } from "@/lib/api/client";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isAuthRequired } from "@/lib/supabase/env";
 import { validateImage, type UploadPhase } from "./attachments";
+import { publishEntityChange, subscribeEntityChanges } from "@/lib/windowSync";
 
 export type Profile = {
   id: string;
@@ -67,6 +68,14 @@ export const logRequest = <T>(
   body?: unknown,
 ) => apiClient.scoped<T>(owner, path, method, body);
 export const loadState = (scope: LogScope = "blog") => apiClient.get<State>(logBase(scope) + "/state");
+export const selectedProfile = (state: State | null) =>
+  state?.profiles.find(profile => profile.id === state.activeProfileId) ?? state?.profiles[0];
+export const notifyProfileChange = (scope?: LogScope) =>
+  publishEntityChange({ entityType: "pos-profile", entityId: scope ?? "shared", revision: Date.now() });
+export const subscribeProfiles = (scope: LogScope, refresh: () => void) =>
+  subscribeEntityChanges(event => {
+    if (event.entityType === "pos-profile" && (event.entityId === "shared" || event.entityId === scope)) refresh();
+  });
 
 /** Callers retain the same create ID until BOTH acknowledgements arrive. A draft read failure is safely replayable. */
 export async function publishDraft(

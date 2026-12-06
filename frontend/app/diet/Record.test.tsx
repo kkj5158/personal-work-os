@@ -62,3 +62,46 @@ test("archived intervals are excluded from DIET checklist statistics; NOT_RECORD
  assert.equal(stats.unrecorded,1);assert.equal(stats.failure,1);assert.equal(stats.missing,1);
  assert.equal(stats.rate,(1/3)*100);
 });
+
+test("monthly cells show persisted states and edit through the upper checklist store", async () => {
+ const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost", pretendToBeVisual: true });
+ Object.assign(globalThis, { React, window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
+  Element: dom.window.Element, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true });
+ const root = createRoot(document.getElementById("root")!);
+ const item = { id: "i", title: "걷기", importance: "CORE" as const, keyPoint: "", sortOrder: 0,
+  weeklyReference: null, monthlyReference: null, active: true, startDate: "2025-11-01" };
+ const success = "2025-11-01", failure = "2025-11-02", excluded = "2025-11-03", missing = "2025-11-04";
+ const noop = async () => {};
+ const initial: DietStore["data"] = { days: [], goals: [], milestones: [], challenges: [], settings: {},
+  items: [item], checks: [
+   { itemId: item.id, date: success, state: "SUCCESS", memo: "보존" },
+   { itemId: item.id, date: failure, state: "FAILURE", memo: "" },
+   { itemId: item.id, date: excluded, state: "UNRECORDED", memo: "" },
+  ] };
+ function Fixture() {
+  const [data, setData] = React.useState(initial);
+  const store: DietStore = { data, busy: false, error: "", save: noop, remove: noop, restore: noop, saveDay: noop,
+   saveCheck: noop, saveSettings: noop, reorder: noop, reorderHome: noop,
+   saveChecks: async changes => setData(previous => ({ ...previous, checks: previous.checks.map(check => {
+    const change = changes.find(candidate => candidate.date === check.date && candidate.itemId === check.itemId);
+    return change ? { ...check, state: change.state } : check;
+   }) })) };
+  return <DietChecklist store={store} initialDate={success}/>;
+ }
+ const cell = (date: string, label: string) =>
+  document.querySelector<HTMLButtonElement>(`.diet-mini-days button[aria-label="걷기 ${date} ${label}"]`);
+ await act(() => root.render(<Fixture/>));
+ assert.match(cell(success, "성공")!.textContent!, /O/);
+ assert.match(cell(failure, "실패")!.textContent!, /X/);
+ assert.equal(cell(excluded, "기록 못함")!.dataset.state, "UNRECORDED");
+ assert.equal(cell(missing, "미입력")!.dataset.state, "MISSING");
+ await act(() => cell(success, "성공")!.click());
+ await act(async () => { [...document.querySelectorAll("button")].find(button => button.textContent === "X 실패")!.click(); });
+ assert.ok(cell(success, "실패"));
+ assert.match(document.querySelector(".diet-mini-calendars article")!.textContent!, /성공 0일 · 실패 2일/);
+ const table = document.querySelector('table[aria-label="DIET 체크리스트 기록"]')!;
+ assert.match(table.querySelector("[data-cell]")!.getAttribute("aria-label")!, /실패/);
+ assert.equal(table.querySelector<HTMLInputElement>('input[aria-label="걷기 메모"]')?.value, "보존");
+ await act(() => root.unmount());
+ dom.window.close();
+});

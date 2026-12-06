@@ -19,8 +19,11 @@
 .diet-mini-calendars article { border: 1px solid #dce3ec; border-radius: 8px; padding: 10px; }
 .diet-mini-calendars h3 { margin: 0; }
 .diet-mini-days { margin-top: 7px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
-.diet-mini-days time { padding-block: 2px; border-radius: 3px; background: #f4f6f9; font-size: 11px; }
-.diet-mini-days time[data-success] { color: #205b39; background: #d9efdf; font-weight: 650; }
+.diet .diet-mini-days button { display: grid; justify-items: center; align-content: start; padding: 2px 0; min-width: 0; min-height: 32px; line-height: 13px; border: 0; border-radius: 3px; background: #f4f6f9; font-size: 11px; }
+.diet .diet-mini-days button:disabled { cursor: default; opacity: 1; }
+.diet .diet-mini-days button[data-state="SUCCESS"] { color: #205b39; background: #d9efdf; font-weight: 650; }
+.diet .diet-mini-days button[data-state="FAILURE"] { color: #912d35; background: #fce4e6; font-weight: 650; }
+.diet .diet-mini-days button[data-state="UNRECORDED"] { color: #495970; background: #e4e9f1; }
 .diet .diet-record-table input::placeholder { color: #748295; }
 .diet .diet-record-table input:not(:placeholder-shown) { color: #203247; font-weight: 650; }
 

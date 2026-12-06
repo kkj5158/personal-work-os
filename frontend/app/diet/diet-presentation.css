@@ -3,8 +3,12 @@
 .diet-vision-panel h2 { margin: 0; }
 .diet-profile { display: flex; align-items: flex-start; gap: 16px; background: #fafbfd; }
 .diet-profile-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.diet-profile-copy > small, .diet-profile-copy > strong { display: block; }
+.diet-profile-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .diet .diet-avatar { width: 72px; height: 72px; border-radius: 50%; padding: 0; overflow: hidden; display: grid; place-items: center; color: #5c6e84; }
-.diet-avatar img, .diet-vision-slot img { width: 100%; height: 100%; object-fit: cover; }
+.diet-avatar .avatar { display: grid; place-items: center; width: 100%; height: 100%; }
+.diet-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.diet-vision-slot img { width: 100%; height: 100%; object-fit: contain; }
 .diet-vision-scroll { overflow-x: auto; }
 .diet-vision-grid { display: grid; grid-template-columns: 88px repeat(5,minmax(98px,1fr)); gap: 6px; align-items: center; }
 .diet-vision-grid > b { text-align: center; }
@@ -12,10 +16,10 @@
 .diet-vision-row > strong { font-size: 12px; }
 .diet-vision-slot { min-width: 0; }
 .diet .diet-vision-slot > button { width: 100%; aspect-ratio: 5 / 3; max-height: 172px; display: grid; justify-items: center; align-content: center; gap: 4px; background: #f3f6fa; padding: 0; overflow: hidden; color: #5c6e84; }
-.diet .diet-vision-slot > button:has(img) { align-content: stretch; }
+.diet .diet-vision-slot > button:has(img) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); align-content: stretch; }
 .diet-vision-preview img { max-width: 100%; max-height: 52vh; display: block; margin-inline: auto; object-fit: contain; }
 .diet-vision-library { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 6px; }
-.diet-vision-library img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+.diet-vision-library img { width: 100%; aspect-ratio: 1; object-fit: contain; }
 .diet-weight-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(65px, 1fr)); gap: 8px; }
 @media(max-width: 540px) {
   .diet-profile { flex-wrap: wrap; gap: 10px; }

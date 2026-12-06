@@ -8,6 +8,11 @@ import { publishEntityChange, subscribeEntityChanges } from "@/lib/windowSync";
 import { WorkLogModal } from "../worklog/WorkLogModal";
 import { boardBase, type Board } from "./boardStore";
 import { PrivateImage } from "./BoardPage";
+import { Avatar } from "../blog/LogMedia";
+import { ProfileManager } from "../blog/LogProfiles";
+import { loadState, logRequest, notifyProfileChange, profilePath, selectedProfile, subscribeProfiles, type State } from "@/lib/log/api";
+import { LogScopeContext } from "@/lib/log/scope";
+import "../blog/log.css";
 import "./diet-presentation.css";
 
 type Profile = { name: string; motto: string; bio: string; goals: string; weights: number[]; revision: number };
@@ -19,6 +24,9 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
   const [state, setState] = useState<Presentation | null>(null);
   const [draft, setDraft] = useState<Profile | null>(null);
   const [weightsOnly, setWeightsOnly] = useState(false);
+  const [profiles, setProfiles] = useState<State | null>(null);
+  const [profileError, setProfileError] = useState("");
+  const [manager, setManager] = useState<{ edit?: string } | null>(null);
   const [slot, setSlot] = useState<number | null>(null);
   const [library, setLibrary] = useState<Board | null>(null);
   const [libraryError, setLibraryError] = useState("");
@@ -26,7 +34,8 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
   const [error, setError] = useState("");
   const [generation, setGeneration] = useState(0);
   const image = (index: number) => state?.images.find(item => item.slot === index)?.mediaId;
-  const slotLabel = (index: number) => index < 0 ? "프로필 사진" : labels[Math.floor(index / 5)] + " " + (index < 10 ? state?.profile.weights[index % 5] + " kg" : (index % 5 + 1));
+  const slotLabel = (index: number) => labels[Math.floor(index / 5)] + " " + (index < 10 ? state?.profile.weights[index % 5] + " kg" : (index % 5 + 1));
+  const profile = selectedProfile(profiles);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -41,6 +50,20 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
     window.addEventListener("focus", refresh);
     return () => { unsubscribe(); window.removeEventListener("focus", refresh); };
   }, []);
+  useEffect(() => {
+    if (!showProfile) return;
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      loadState("diet").then(result => {
+        if (request === generation) { setProfiles(result); setProfileError(""); }
+      }).catch(() => { if (request === generation) setProfileError("공유 프로필을 불러오지 못했습니다."); });
+    };
+    refresh();
+    const unsubscribe = subscribeProfiles("diet", refresh);
+    window.addEventListener("focus", refresh);
+    return () => { generation++; unsubscribe(); window.removeEventListener("focus", refresh); };
+  }, [showProfile]);
 
   async function save(operation: () => Promise<Presentation>) {
     setBusy(true);
@@ -74,19 +97,29 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
   if (!state) return <p role={error ? "alert" : "status"}>{error || "프로필과 갤러리를 불러오는 중…"} {error &&
     <button onClick={() => { setError(""); setGeneration(value => value + 1); }}>다시 불러오기</button>}</p>;
 
-  return <>
+  return <LogScopeContext.Provider value="diet">
     {showProfile && <section className="diet-vision-panel diet-profile" aria-label="프로필">
-      <button className="diet-avatar" aria-label="프로필 사진 편집" onClick={() => edit(-1)}>
-        {image(-1) ? <PrivateImage id={image(-1)!} inline/> : <UserRound size={30} aria-hidden="true"/>}
+      <button className="diet-avatar" aria-label="프로필 사진 편집" disabled={!profiles} onClick={() => setManager({ edit: profile?.id })}>
+        {profile && profiles ? <Avatar owner={profiles.ownerId} profile={profile}/> : <UserRound size={30} aria-hidden="true"/>}
       </button>
       <div className="diet-profile-copy">
-        <h2>{state.profile.name || "프로필"}</h2>
+        <h2>{profile?.name || "프로필"}</h2>
+        {profile && <small>@{profile.handle}</small>}
         {state.profile.motto && <strong>{state.profile.motto}</strong>}
-        {state.profile.bio && <p>{state.profile.bio}</p>}
+        {profile?.bio && <p>{profile.bio}</p>}
         {state.profile.goals && <p>{state.profile.goals}</p>}
+        {profileError && <p role="alert">{profileError}</p>}
       </div>
-      <button onClick={() => { setError(""); setWeightsOnly(false); setDraft(state.profile); }}>프로필 편집</button>
+      <div className="diet-profile-actions">
+        <button disabled={!profiles} onClick={() => setManager({})}>프로필 관리</button>
+        <button onClick={() => { setError(""); setWeightsOnly(false); setDraft(state.profile); }}>다이어트 설정</button>
+      </div>
     </section>}
+    {manager && profiles && <div className="pos-log"><ProfileManager state={profiles} initialEdit={manager.edit}
+      close={() => setManager(null)} change={setProfiles} activate={async id => {
+        setProfiles(await logRequest<State>(profiles.ownerId, profilePath(id, "diet") + "/active", "PUT"));
+        notifyProfileChange("diet");
+      }}/></div>}
     <section className="diet-vision-panel" aria-label="나의 변화 과정">
       <header><h2>나의 변화 과정</h2>
         <button onClick={() => { setError(""); setWeightsOnly(true); setDraft(state.profile); }}>체중 열 편집</button>
@@ -109,15 +142,13 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
         </div>
       </div>
     </section>
-    {draft && <WorkLogModal titleId="diet-profile-editor" title={weightsOnly ? "체중 열 편집" : "프로필 편집"} onClose={() => { if (!busy) setDraft(null); }}>
-      <form className="diet-form" onSubmit={event => { event.preventDefault(); void save(() => apiClient.put(endpoint, draft)); }}>
+    {draft && <WorkLogModal titleId="diet-profile-editor" title={weightsOnly ? "체중 열 편집" : "다이어트 설정"} onClose={() => { if (!busy) setDraft(null); }}>
+      <form className="diet-form" onSubmit={event => { event.preventDefault(); void save(() => apiClient.put(endpoint, { ...draft, updateIdentity: false })); }}>
         {weightsOnly ? <div className="diet-weight-columns">{draft.weights.map((value, index) => <label key={index}>열 {index + 1} (kg)
           <input type="number" min="0.01" max="1000000" step="any" required value={value || ""}
             onChange={event => setDraft({ ...draft, weights: draft.weights.map((previous, column) => column === index ? Number(event.target.value) : previous) })}/>
         </label>)}</div> : <>
-          <label>이름<input autoFocus maxLength={100} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })}/></label>
           <label>동기부여 문구<input maxLength={200} value={draft.motto} onChange={event => setDraft({ ...draft, motto: event.target.value })}/></label>
-          <label>소개<textarea rows={3} maxLength={4000} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></label>
           <label>목표<textarea rows={3} maxLength={4000} value={draft.goals} onChange={event => setDraft({ ...draft, goals: event.target.value })}/></label>
         </>}
         {error && <p role="alert">{error}</p>}
@@ -148,5 +179,5 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
         </div> : <p>사진 보관함이 비어 있습니다.</p>)}
       </div>
     </WorkLogModal>}
-  </>;
+  </LogScopeContext.Provider>;
 }
