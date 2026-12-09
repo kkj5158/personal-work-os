@@ -2,6 +2,7 @@ package com.kafka.backend.worktimeentry;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -11,6 +12,8 @@ public interface WorkTimeEntryRepository extends JpaRepository<WorkTimeEntry, UU
     List<WorkTimeEntry> findByWorkRecordIdOrderByPositionAsc(UUID workRecordId);
 
     List<WorkTimeEntry> findByWorkRecordIdInOrderByWorkRecordIdAscPositionAsc(List<UUID> workRecordIds);
+
+    List<WorkTimeEntry> findByUserIdAndCalendarDateBetweenOrderByCalendarDateAscStartAtAsc(UUID userId, LocalDate from, LocalDate to);
 
     Optional<WorkTimeEntry> findByIdAndUserId(UUID id, UUID userId);
 

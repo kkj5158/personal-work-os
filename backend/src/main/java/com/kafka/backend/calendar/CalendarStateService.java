@@ -50,7 +50,6 @@ public class CalendarStateService {
                 if(type!=ActualSourceType.SUPPLEMENTAL_WORK_ENTRY || duration==null)duration=(int)Duration.between(start,end).toMinutes();
             }
             var a=r.actual()!=null ? r.actual() : new CalendarActualEditRequest(p.getPlanDate(),p.getDomainType()==PlanDomainType.LIFE?p.getLifeCategoryId():p.getActivityCategoryId(),p.getTitle(),duration,start==null?null:start.toLocalTime(),end==null?null:end.toLocalTime(),p.getMemo(),p.getPhaseId());
-            CalendarActualDateRule.requireAllowed(a.date());
             var saved=actuals.saveAllowOverlap(type,null,a);
             p.retainActualDefaults(type.name(),saved.durationMinutes());p.convertToActual(type.name(),saved.id());rows.save(p);
             entities.flush();
@@ -58,7 +57,7 @@ public class CalendarStateService {
         }
         if(r.sourceType()==null)throw new InvalidRequestException("Actual source is required");
         var a=actuals.get(r.sourceType(),r.id());
-        if(r.targetState()==Kind.ACTUAL) {CalendarActualDateRule.requireAllowed(a.date());return new Ref(Kind.ACTUAL,a.id(),a.sourceType());}
+        if(r.targetState()==Kind.ACTUAL) return new Ref(Kind.ACTUAL,a.id(),a.sourceType());
         var old=rows.findByUserIdAndConvertedSourceTypeAndConvertedSourceId(user,r.sourceType().name(),r.id()).orElse(null);
         if(old==null) {
             String column=r.sourceType()==ActualSourceType.WORK_TIME_ENTRY?"work_id":r.sourceType()==ActualSourceType.LIFE_TIME_ENTRY?"life_id":null;

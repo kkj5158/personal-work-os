@@ -185,12 +185,15 @@ public class WorkTimeEntryService {
             throw new InvalidRequestException("endTime must be after startTime");
         }
         ActivityTiming.duration(entry.getMinutes(), startTime, endTime);
-        WorkRecord workRecord = workRecordRepository.findById(entry.getWorkRecordId())
-                .orElseThrow(() -> new ResourceNotFoundException("Work record not found: " + entry.getWorkRecordId()));
-
-        OffsetDateTime startAt = AppTimeZone.toStored(workRecord.getWorkDate().atTime(startTime));
-        OffsetDateTime endAt = AppTimeZone.toStored(workRecord.getWorkDate().atTime(endTime));
-        overlapChecker.assertNoConflict(userId, workRecord.getWorkDate(), startAt, endAt, ActualSourceType.WORK_TIME_ENTRY, id);
+        var date = entry.getCalendarDate();
+        if (date == null) {
+            date = workRecordRepository.findById(entry.getWorkRecordId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Work record not found: " + entry.getWorkRecordId()))
+                    .getWorkDate();
+        }
+        OffsetDateTime startAt = AppTimeZone.toStored(date.atTime(startTime));
+        OffsetDateTime endAt = AppTimeZone.toStored(date.atTime(endTime));
+        overlapChecker.assertNoConflict(userId, date, startAt, endAt, ActualSourceType.WORK_TIME_ENTRY, id);
 
         entry.schedule(startAt, endAt);
         return repository.save(entry);

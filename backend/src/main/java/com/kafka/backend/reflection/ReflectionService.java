@@ -3,6 +3,8 @@ package com.kafka.backend.reflection;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.kafka.backend.calendar.CalendarActualBlockDto;
+import com.kafka.backend.calendar.CalendarUnscheduledActualDto;
+import com.kafka.backend.common.AppTimeZone;
 import com.kafka.backend.calendar.CalendarPlanBlockDto;
 import com.kafka.backend.calendar.CalendarRangeResponse;
 import com.kafka.backend.calendar.CalendarService;
@@ -134,8 +136,12 @@ public class ReflectionService implements ReflectionProvider {
     private Snapshot buildSnapshot(UUID owner, LocalDate date) {
         CalendarRangeResponse range = calendarService.findInRange(date, date);
 
+        Instant generatedAt=Instant.now();
+        var seoulNow=java.time.LocalDateTime.ofInstant(generatedAt,AppTimeZone.ZONE);
+        var elapsedBlocks=range.elapsedActualBlocks(seoulNow);
+        var elapsedUnscheduled=range.elapsedUnscheduledActual(seoulNow);
         List<TimeBlock> plannedBlocks = range.planBlocks().stream().map(this::toTimeBlock).toList();
-        List<TimeBlock> actualBlocks = range.actualBlocks().stream().map(this::toTimeBlock).toList();
+        List<TimeBlock> actualBlocks = elapsedBlocks.stream().map(this::toTimeBlock).toList();
         List<StateSegment> stateBlocks = range.stateBlocks().stream()
                 .map(block -> new StateSegment(
                         block.startAt().toLocalTime(), block.endAt().toLocalTime(),
@@ -145,11 +151,11 @@ public class ReflectionService implements ReflectionProvider {
 
         int workPlanned = sumMinutes(range.planBlocks(), CalendarPlanBlockDto::domainType, com.kafka.backend.plannedtimeblock.PlanDomainType.WORK);
         int lifePlanned = sumMinutes(range.planBlocks(), CalendarPlanBlockDto::domainType, com.kafka.backend.plannedtimeblock.PlanDomainType.LIFE);
-        int workActual = range.actualBlocks().stream().filter(b -> "WORK".equals(b.domainType())).mapToInt(CalendarActualBlockDto::durationMinutes).sum();
-        int lifeActual = range.actualBlocks().stream().filter(b -> "LIFE".equals(b.domainType())).mapToInt(CalendarActualBlockDto::durationMinutes).sum();
+        int workActual = elapsedBlocks.stream().filter(b -> "WORK".equals(b.domainType())).mapToInt(CalendarActualBlockDto::durationMinutes).sum();
+        int lifeActual = elapsedBlocks.stream().filter(b -> "LIFE".equals(b.domainType())).mapToInt(CalendarActualBlockDto::durationMinutes).sum();
 
-        workActual += range.unscheduledActual().stream().filter(b -> "WORK".equals(b.domainType())).mapToInt(com.kafka.backend.calendar.CalendarUnscheduledActualDto::durationMinutes).sum();
-        lifeActual += range.unscheduledActual().stream().filter(b -> "LIFE".equals(b.domainType())).mapToInt(com.kafka.backend.calendar.CalendarUnscheduledActualDto::durationMinutes).sum();
+        workActual += elapsedUnscheduled.stream().filter(b -> "WORK".equals(b.domainType())).mapToInt(CalendarUnscheduledActualDto::durationMinutes).sum();
+        lifeActual += elapsedUnscheduled.stream().filter(b -> "LIFE".equals(b.domainType())).mapToInt(CalendarUnscheduledActualDto::durationMinutes).sum();
 
         List<com.kafka.backend.checklist.ChecklistDailyEntry> checklistEntries =
                 checklistDailyEntryRepository.findByUserIdAndWorkDateBetween(owner, date, date);
@@ -158,12 +164,12 @@ public class ReflectionService implements ReflectionProvider {
                 .count();
 
         return new Snapshot(
-                date, Instant.now(),
+                date, generatedAt,
                 plannedBlocks, actualBlocks, stateBlocks,
                 new WorkSummary(workPlanned, workActual),
                 new TimeSummary(lifePlanned, lifeActual),
                 new ChecklistSummary((int) checklistPassed, (int) checklistEntries.stream()
-                        .filter(e -> e.getResult() != com.kafka.backend.checklist.ChecklistResult.UNRECORDED).count()), range.unscheduledActual()
+                        .filter(e -> e.getResult() != com.kafka.backend.checklist.ChecklistResult.UNRECORDED).count()), elapsedUnscheduled
         );
     }
 

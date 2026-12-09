@@ -50,23 +50,23 @@ colors are browser-local preference data.
 This section supersedes conflicting historical policy below. Source: the latest
 Kafka_AI_WorkSpace Calendar CURRENT policy and third-pass Calendar addendum.
 
-- Everyday activity states are Plan and Actual. Plan is excluded from actual time
-  statistics; Actual is included. No automatic conversion when a date arrives.
+- Everyday activity states are Plan and Actual. Reviews count elapsed Actual
+  only: scheduled blocks qualify at their end time, and untimed blocks qualify
+  on their record date in Asia/Seoul. Block type stays the same as time passes.
 - A prominent Plan / Actual selector precedes the title in the block editor.
   State changes autosave as one logical block. Execute / Running / End and paired
   Plan-versus-Actual comparison are retired from normal Calendar interaction.
-- Actual is allowed on past dates and today, including times later today than
-  the current clock. Asia/Seoul determines the date. Tomorrow and later are
-  Plan-only for new blocks and state changes, with an in-context explanation.
-- Plan paste stays Plan. Actual paste/move into tomorrow or later becomes Plan;
-  past/today may remain Actual. Each block in a batch uses its own target date.
-  Duration, relative placement and valid reusable fields survive; execution IDs
-  and session state do not propagate to new copies.
+- Since 2026-12-09, Actual can be saved on past, current and future Seoul
+  dates. Plan and Actual preserve their type on paste and move. Conversion
+  follows the explicit Plan / Actual selector. Clipboard copies inherit the
+  reusable fields and relative timing, with independent identity.
 - Calendar owns Plans; WORK, supplemental WORK and LIFE retain ownership of
   Actual records. Conversion is transactional and preserves lightweight lineage.
   Existing history is retained; no mass historical data rewrite is authorized.
-- WORK Actual still requires a valid existing WorkRecord. Missing prerequisites
-  produce an actionable Calendar error without redirect or fabricated attendance.
+- Creating or moving WORK Actual into today or the past uses the existing
+  WorkRecord prerequisites. Future WORK and supplemental WORK have their own
+  Calendar date within their source table. They remain Calendar records after
+  their date arrives, independently of Work Log attendance.
 - Controls are 전체 / Actual / Plan / 회고. Review centers on Actual totals and
   notes, independently of Plan-to-Actual pairs.
 - 빠른 블록 unifies reusable defaults. Recent and saved entries share one picker;

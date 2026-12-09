@@ -1,5 +1,4 @@
 import { validLocalDate } from "@/lib/localDateBridge";
-import { actualAllowed, futureActualMessage } from "./actualPolicy";
 import type { CalendarCategory } from "./appearance";
 import { STATE_LABELS, observedRange } from "./statePolicy";
 import type { ActualSourceType, CalendarStateBlockDto, CalendarUnscheduledActualDto, PlanDomainType, StateGroup } from "@/lib/api/types";
@@ -61,7 +60,6 @@ export function hasValidEditorTiming(value: CalendarEditorValue): boolean {
 export function validateEditor(value: CalendarEditorValue): string | null {
   if (value.kind !== "state" && !value.title.trim()) return "제목을 입력하세요.";
   if (!validLocalDate(value.date)) return "날짜를 입력하세요.";
-  if (value.kind === "actual" && !actualAllowed(value.date)) return futureActualMessage;
   if (value.kind === "actual" && value.domainType === "WORK" && !value.categoryId) return "업무 카테고리를 선택하세요.";
   if(value.unscheduled && value.kind === "plan")return null;
   if (value.unscheduled && value.kind === "actual") return Number.isInteger(value.duration) && value.duration > 0 ? null : "소요 시간을 정수 분으로 입력하세요.";

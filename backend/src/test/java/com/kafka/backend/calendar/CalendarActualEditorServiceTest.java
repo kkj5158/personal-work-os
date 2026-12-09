@@ -152,14 +152,27 @@ class CalendarActualEditorServiceTest {
         assertThat(unscheduled.title()).isEqualTo("Before");assertThat(unscheduled.categoryId()).isEqualTo(categoryId);assertThat(unscheduled.memo()).isEqualTo("Old");
         verify(records,never()).save(any());
     }
-    @Test void todayFutureClockAndHistoricalCreationAreAllowedButTomorrowIsRejected() {
+    @Test void lifeActualCanBeCreatedForPastTodayAndFutureDates() {
         var today=LocalDate.now(AppTimeZone.ZONE);
-        for(var date:List.of(today,today.minusDays(1))) {
+        for(var date:List.of(today.minusDays(1),today,today.plusDays(1),today.plusWeeks(1))) {
             var saved=service.save(ActualSourceType.LIFE_TIME_ENTRY,null,new CalendarActualEditRequest(date,null,"Committed",60,LocalTime.of(22,0),LocalTime.of(23,0),null,null));
+            assertThat(saved.date()).isEqualTo(date);
             assertThat(saved.durationMinutes()).isEqualTo(60);
         }
-        assertThatThrownBy(()->service.save(ActualSourceType.LIFE_TIME_ENTRY,null,new CalendarActualEditRequest(today.plusDays(1),null,"Future",60,LocalTime.of(22,0),LocalTime.of(23,0),null,null))).hasMessage("내일 이후 일정은 Plan으로 기록됩니다.");
-        verify(life,times(2)).save(any());
+        verify(life,times(4)).save(any());
+    }
+
+    @Test void futureWorkActualUsesCalendarDateWithoutCreatingAttendance() {
+        var date=LocalDate.now(AppTimeZone.ZONE).plusDays(1);
+        for (var type : List.of(ActualSourceType.WORK_TIME_ENTRY,ActualSourceType.SUPPLEMENTAL_WORK_ENTRY)) {
+            var saved=service.save(type,null,new CalendarActualEditRequest(date,category.getId(),"Scheduled",45,LocalTime.of(9,0),LocalTime.of(10,0),null,null));
+            assertThat(saved.date()).isEqualTo(date);
+            assertThat(saved.sourceType()).isEqualTo(type);
+            assertThat(saved.durationMinutes()).isEqualTo(type==ActualSourceType.WORK_TIME_ENTRY ? 60 : 45);
+        }
+        verify(work).save(argThat(entry -> entry.getWorkRecordId()==null && date.equals(entry.getCalendarDate())));
+        verify(supplemental).save(argThat(entry -> entry.getWorkRecordId()==null && date.equals(entry.getCalendarDate())));
+        verify(records,never()).save(any());
     }
     @Test void deletingAndUndoingConvertedActualDeletesAndRestoresItsHiddenPlan() {
         UUID id=existing(ActualSourceType.LIFE_TIME_ENTRY);

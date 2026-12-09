@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import { elapsedActual } from "./actualPolicy";
 import {
   EMPTY_WEEK,
   getWeeklyReview,
@@ -368,7 +369,8 @@ function Pattern({
   projection: CalendarRangeResponse;
   categories: CalendarCategory[];
 }) {
-  const blocks = projection.actualBlocks.map((b) => ({ ...b, id: b.sourceId }));
+  const now = new Date();
+  const blocks = projection.actualBlocks.filter((b) => elapsedActual(b, now)).map((b) => ({ ...b, id: b.sourceId }));
   const appearance = (b: GridBlock) =>
     categoryAppearance(
       b.domainType,

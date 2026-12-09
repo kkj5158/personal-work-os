@@ -4,7 +4,6 @@ import { apiClient, ApiError } from "@/lib/api/client";
 import { createPlannedBlock, updatePlannedBlock } from "@/lib/api/plannedBlocks";
 import { createLifeStateEntry, deleteLifeStateEntry, updateLifeStateEntry } from "@/lib/api/lifeStateEntries";
 import { rememberTitle, rememberQuickBlock } from "./creationPresets";
-import { actualAllowed, futureActualMessage } from "./actualPolicy";
 import { editorDateTime, hasValidEditorTiming, meaningfulEditorDraft, timeMinutes, validateEditor, type CalendarEditorValue } from "./editorModel";
 
 export function planInput(v: CalendarEditorValue) {
@@ -142,7 +141,7 @@ export function useCalendarEditor(refresh:()=>Promise<void>, notify:(toast:Calen
     }
   },[assign,cancelTimer,save]);
 
-  async function changeState(kind:"plan"|"actual",targetDate?:string) {
+  async function changeState(kind:"plan"|"actual") {
     cancelTimer();
     // Resolve a possibly committed Actual before converting it, so the selector
     // cannot create a Plan beside an Actual whose response was lost.
@@ -150,8 +149,7 @@ export function useCalendarEditor(refresh:()=>Promise<void>, notify:(toast:Calen
     if(kind === "plan" && unresolved?.kind === "actual" && !unresolved.id && creation.current?.key === unresolved.key && !await save(true))return;
     const initial=current.current;
     if(!initial || initial.kind === "state" || initial.kind === kind || transitionLock.current)return;
-    if(kind === "actual" && !actualAllowed(initial.date)){setError(futureActualMessage);return;}
-    if(!initial.id && !writer.current){change({kind,...(targetDate ? {date:targetDate} : {}),sourceType:kind === "actual" ? initial.domainType === "LIFE" ? "LIFE_TIME_ENTRY" : "WORK_TIME_ENTRY" : undefined});return;}
+      if(!initial.id && !writer.current){change({kind,sourceType:kind === "actual" ? initial.domainType === "LIFE" ? "LIFE_TIME_ENTRY" : "WORK_TIME_ENTRY" : undefined});return;}
     transitionLock.current=true;
     setTransitioning(true);
     let converted:{kind:"PLAN"|"ACTUAL";id:string;sourceType?:CalendarEditorValue["sourceType"]}|undefined;
@@ -161,17 +159,16 @@ export function useCalendarEditor(refresh:()=>Promise<void>, notify:(toast:Calen
       if(!await save(true,true))return false;
       const before=current.current;
       if(!before || before.key!==initial.key)return false;
-      const next={...before,kind,date:targetDate ?? before.date,sourceType:kind === "actual" ? before.domainType === "LIFE" ? "LIFE_TIME_ENTRY" as const : before.preferredActualSourceType ?? "WORK_TIME_ENTRY" as const : undefined,dirty:false,transitionFrom:{id:before.id!,sourceType:before.sourceType}};
+      const next={...before,kind,sourceType:kind === "actual" ? before.domainType === "LIFE" ? "LIFE_TIME_ENTRY" as const : before.preferredActualSourceType ?? "WORK_TIME_ENTRY" as const : undefined,dirty:false,transitionFrom:{id:before.id!,sourceType:before.sourceType}};
       const validation=kind === "actual" ? validateEditor(next) : null;
       if(validation){setError(validation);return false;}
       setBusy(true);setStatus("저장 중…");assign(next);
       try {
-        const result=await apiClient.post<{kind:"PLAN"|"ACTUAL";id:string;sourceType?:CalendarEditorValue["sourceType"]}>("/api/calendar/state",{kind:before.kind.toUpperCase(),id:before.id,sourceType:before.sourceType,targetState:kind.toUpperCase(),...(targetDate ? {plan:planInput(next)} : {})});
+        const result=await apiClient.post<{kind:"PLAN"|"ACTUAL";id:string;sourceType?:CalendarEditorValue["sourceType"]}>("/api/calendar/state",{kind:before.kind.toUpperCase(),id:before.id,sourceType:before.sourceType,targetState:kind.toUpperCase()});
         converted=result;
         assign({...next,id:result.id,sourceType:result.sourceType ?? undefined,preferredActualSourceType:kind === "plan" ? before.sourceType : before.preferredActualSourceType});
         try{await refreshRef.current();}catch{notifyRef.current({message:"저장되었지만 Calendar를 새로고침하지 못했습니다."});}
         if(current.current?.key===next.key)assign({...current.current,transitionFrom:undefined});
-        if(targetDate)notifyRef.current({message:futureActualMessage});
         setStatus("저장됨");setError(null);return true;
       } catch(e){assign(before);setStatus("변경 실패");setError(e instanceof Error ? e.message : "상태를 변경하지 못했습니다.");return false;}
     };

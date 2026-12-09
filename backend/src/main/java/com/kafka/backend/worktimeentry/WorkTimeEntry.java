@@ -6,6 +6,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 
@@ -32,8 +33,11 @@ public class WorkTimeEntry {
     @Column(name = "user_id", nullable = false, updatable = false)
     private UUID userId;
 
-    @Column(name = "work_record_id", nullable = false)
+    @Column(name = "work_record_id")
     private UUID workRecordId;
+
+    @Column(name = "calendar_date")
+    private LocalDate calendarDate;
 
     @Column(name = "category_id", nullable = false)
     private UUID categoryId;
@@ -131,6 +135,16 @@ public class WorkTimeEntry {
 
     public void moveToWorkRecord(UUID workRecordId) {
         this.workRecordId = workRecordId;
+        this.calendarDate = null;
+    }
+
+    public void moveToCalendarDate(LocalDate date) {
+        this.workRecordId = null;
+        this.calendarDate = date;
+    }
+
+    public LocalDate getCalendarDate() {
+        return calendarDate;
     }
 
     public UUID getWorkRecordId() {

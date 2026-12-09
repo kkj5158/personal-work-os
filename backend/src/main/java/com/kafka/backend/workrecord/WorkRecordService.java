@@ -140,8 +140,10 @@ public class WorkRecordService {
         if (existing.isEmpty() && workDate.isAfter(LocalDate.now(AppTimeZone.ZONE))) {
             throw new InvalidRequestException("A future date cannot have an actual attendance record yet — plan it in Attendance Management instead");
         }
-        if ((request.workTimeEntries()!=null && !request.workTimeEntries().isEmpty()) || (request.supplementalWorkEntries()!=null && !request.supplementalWorkEntries().isEmpty()))
-            com.kafka.backend.calendar.CalendarActualDateRule.requireAllowed(workDate);
+        if (workDate.isAfter(LocalDate.now(AppTimeZone.ZONE))
+                && (request.workTimeEntries()!=null && !request.workTimeEntries().isEmpty()
+                    || request.supplementalWorkEntries()!=null && !request.supplementalWorkEntries().isEmpty()))
+            throw new InvalidRequestException("미래 WORK 활동은 Calendar에서 기록하세요.");
         if (request.workScore() != null && (request.workScore() < 0 || request.workScore() > 100)) {
             throw new InvalidRequestException("Work score must be between 0 and 100");
         }

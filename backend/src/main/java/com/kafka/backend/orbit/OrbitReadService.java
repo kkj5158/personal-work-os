@@ -112,7 +112,7 @@ public class OrbitReadService {
         }
     }
 
-    /** Calendar intentions may be in the future; factual histories may not. */
+    /** Scheduling tools can read future dates. */
     static Period planningPeriod(String from, String to, LocalDate today) {
         if (from == null && to == null) return new Period(today, today.plusDays(13));
         if (from == null || to == null || from.isBlank() || to.isBlank()) {
@@ -208,7 +208,8 @@ public class OrbitReadService {
         Period p = planningPeriod(from, to, today());
         return payload("calendar.range", calendar.findInRange(p.from(), p.to()),
                 "period", periodData(p),
-                "note", "Planned and actual calendar facts retain their canonical meanings.");
+                "asOf", java.time.OffsetDateTime.now(AppTimeZone.ZONE),
+                "note", "Calendar includes future Actual bookings. For elapsed activity totals, count timed Actual through endAt and untimed Actual through the local asOf date (Asia/Seoul). Actual is a block type.");
     }
 
     public Map<String, Object> workRecords(String from, String to) {

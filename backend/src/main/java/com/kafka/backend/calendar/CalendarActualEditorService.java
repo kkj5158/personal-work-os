@@ -37,6 +37,7 @@ public class CalendarActualEditorService {
     private final Map<UUID, Deleted> undo = new ConcurrentHashMap<>();
     private record Deleted(UUID userId, ActualSourceType type, Object entity, com.kafka.backend.plannedtimeblock.PlannedTimeBlock retainedPlan, Instant expires) {}
     public record DeleteResult(UUID undoToken) {}
+    private record Validated(int duration, WorkRecord target) {}
     public CalendarActualEditorService(WorkTimeEntryRepository work, SupplementalWorkEntryRepository supplemental,
             LifeTimeEntryRepository life, WorkRecordRepository records, ActivityCategoryRepository workCategories,
             LifeCategoryRepository lifeCategories, CurrentUserProvider users, ActualOverlapChecker overlap, com.kafka.backend.project.PhaseRepository phases) {
@@ -57,7 +58,8 @@ public class CalendarActualEditorService {
         UUID user=users.getCurrentUserId();
         overlap.lockOwner(user);
         Object existing=id==null ? null : owned(type,id);
-        int duration=validate(type,id,r,existing,user,allowOverlap);
+        var validated=validate(type,id,r,existing,user,allowOverlap);
+        int duration=validated.duration();
         if(existing instanceof WorkTimeEntry e) bumpRecord(e.getWorkRecordId());
         if(existing instanceof SupplementalWorkEntry e) bumpRecord(e.getWorkRecordId());
         OffsetDateTime start=stored(r.date(),r.startTime()), end=stored(r.date(),r.endTime());
@@ -69,22 +71,22 @@ public class CalendarActualEditorService {
             e.moveToDate(r.date()); e.applyChanges(r.categoryId(),title,duration,start,end,memo);
             saved=life.save(e);
         } else {
-            WorkRecord target=records.findByUserIdAndWorkDate(user,r.date())
-                .orElseThrow(()->new InvalidRequestException("이 날짜의 근무 기록을 먼저 저장한 뒤 WORK 기록을 추가하거나 이동하세요."));
-            bumpRecord(target.getId());
-            if(type==ActualSourceType.WORK_TIME_ENTRY && !target.getStatus().isWorkday())
-                throw new InvalidRequestException("정규 WORK 기록은 근무일의 근무 기록에만 추가하거나 이동할 수 있습니다.");
+            WorkRecord target=validated.target();
+            UUID targetId=target==null ? null : target.getId();
+            bumpRecord(targetId);
             if(type==ActualSourceType.WORK_TIME_ENTRY) {
-                WorkTimeEntry e=existing==null ? new WorkTimeEntry(UUID.randomUUID(),user,target.getId(),null,null,null,null,nextWorkPosition(target.getId())) : (WorkTimeEntry)existing;
-                int position=e.getWorkRecordId().equals(target.getId()) ? e.getPosition() : nextWorkPosition(target.getId());
-                e.moveToWorkRecord(target.getId()); e.applyChanges(r.categoryId(),title,duration,memo,position); e.schedule(start,end);
+                WorkTimeEntry e=existing==null ? new WorkTimeEntry(UUID.randomUUID(),user,null,null,null,null,null,0) : (WorkTimeEntry)existing;
+                int position=targetId==null ? 0 : targetId.equals(e.getWorkRecordId()) ? e.getPosition() : nextWorkPosition(targetId);
+                if(targetId==null) e.moveToCalendarDate(r.date()); else e.moveToWorkRecord(targetId);
+                e.applyChanges(r.categoryId(),title,duration,memo,position);
+                e.schedule(start,end);
                 if(r.phaseId()!=null) e.setPhaseId(r.phaseId());
                 saved=work.save(e);
             } else {
-                validateSupplementalInterval(target,start,end);
-                SupplementalWorkEntry e=existing==null ? new SupplementalWorkEntry(UUID.randomUUID(),user,target.getId(),null,null,null,null,null,null,nextSupplementalPosition(target.getId())) : (SupplementalWorkEntry)existing;
-                int position=e.getWorkRecordId().equals(target.getId()) ? e.getPosition() : nextSupplementalPosition(target.getId());
-                e.moveToWorkRecord(target.getId()); e.applyChanges(r.categoryId(),title,duration,start,end,memo,position);
+                SupplementalWorkEntry e=existing==null ? new SupplementalWorkEntry(UUID.randomUUID(),user,null,null,null,null,null,null,null,0) : (SupplementalWorkEntry)existing;
+                int position=targetId==null ? 0 : targetId.equals(e.getWorkRecordId()) ? e.getPosition() : nextSupplementalPosition(targetId);
+                if(targetId==null) e.moveToCalendarDate(r.date()); else e.moveToWorkRecord(targetId);
+                e.applyChanges(r.categoryId(),title,duration,start,end,memo,position);
                 if(r.phaseId()!=null) e.setPhaseId(r.phaseId());
                 saved=supplemental.save(e);
             }
@@ -97,10 +99,9 @@ public class CalendarActualEditorService {
         validate(type,null,request,null,users.getCurrentUserId(),false);
     }
     public void validateNewAllowOverlap(ActualSourceType type, CalendarActualEditRequest r) {validate(type,null,r,null,users.getCurrentUserId(),true);}
-    private int validate(ActualSourceType type, UUID id, CalendarActualEditRequest r, Object existing, UUID user, boolean allowOverlap) {
+    private Validated validate(ActualSourceType type, UUID id, CalendarActualEditRequest r, Object existing, UUID user, boolean allowOverlap) {
         if(r.date()==null || r.title()==null || r.title().isBlank())
             throw new InvalidRequestException("Date, title and a positive duration are required.");
-        CalendarActualDateRule.requireAllowed(r.date());
         var previous=existing==null ? null : dto(type,existing);
         boolean sameTiming=previous!=null && previous.date().equals(r.date()) && Objects.equals(previous.startTime(),r.startTime()) && Objects.equals(previous.endTime(),r.endTime());
         int duration=(allowOverlap || sameTiming) && r.startTime()!=null && r.endTime()!=null && r.endTime().isAfter(r.startTime())
@@ -114,14 +115,23 @@ public class CalendarActualEditorService {
         UUID phase=type==ActualSourceType.LIFE_TIME_ENTRY?null:r.phaseId()!=null?r.phaseId():previous==null?null:previous.phaseId();
         if(start!=null && !allowOverlap && !sameTiming) overlap.assertNoConflict(user,r.date(),start,end,type,id,
             new ActualOverlapChecker.Content(r.title(),r.categoryId(),duration,r.memo(),phase));
-        if(type!=ActualSourceType.LIFE_TIME_ENTRY) {
-            WorkRecord target=records.findByUserIdAndWorkDate(user,r.date())
-                .orElseThrow(()->new InvalidRequestException("이 날짜의 근무 기록을 먼저 저장한 뒤 WORK 기록을 추가하거나 이동하세요."));
-            if(type==ActualSourceType.WORK_TIME_ENTRY && !target.getStatus().isWorkday())
-                throw new InvalidRequestException("정규 WORK 기록은 근무일의 근무 기록에만 추가하거나 이동할 수 있습니다.");
-            if(type==ActualSourceType.SUPPLEMENTAL_WORK_ENTRY) validateSupplementalInterval(target,start,end);
+        WorkRecord target=null;
+        if(type!=ActualSourceType.LIFE_TIME_ENTRY && !r.date().isAfter(LocalDate.now(AppTimeZone.ZONE))) {
+            LocalDate calendarDate=switch(existing) {
+                case WorkTimeEntry e -> e.getCalendarDate();
+                case SupplementalWorkEntry e -> e.getCalendarDate();
+                case null, default -> null;
+            };
+            // An existing independent block remains editable after its date arrives.
+            if(!r.date().equals(calendarDate)) {
+                target=records.findByUserIdAndWorkDate(user,r.date())
+                    .orElseThrow(()->new InvalidRequestException("이 날짜의 근무 기록을 먼저 저장한 뒤 WORK 기록을 추가하거나 이동하세요."));
+                if(type==ActualSourceType.WORK_TIME_ENTRY && !target.getStatus().isWorkday())
+                    throw new InvalidRequestException("정규 WORK 기록은 근무일의 근무 기록에만 추가하거나 이동할 수 있습니다.");
+                if(type==ActualSourceType.SUPPLEMENTAL_WORK_ENTRY) validateSupplementalInterval(target,start,end);
+            }
         }
-        return duration;
+        return new Validated(duration,target);
     }
     public DeleteResult delete(ActualSourceType type,UUID id) {
         overlap.lockOwner(users.getCurrentUserId());
@@ -172,18 +182,18 @@ public class CalendarActualEditorService {
         switch(d.type()) {
             case WORK_TIME_ENTRY -> {
                 WorkTimeEntry e=(WorkTimeEntry)d.entity();
-                if(!records.findById(e.getWorkRecordId()).orElseThrow(()->new ResourceNotFoundException("Work Log not found")).getStatus().isWorkday())
+                if(e.getWorkRecordId()!=null && !records.findById(e.getWorkRecordId()).orElseThrow(()->new ResourceNotFoundException("Work Log not found")).getStatus().isWorkday())
                     throw new InvalidRequestException("Regular Work Actual requires a working-day Work Log.");
                 if(work.existsById(view.id())) throw new InvalidRequestException("Actual already exists");
-                if(work.findByWorkRecordIdOrderByPositionAsc(e.getWorkRecordId()).stream().anyMatch(x->x.getPosition().equals(e.getPosition())))
+                if(e.getWorkRecordId()!=null && work.findByWorkRecordIdOrderByPositionAsc(e.getWorkRecordId()).stream().anyMatch(x->x.getPosition().equals(e.getPosition())))
                     e.applyChanges(e.getCategoryId(),e.getItem(),e.getMinutes(),e.getMemo(),nextWorkPosition(e.getWorkRecordId()));
                 work.save(e);
             }
             case SUPPLEMENTAL_WORK_ENTRY -> {
                 SupplementalWorkEntry e=(SupplementalWorkEntry)d.entity();
-                validateSupplementalInterval(records.findById(e.getWorkRecordId()).orElseThrow(()->new ResourceNotFoundException("Work Log not found")),start,end);
+                if(e.getWorkRecordId()!=null) validateSupplementalInterval(records.findById(e.getWorkRecordId()).orElseThrow(()->new ResourceNotFoundException("Work Log not found")),start,end);
                 if(supplemental.existsById(view.id())) throw new InvalidRequestException("Actual already exists");
-                if(supplemental.findByWorkRecordIdOrderByPositionAsc(e.getWorkRecordId()).stream().anyMatch(x->x.getPosition().equals(e.getPosition())))
+                if(e.getWorkRecordId()!=null && supplemental.findByWorkRecordIdOrderByPositionAsc(e.getWorkRecordId()).stream().anyMatch(x->x.getPosition().equals(e.getPosition())))
                     e.applyChanges(e.getCategoryId(),e.getItem(),e.getTotalMinutes(),e.getStartAt(),e.getEndAt(),e.getMemo(),nextSupplementalPosition(e.getWorkRecordId()));
                 supplemental.save(e);
             }
@@ -193,7 +203,7 @@ public class CalendarActualEditorService {
         return view;
     }
     private void bumpRecord(UUID id) {
-        if(entityManager!=null)entityManager.lock(records.findById(id).orElseThrow(()->new ResourceNotFoundException("Work Log not found")),jakarta.persistence.LockModeType.OPTIMISTIC_FORCE_INCREMENT);
+        if(id!=null && entityManager!=null)entityManager.lock(records.findById(id).orElseThrow(()->new ResourceNotFoundException("Work Log not found")),jakarta.persistence.LockModeType.OPTIMISTIC_FORCE_INCREMENT);
     }
     private int nextWorkPosition(UUID recordId) {
         return work.findByWorkRecordIdOrderByPositionAsc(recordId).stream().mapToInt(WorkTimeEntry::getPosition).max().orElse(-1)+1;
@@ -222,11 +232,12 @@ public class CalendarActualEditorService {
     }
     private CalendarActualEditorDto dto(ActualSourceType type,Object entity) {
         if(entity instanceof LifeTimeEntry e) return new CalendarActualEditorDto(type,e.getId(),e.getEntryDate(),e.getLifeCategoryId(),e.getTitle(),e.getDurationMinutes(),time(e.getStartAt()),time(e.getEndAt()),e.getMemo(),null);
-        if(entity instanceof WorkTimeEntry e) return new CalendarActualEditorDto(type,e.getId(),date(e.getWorkRecordId()),e.getCategoryId(),e.getItem(),e.getMinutes(),time(e.getStartAt()),time(e.getEndAt()),e.getMemo(),e.getPhaseId());
+        if(entity instanceof WorkTimeEntry e) return new CalendarActualEditorDto(type,e.getId(),date(e.getCalendarDate(),e.getWorkRecordId()),e.getCategoryId(),e.getItem(),e.getMinutes(),time(e.getStartAt()),time(e.getEndAt()),e.getMemo(),e.getPhaseId());
         SupplementalWorkEntry e=(SupplementalWorkEntry)entity;
-        return new CalendarActualEditorDto(type,e.getId(),date(e.getWorkRecordId()),e.getCategoryId(),e.getItem(),e.getTotalMinutes(),time(e.getStartAt()),time(e.getEndAt()),e.getMemo(),e.getPhaseId());
+        return new CalendarActualEditorDto(type,e.getId(),date(e.getCalendarDate(),e.getWorkRecordId()),e.getCategoryId(),e.getItem(),e.getTotalMinutes(),time(e.getStartAt()),time(e.getEndAt()),e.getMemo(),e.getPhaseId());
     }
-    private LocalDate date(UUID id) {
+    private LocalDate date(LocalDate calendarDate,UUID id) {
+        if(calendarDate!=null) return calendarDate;
         WorkRecord record=records.findById(id).orElseThrow(()->new ResourceNotFoundException("Work Log not found"));
         if(!record.getUserId().equals(users.getCurrentUserId())) throw new ResourceNotFoundException("Work Log not found");
         return record.getWorkDate();
