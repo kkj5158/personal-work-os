@@ -2,6 +2,7 @@ package com.kafka.backend.supplementalwork;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -11,6 +12,8 @@ public interface SupplementalWorkEntryRepository extends JpaRepository<Supplemen
     List<SupplementalWorkEntry> findByWorkRecordIdOrderByPositionAsc(UUID workRecordId);
 
     List<SupplementalWorkEntry> findByWorkRecordIdInOrderByWorkRecordIdAscPositionAsc(List<UUID> workRecordIds);
+
+    List<SupplementalWorkEntry> findByUserIdAndCalendarDateBetweenOrderByCalendarDateAscStartAtAsc(UUID userId, LocalDate from, LocalDate to);
 
     Optional<SupplementalWorkEntry> findByIdAndUserId(UUID id, UUID userId);
 

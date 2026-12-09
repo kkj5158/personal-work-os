@@ -6,7 +6,6 @@ import com.kafka.backend.lifetime.LifeTimeEntry;
 import com.kafka.backend.lifetime.LifeTimeEntryRepository;
 import com.kafka.backend.supplementalwork.SupplementalWorkEntry;
 import com.kafka.backend.supplementalwork.SupplementalWorkEntryRepository;
-import com.kafka.backend.workrecord.WorkRecord;
 import com.kafka.backend.workrecord.WorkRecordRepository;
 import com.kafka.backend.worktimeentry.WorkTimeEntry;
 import com.kafka.backend.worktimeentry.WorkTimeEntryRepository;
@@ -18,7 +17,6 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -28,10 +26,7 @@ import java.util.UUID;
  * for the same user and (same-day) date. State is excluded entirely; an
  * Actual record with no start/end is outside this check until scheduled.
  * <p>
- * Every entity here stores {@code workRecordId}/plain foreign ids rather
- * than JPA relationships (matching this codebase's existing style), so
- * gathering "every scheduled Actual on this date" is done by resolving the
- * date's WorkRecord first rather than a cross-entity join query.
+ * Work entries are selected by their Calendar date or the date's WorkRecord.
  */
 @Component
 public class ActualOverlapChecker {
@@ -129,18 +124,20 @@ public class ActualOverlapChecker {
     public List<Interval> scheduledIntervals(UUID userId, LocalDate date) {
         List<Interval> intervals = new ArrayList<>();
 
-        Optional<WorkRecord> workRecord = workRecordRepository.findByUserIdAndWorkDate(userId, date);
-        if (workRecord.isPresent()) {
-            UUID workRecordId = workRecord.get().getId();
-            for (WorkTimeEntry entry : workTimeEntryRepository.findByWorkRecordIdOrderByPositionAsc(workRecordId)) {
-                if (entry.getStartAt() != null) {
-                    intervals.add(new Interval(ActualSourceType.WORK_TIME_ENTRY, entry.getId(), entry.getItem(), entry.getStartAt(), entry.getEndAt(),Content.from(entry)));
-                }
+        var workEntries = new ArrayList<>(workTimeEntryRepository.findByUserIdAndCalendarDateBetweenOrderByCalendarDateAscStartAtAsc(userId, date, date));
+        var supplementalEntries = new ArrayList<>(supplementalWorkEntryRepository.findByUserIdAndCalendarDateBetweenOrderByCalendarDateAscStartAtAsc(userId, date, date));
+        workRecordRepository.findByUserIdAndWorkDate(userId, date).ifPresent(record -> {
+            workEntries.addAll(workTimeEntryRepository.findByWorkRecordIdOrderByPositionAsc(record.getId()));
+            supplementalEntries.addAll(supplementalWorkEntryRepository.findByWorkRecordIdOrderByPositionAsc(record.getId()));
+        });
+        for (WorkTimeEntry entry : workEntries) {
+            if (entry.getStartAt() != null) {
+                intervals.add(new Interval(ActualSourceType.WORK_TIME_ENTRY, entry.getId(), entry.getItem(), entry.getStartAt(), entry.getEndAt(),Content.from(entry)));
             }
-            for (SupplementalWorkEntry entry : supplementalWorkEntryRepository.findByWorkRecordIdOrderByPositionAsc(workRecordId)) {
-                if (entry.getStartAt() != null) {
-                    intervals.add(new Interval(ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, entry.getId(), entry.getItem(), entry.getStartAt(), entry.getEndAt(),Content.from(entry)));
-                }
+        }
+        for (SupplementalWorkEntry entry : supplementalEntries) {
+            if (entry.getStartAt() != null) {
+                intervals.add(new Interval(ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, entry.getId(), entry.getItem(), entry.getStartAt(), entry.getEndAt(),Content.from(entry)));
             }
         }
 

@@ -244,12 +244,15 @@ public class SupplementalWorkEntryService {
             throw new InvalidRequestException("endTime must be after startTime");
         }
         com.kafka.backend.common.ActivityTiming.duration(entry.getTotalMinutes(), startTime, endTime);
-        WorkRecord workRecord = workRecordRepository.findById(entry.getWorkRecordId())
-                .orElseThrow(() -> new ResourceNotFoundException("Work record not found: " + entry.getWorkRecordId()));
-
-        OffsetDateTime startAt = AppTimeZone.toStored(workRecord.getWorkDate().atTime(startTime));
-        OffsetDateTime endAt = AppTimeZone.toStored(workRecord.getWorkDate().atTime(endTime));
-        overlapChecker.assertNoConflict(userId, workRecord.getWorkDate(), startAt, endAt, ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, id);
+        var date = entry.getCalendarDate();
+        if (date == null) {
+            date = workRecordRepository.findById(entry.getWorkRecordId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Work record not found: " + entry.getWorkRecordId()))
+                    .getWorkDate();
+        }
+        OffsetDateTime startAt = AppTimeZone.toStored(date.atTime(startTime));
+        OffsetDateTime endAt = AppTimeZone.toStored(date.atTime(endTime));
+        overlapChecker.assertNoConflict(userId, date, startAt, endAt, ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, id);
 
         entry.schedule(startAt, endAt);
         return repository.save(entry);

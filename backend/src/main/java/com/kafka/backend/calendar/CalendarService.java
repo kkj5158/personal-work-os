@@ -89,36 +89,40 @@ public class CalendarService {
         List<CalendarActualBlockDto> actualBlocks = new ArrayList<>();
         List<CalendarUnscheduledActualDto> unscheduledActual = new ArrayList<>();
 
+        var workEntries = new ArrayList<>(workTimeEntryRepository.findByUserIdAndCalendarDateBetweenOrderByCalendarDateAscStartAtAsc(userId, from, to));
+        var supplementalEntries = new ArrayList<>(supplementalWorkEntryRepository.findByUserIdAndCalendarDateBetweenOrderByCalendarDateAscStartAtAsc(userId, from, to));
         if (!workRecordIds.isEmpty()) {
-            for (WorkTimeEntry entry : workTimeEntryRepository.findByWorkRecordIdInOrderByWorkRecordIdAscPositionAsc(workRecordIds)) {
-                LocalDate date = workDateByRecordId.get(entry.getWorkRecordId());
-                if (entry.getStartAt() != null) {
-                    actualBlocks.add(new CalendarActualBlockDto(
-                            ActualSourceType.WORK_TIME_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
-                            AppTimeZone.toDisplay(entry.getStartAt()), AppTimeZone.toDisplay(entry.getEndAt()),
-                            entry.getMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
-                    ));
-                } else {
-                    unscheduledActual.add(new CalendarUnscheduledActualDto(
-                            ActualSourceType.WORK_TIME_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
-                            entry.getMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
-                    ));
-                }
+            workEntries.addAll(workTimeEntryRepository.findByWorkRecordIdInOrderByWorkRecordIdAscPositionAsc(workRecordIds));
+            supplementalEntries.addAll(supplementalWorkEntryRepository.findByWorkRecordIdInOrderByWorkRecordIdAscPositionAsc(workRecordIds));
+        }
+        for (WorkTimeEntry entry : workEntries) {
+            LocalDate date = entry.getCalendarDate() != null ? entry.getCalendarDate() : workDateByRecordId.get(entry.getWorkRecordId());
+            if (entry.getStartAt() != null) {
+                actualBlocks.add(new CalendarActualBlockDto(
+                        ActualSourceType.WORK_TIME_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
+                        AppTimeZone.toDisplay(entry.getStartAt()), AppTimeZone.toDisplay(entry.getEndAt()),
+                        entry.getMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
+                ));
+            } else {
+                unscheduledActual.add(new CalendarUnscheduledActualDto(
+                        ActualSourceType.WORK_TIME_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
+                        entry.getMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
+                ));
             }
-            for (SupplementalWorkEntry entry : supplementalWorkEntryRepository.findByWorkRecordIdInOrderByWorkRecordIdAscPositionAsc(workRecordIds)) {
-                LocalDate date = workDateByRecordId.get(entry.getWorkRecordId());
-                if (entry.getStartAt() != null) {
-                    actualBlocks.add(new CalendarActualBlockDto(
-                            ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
-                            AppTimeZone.toDisplay(entry.getStartAt()), AppTimeZone.toDisplay(entry.getEndAt()),
-                            entry.getTotalMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
-                    ));
-                } else {
-                    unscheduledActual.add(new CalendarUnscheduledActualDto(
-                            ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
-                            entry.getTotalMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
-                    ));
-                }
+        }
+        for (SupplementalWorkEntry entry : supplementalEntries) {
+            LocalDate date = entry.getCalendarDate() != null ? entry.getCalendarDate() : workDateByRecordId.get(entry.getWorkRecordId());
+            if (entry.getStartAt() != null) {
+                actualBlocks.add(new CalendarActualBlockDto(
+                        ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
+                        AppTimeZone.toDisplay(entry.getStartAt()), AppTimeZone.toDisplay(entry.getEndAt()),
+                        entry.getTotalMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
+                ));
+            } else {
+                unscheduledActual.add(new CalendarUnscheduledActualDto(
+                        ActualSourceType.SUPPLEMENTAL_WORK_ENTRY, entry.getId(), "WORK", date, entry.getItem(),
+                        entry.getTotalMinutes(), entry.getCategoryId(), null, entry.getPhaseId(), entry.getMemo()
+                ));
             }
         }
 

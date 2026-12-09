@@ -1,14 +1,15 @@
 import type { CalendarRangeResponse } from "@/lib/api/types";
 import type { CalendarCategory } from "./appearance";
 import { formatDuration } from "./duration";
+import { elapsedActual } from "./actualPolicy";
 
 /** Review is based on Actuals; no execution links or matched Plan pairs needed. */
-export function CalendarReview({range,categories}:{range:CalendarRangeResponse;categories:CalendarCategory[]}) {
+export function CalendarReview({range,categories,now=new Date()}:{range:CalendarRangeResponse;categories:CalendarCategory[];now?:Date}) {
   const totals=new Map<string,number>();
   let work=0,life=0;
   const entries=[...range.actualBlocks.map(b=>({...b,minutes:b.durationMinutes})),...range.unscheduledActual.map(b=>({...b,minutes:b.durationMinutes}))];
   for(const item of entries){
-    if(!Number.isFinite(item.minutes) || item.minutes<=0)continue;
+    if(!elapsedActual(item,now) || !Number.isFinite(item.minutes) || item.minutes<=0)continue;
     if(item.domainType==="WORK")work+=item.minutes;else life+=item.minutes;
     const id=item.domainType==="WORK" ? item.activityCategoryId : item.lifeCategoryId;
     const name=categories.find(c=>c.domain===item.domainType && c.id===id)?.name ?? "카테고리 없음";

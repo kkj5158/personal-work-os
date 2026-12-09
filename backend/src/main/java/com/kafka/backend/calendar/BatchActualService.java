@@ -73,7 +73,6 @@ public class BatchActualService {
         if (date == null) {
             throw new InvalidRequestException("date is required");
         }
-        CalendarActualDateRule.requireAllowed(date);
         if (items == null || items.isEmpty()) {
             throw new InvalidRequestException("items must not be empty");
         }
@@ -112,12 +111,11 @@ public class BatchActualService {
             return new BatchActualResponse(false, validation);
         }
 
-        // WORK items need an existing workday WorkRecord to attach to — Batch
-        // Actual never creates or changes attendance status itself (that is
-        // AttendancePlan/WorkRecord's own decision, out of this feature's scope).
-        WorkRecord workRecord = workRecordRepository.findByUserIdAndWorkDate(userId, date).orElse(null);
+        // Future work is independent of attendance, just like a single Calendar Actual.
+        boolean future = date.isAfter(LocalDate.now(AppTimeZone.ZONE));
+        WorkRecord workRecord = future ? null : workRecordRepository.findByUserIdAndWorkDate(userId, date).orElse(null);
         boolean hasWorkItem = items.stream().anyMatch(item -> "WORK".equals(item.domainType()));
-        if (hasWorkItem && (workRecord == null || !workRecord.getStatus().isWorkday())) {
+        if (hasWorkItem && !future && (workRecord == null || !workRecord.getStatus().isWorkday())) {
             List<BatchActualItemResult> results = new ArrayList<>();
             for (int index = 0; index < items.size(); index++) {
                 boolean isWork = "WORK".equals(items.get(index).domainType());
@@ -137,9 +135,10 @@ public class BatchActualService {
 
             if ("WORK".equals(item.domainType())) {
                 WorkTimeEntry entry = new WorkTimeEntry(
-                        UUID.randomUUID(), userId, workRecord.getId(), item.categoryId(),
-                        item.title().trim(), item.durationMinutes(), normalizeMemo(item.memo()), nextWorkPosition++
+                        UUID.randomUUID(), userId, workRecord == null ? null : workRecord.getId(), item.categoryId(),
+                        item.title().trim(), item.durationMinutes(), normalizeMemo(item.memo()), workRecord == null ? 0 : nextWorkPosition++
                 );
+                if (future) entry.moveToCalendarDate(date);
                 if (startAt != null) {
                     entry.schedule(startAt, endAt);
                 }

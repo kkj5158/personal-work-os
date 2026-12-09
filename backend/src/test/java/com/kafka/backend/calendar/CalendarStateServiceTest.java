@@ -68,9 +68,13 @@ class CalendarStateServiceTest {
   }
   assertThat(total()).isEqualTo(60);assertThat(db.queryForObject("select count(*) from life_time_entries",Integer.class)).isEqualTo(1);
  }
- @Test void pastAllowedTomorrowRejectedWithoutMutation() {
-  toActual(plan(today.minusDays(1)).getId());assertThat(total()).isEqualTo(60);
-  var future=plan(today.plusDays(1));assertThatThrownBy(()->toActual(future.getId())).hasMessage("내일 이후 일정은 Plan으로 기록됩니다.");assertThat(total()).isEqualTo(60);assertThat(readPlan(future.getId(),user).orElseThrow().getConvertedSourceId()).isNull();
+ @Test void pastAndFuturePlansCanBothConvertToActual() {
+  toActual(plan(today.minusDays(1)).getId());
+  var future=plan(today.plusDays(1));
+  var actual=toActual(future.getId());
+  assertThat(actual.kind()).isEqualTo(Kind.ACTUAL);
+  assertThat(actual(actual.sourceType(),actual.id()).date()).isEqualTo(today.plusDays(1));
+  assertThat(readPlan(future.getId(),user).orElseThrow().getConvertedSourceId()).isEqualTo(actual.id());
  }
  @Test void lateFailureRollsBackSourceCreationAndPlanRetirement() throws Exception {
   var p=plan(today);doThrow(new IllegalStateException("flush failed")).when(entities).flush();
@@ -85,7 +89,7 @@ class CalendarStateServiceTest {
    var p=toPlan(new Ref(Kind.ACTUAL,id,ActualSourceType.SUPPLEMENTAL_WORK_ENTRY));var a=toActual(p.id());assertThat(a.sourceType()).isEqualTo(ActualSourceType.SUPPLEMENTAL_WORK_ENTRY);assertThat(actual(a.sourceType(),a.id()).durationMinutes()).isEqualTo(30);
   }
  }
- @Test void actualMoveToFuturePlanUsesNewTimingAndCanUndoToOriginalActual() {
+ @Test void explicitActualToPlanUsesSuppliedTimingAndCanConvertBack() {
   var a=toActual(plan(today).getId());var moved=service.change(new CalendarStateService.Change(Kind.ACTUAL,a.id(),a.sourceType(),Kind.PLAN,new CalendarActualEditRequest(today.plusDays(1),null,"Moved",60,LocalTime.of(13,0),LocalTime.of(14,0),null,null),null));assertThat(total()).isZero();assertThat(readPlan(moved.id(),user).orElseThrow().getPlanDate()).isEqualTo(today.plusDays(1));
   var restored=service.change(new CalendarStateService.Change(Kind.PLAN,moved.id(),null,Kind.ACTUAL,new CalendarActualEditRequest(today,null,"Block",60,LocalTime.of(22,0),LocalTime.of(23,0),null,null),null));assertThat(actual(restored.sourceType(),restored.id()).date()).isEqualTo(today);assertThat(total()).isEqualTo(60);
  }

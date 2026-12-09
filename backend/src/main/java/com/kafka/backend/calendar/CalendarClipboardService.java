@@ -49,21 +49,14 @@ public class CalendarClipboardService {
         var result=new ArrayList<Ref>();
         for(int i=0;i<request.refs().size();i++) {
             var ref=request.refs().get(i);var item=request.items().get(i);
-            if(ref.kind()==Kind.ACTUAL && item.kind()==Kind.ACTUAL && ref.sourceType()!=item.sourceType())throw new InvalidRequestException("A move cannot change the source domain");
-            if(ref.kind()==Kind.ACTUAL && item.kind()==Kind.ACTUAL && CalendarActualDateRule.isFuture(item.actual().date())) {
-                result.add(states.change(new CalendarStateService.Change(ref.kind(),ref.id(),ref.sourceType(),Kind.PLAN,item.actual(),null)));
-            } else if(ref.kind()==Kind.PLAN && item.kind()==Kind.ACTUAL) {
-                // Reverse a future-date move during Undo, retaining source domain and duration.
-                result.add(states.change(new CalendarStateService.Change(ref.kind(),ref.id(),null,Kind.ACTUAL,item.actual(),null)));
-            } else {
-                if(ref.kind()!=item.kind())throw new InvalidRequestException("A move cannot change the source domain");
-                switch(ref.kind()) {
-                    case PLAN -> plans.saveRequest(ref.id(),item.plan());
-                    case ACTUAL -> actuals.save(ref.sourceType(),ref.id(),item.actual());
-                    case GROUP -> groups.update(ref.id(),item.group());
-                }
-                result.add(ref);
+            if(ref.kind()!=item.kind() || ref.kind()==Kind.ACTUAL && ref.sourceType()!=item.sourceType())
+                throw new InvalidRequestException("A move cannot change the source domain");
+            switch(ref.kind()) {
+                case PLAN -> plans.saveRequest(ref.id(),item.plan());
+                case ACTUAL -> actuals.save(ref.sourceType(),ref.id(),item.actual());
+                case GROUP -> groups.update(ref.id(),item.group());
             }
+            result.add(ref);
         }
         return result;
     }
@@ -72,9 +65,6 @@ public class CalendarClipboardService {
     }
     private record Deleted(UUID owner, List<Restore> items, Instant expires) {}
     private final CalendarExecutionService executions;
-    private CalendarStateService states;
-    @org.springframework.beans.factory.annotation.Autowired
-    public void setStates(CalendarStateService states) {this.states=states;}
     private final CalendarActualEditorService actuals;
     private final PlannedTimeBlockService plans;
     private final PlannedTimeBlockRepository planRows;
@@ -108,11 +98,7 @@ public class CalendarClipboardService {
     public PasteResult paste(Paste request) {
         lockOwner();
         checkSize(request.items());
-        // Evaluate each target date independently; never carry Actual identity into a copy.
-        request=new Paste(request.items().stream().map(item->item!=null && item.kind()==Kind.ACTUAL && item.actual()!=null && CalendarActualDateRule.isFuture(item.actual().date())
-                ? new Item(Kind.PLAN,CalendarStateService.planFromActual(item.sourceType(),item.actual()),null,null,null) : item).toList(),request.excludeConflicts());
         var results=new ArrayList<Result>();
-        var accepted=new ArrayList<CalendarActualEditRequest>();
         for(int i=0;i<request.items().size();i++) {
             Item item=request.items().get(i);
             if(item==null || item.kind()==null)throw new InvalidRequestException("Calendar item kind is required");
@@ -125,8 +111,6 @@ public class CalendarClipboardService {
                 if(item.actual()==null || item.sourceType()==null)throw new InvalidRequestException("Actual source and values are required");
                 try {
                     actuals.validateNewAllowOverlap(item.sourceType(),item.actual());
-                    var value=item.actual();
-                    accepted.add(value);
                 } catch(InvalidRequestException | ResourceNotFoundException e) { error=e.getMessage(); }
             }
             results.add(new Result(i,null,error));
