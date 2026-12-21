@@ -107,12 +107,13 @@ public class MoneyProcessingService {
              """,(rs,n)->contextualAttempt(rs),owner,java.sql.Timestamp.from(since.minusSeconds(MoneyReviewService.PAIR_WINDOW_SECONDS)),java.sql.Timestamp.from(attempts.stream().map(a->a.candidate().occurredAt()).max(Comparator.naturalOrder()).orElse(clock.instant()).plusSeconds(MoneyReviewService.PAIR_WINDOW_SECONDS+90)));
             if(terminal.size()+attempts.size()>500)return 0;
             var graph=new ArrayList<>(attempts);graph.addAll(terminal);var terminalIds=new HashSet<>(terminal.stream().map(ParseAttempt::rawEventId).toList());
-            var proposals=new VerifiedMoneyTransferMatcher(clock,observationWindow,transferWindow).propose(new MoneyTransferMatcher.Context(money.accounts(),graph,existing));
+            var registry=money.accounts();
+            var proposals=new VerifiedMoneyTransferMatcher(clock,observationWindow,transferWindow).propose(new MoneyTransferMatcher.Context(registry,graph,existing));
             Set<UUID> done=new HashSet<>();int posted=0;
             for(var p:proposals){
                 var scheduled=p.sources().stream().filter(s->!terminalIds.contains(s.rawEventId())).toList();if(scheduled.isEmpty())continue;
                 boolean terminalRelated=p.sources().stream().anyMatch(s->terminalIds.contains(s.rawEventId()));
-                if(!terminalRelated&&p.transaction()!=null)for(var source:scheduled){var candidate=attempts.stream().filter(a->a.rawEventId().equals(source.rawEventId())).findFirst().orElseThrow().candidate();terminalRelated=terminal.stream().anyMatch(a->a.candidate().amount().compareTo(candidate.amount())==0&&VerifiedMoneyTransferMatcher.close(a.candidate(),candidate,transferWindow)&&Objects.equals(a.candidate().provider(),candidate.provider())&&Objects.equals(a.candidate().sourceAccountHint(),candidate.sourceAccountHint())&&Objects.equals(a.candidate().destinationAccountHint(),candidate.destinationAccountHint()));if(terminalRelated)break;}
+                if(!terminalRelated&&p.transaction()!=null)for(var source:scheduled){var candidate=attempts.stream().filter(a->a.rawEventId().equals(source.rawEventId())).findFirst().orElseThrow().candidate();terminalRelated=terminal.stream().anyMatch(a->a.candidate().amount().compareTo(candidate.amount())==0&&VerifiedMoneyTransferMatcher.close(a.candidate(),candidate,transferWindow)&&MoneyAccountResolver.sameRoute(registry,a.candidate(),candidate));if(terminalRelated)break;}
                 if(terminalRelated){for(var source:scheduled){money.finishProcessing(source.rawEventId(),ProcessingState.REVIEW_REQUIRED,"LATE_TERMINAL_EVIDENCE_REQUIRES_CONFIRMATION");done.add(source.rawEventId());}continue;}
                 boolean sameFactCandidate=p.transaction()!=null||Set.of("POSSIBLE_ALREADY_POSTED_ROUTE","LATE_POSTED_TRANSFER_SOURCE_OVERLAP").contains(Objects.toString(p.evidence().get("reason"),""));
                 if(sameFactCandidate&&scheduled.size()==1&&p.sources().size()==1&&attachProvenSameFact(money,owner,attempts.stream().filter(a->a.rawEventId().equals(scheduled.getFirst().rawEventId())).findFirst().orElseThrow(),existing)){

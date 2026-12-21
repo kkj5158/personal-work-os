@@ -129,20 +129,25 @@ public final class VerifiedMoneyTransferMatcher implements MoneyTransferMatcher 
     // Transport keys are capture identity, not bank movement identity. Reject every member
     // of an indistinguishable component before creating any single-route or paired proposal.
     static boolean indistinguishable(ParsedCandidate a,ParsedCandidate b){
+        return indistinguishable(a,b,List.of());
+    }
+    private static boolean indistinguishable(ParsedCandidate a,ParsedCandidate b,List<MoneyAccount> accounts){
         return a!=null&&b!=null&&a.amount()!=null&&b.amount()!=null&&a.parseStatus()==ParseStatus.PARSED&&b.parseStatus()==ParseStatus.PARSED
             &&Objects.equals(a.provider(),b.provider())&&a.direction()==b.direction()
-            &&a.amount().compareTo(b.amount())==0&&Objects.equals(a.sourceAccountHint(),b.sourceAccountHint())
-            &&Objects.equals(a.destinationAccountHint(),b.destinationAccountHint())
+            &&a.amount().compareTo(b.amount())==0&&MoneyAccountResolver.sameRoute(accounts,a,b)
             &&Objects.equals(a.counterpartyText(),b.counterpartyText())&&Objects.equals(a.notificationSubtype(),b.notificationSubtype())
             &&Objects.equals(a.occurredAt(),b.occurredAt())&&Objects.equals(a.postedAt(),b.postedAt())
             &&Objects.equals(a.postBalance(),b.postBalance());
     }
     /** Bank minute, route, amount and unchanged balance can describe one recaptured ordinary movement. */
     static boolean sameOrdinaryMovement(ParsedCandidate a,ParsedCandidate b){
+        return sameOrdinaryMovement(a,b,List.of());
+    }
+    private static boolean sameOrdinaryMovement(ParsedCandidate a,ParsedCandidate b,List<MoneyAccount> accounts){
         return MoneyOrdinaryAdmission.ordinary(a)&&MoneyOrdinaryAdmission.ordinary(b)&&a.postedAt()!=null&&b.postedAt()!=null
             &&Duration.between(a.postedAt(),b.postedAt()).abs().compareTo(POST_WINDOW)<=0
             &&Objects.equals(a.provider(),b.provider())&&a.direction()==b.direction()&&a.amount().compareTo(b.amount())==0
-            &&Objects.equals(a.sourceAccountHint(),b.sourceAccountHint())&&Objects.equals(a.destinationAccountHint(),b.destinationAccountHint())
+            &&MoneyAccountResolver.sameRoute(accounts,a,b)
             &&Objects.equals(a.counterpartyText(),b.counterpartyText())&&a.providerOccurredAt()!=null&&a.providerOccurredAt().equals(b.providerOccurredAt())
             &&a.postBalance()!=null&&b.postBalance()!=null&&a.postBalance().compareTo(b.postBalance())==0;
     }
@@ -165,7 +170,7 @@ public final class VerifiedMoneyTransferMatcher implements MoneyTransferMatcher 
         return false;
     }
     private boolean ambiguousExplicitCapture(ParsedCandidate a,ParsedCandidate b,List<MoneyAccount> accounts){
-        if(a==null||b==null||a.direction()==null||a.direction()!=b.direction()||a.amount()==null||b.amount()==null||a.amount().compareTo(b.amount())!=0||!Objects.equals(a.provider(),b.provider())||a.sourceAccountHint()==null||a.destinationAccountHint()==null||!Objects.equals(a.sourceAccountHint(),b.sourceAccountHint())||!Objects.equals(a.destinationAccountHint(),b.destinationAccountHint())||!close(a,b,PROVIDER_WINDOW)||a.postedAt()==null||b.postedAt()==null)return false;
+        if(a==null||b==null||a.direction()==null||a.direction()!=b.direction()||a.amount()==null||b.amount()==null||a.amount().compareTo(b.amount())!=0||!Objects.equals(a.provider(),b.provider())||a.sourceAccountHint()==null||a.destinationAccountHint()==null||!MoneyAccountResolver.sameRoute(accounts,a,b)||!close(a,b,PROVIDER_WINDOW)||a.postedAt()==null||b.postedAt()==null)return false;
         var from=resolver.resolve(accounts,a.provider(),a.sourceAccountHint());var to=resolver.resolve(accounts,a.provider(),a.destinationAccountHint());if(!from.resolved()||!to.resolved()||from.account().id().equals(to.account().id()))return false;
         if(a.postBalance()!=null&&b.postBalance()!=null&&!a.postedAt().equals(b.postedAt())){
             var before=a.postedAt().isBefore(b.postedAt())?a:b;var after=before==a?b:a;
@@ -182,7 +187,7 @@ public final class VerifiedMoneyTransferMatcher implements MoneyTransferMatcher 
         Set<UUID> ambiguous=new HashSet<>();
         for(var a:context.attempts())for(var b:context.attempts())
             if(!a.rawEventId().equals(b.rawEventId())&&!posted.contains(a.rawEventId())&&!posted.contains(b.rawEventId())
-                &&(indistinguishable(a.candidate(),b.candidate())||sameOrdinaryMovement(a.candidate(),b.candidate())||ambiguousExplicitCapture(a.candidate(),b.candidate(),context.accounts()))){ambiguous.add(a.rawEventId());ambiguous.add(b.rawEventId());}
+                &&(indistinguishable(a.candidate(),b.candidate(),context.accounts())||sameOrdinaryMovement(a.candidate(),b.candidate(),context.accounts())||ambiguousExplicitCapture(a.candidate(),b.candidate(),context.accounts()))){ambiguous.add(a.rawEventId());ambiguous.add(b.rawEventId());}
         // An ambiguous bank-side duplicate makes its connected opposite side ambiguous too.
         // Do not strand that side as a seemingly independent external movement.
         boolean changed;do{changed=false;for(var a:context.attempts())for(var b:context.attempts()){

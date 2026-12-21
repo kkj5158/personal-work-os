@@ -81,17 +81,43 @@ public class MoneyService {
     private MoneyAccount accountRow(ResultSet r, int n) throws SQLException {
         return new MoneyAccount(r.getObject("id", UUID.class), r.getString("provider"), r.getString("display_name"),
                 AccountRole.valueOf(r.getString("role")), r.getString("masked_reference"), r.getString("suffix"),
-                r.getBoolean("archived"), r.getLong("version"),r.getString("emoji"),r.getString("image_data"),r.getObject("funding_account_id",UUID.class),r.getBoolean("include_in_assets"),r.getBoolean("include_in_statistics"),r.getString("memo"),r.getString("fund_group"),r.getString("savings_subtype"),r.getInt("fund_order"));
+                r.getBoolean("archived"), r.getLong("version"),r.getString("emoji"),r.getString("image_data"),r.getObject("funding_account_id",UUID.class),r.getBoolean("include_in_assets"),r.getBoolean("include_in_statistics"),r.getString("memo"),r.getString("fund_group"),r.getString("savings_subtype"),r.getInt("fund_order"),
+                Arrays.asList((String[])r.getArray("verified_masks").getArray()));
     }
     @Transactional(readOnly = true)
     public List<MoneyAccount> accounts() {
-        return db.query("select * from money_accounts where user_id=? order by created_at,id", this::accountRow, owner());
+        return db.query(MoneyMaskAliases.ACCOUNTS+" order by created_at,id", this::accountRow, owner());
     }
     @Transactional(readOnly = true)
     public MoneyAccount account(UUID id) {
-        return found(db.query("select * from money_accounts where user_id=? and id=?", this::accountRow, owner(), id));
+        return found(db.query(MoneyMaskAliases.ACCOUNTS+" and id=?", this::accountRow, owner(), id));
     }
     private void ownerLock(){db.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))",Object.class,"money:"+owner());}
+    @Transactional(readOnly=true)
+    public List<MoneyMaskAliases.Option> maskOptions(UUID id) {
+        return new MoneyMaskAliases(db,owner()).options(account(id),accounts());
+    }
+
+    public MoneyAccount changeMask(UUID id,MoneyMaskAliases.Change input) {
+        ownerLock();
+        var current=account(id);
+        require(input!=null && input.attemptId()!=null && input.register()!=null,"변경할 알림을 선택하세요.");
+        MoneyMeaningService.version(current.version(),input.expectedVersion());
+        var registry=new MoneyMaskAliases(db,owner());
+        var all=accounts();
+        var option=registry.options(current,all).stream()
+            .filter(o->o.attemptId().equals(input.attemptId()) && o.registered()!=input.register())
+            .findFirst().orElseThrow(()->new InvalidRequestException("연결 상태가 바뀌었습니다. 다시 확인하세요."));
+        require(!input.register() || Boolean.TRUE.equals(input.bankVerified()),"은행 앱에서 동일 계좌인지 확인하세요.");
+        var masks=new ArrayList<>(current.verifiedMasks());
+        if(input.register())masks.add(option.mask());else masks.remove(option.mask());
+        var history=new MoneyAccountProviderChange(db,json,owner());
+        history.preserve(history.inspect(current,current.withVerifiedMasks(masks),all));
+        changed(registry.apply(id,option));
+        changed(db.update("update money_accounts set version=version+1,updated_at=now() where user_id=? and id=? and version=?",
+            owner(),id,input.expectedVersion()));
+        return account(id);
+    }
     public MoneyAccount createAccount(AccountInput input) {
         return createAccount(input,null,null);
     }
@@ -123,6 +149,7 @@ public class MoneyService {
         var current=account(id);
         require(request!=null&&request.fingerprint()!=null,"금융기관 변경 영향을 먼저 확인하세요.");
         MoneyMeaningService.version(current.version(),request.expectedVersion());
+        require(current.verifiedMasks().isEmpty(),"추가 마스킹 연결을 먼저 해제하세요.");
         var target=withProvider(current,request.provider());
         var changes=new MoneyAccountProviderChange(db,json,owner());
         var plan=changes.inspect(current,target,accounts());
@@ -139,6 +166,9 @@ public class MoneyService {
         require(input != null && input.expectedVersion() != null && input.expectedVersion() >= 0, "Expected version is required");
         accountInput(input.account());
         var a = input.account(); presentation(a,id);
+        require(current.verifiedMasks().isEmpty() || (current.provider().equals(a.provider())
+            && Objects.equals(current.maskedReference(),a.maskedReference()) && Objects.equals(current.suffix(),a.suffix())),
+            "은행이나 계좌 식별 정보를 변경하려면 추가 마스킹 연결을 먼저 해제하세요.");
         if(!current.provider().equals(a.provider())){
             MoneyMeaningService.version(current.version(),input.expectedVersion());
             var next=new MoneyAccount(id,a.provider(),a.displayName(),a.role(),a.maskedReference(),a.suffix(),
