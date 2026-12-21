@@ -129,7 +129,12 @@ public class MoneyReviewBatchService {
      var assessed=new MoneyReviewAdmission(db,users,json,money).assess(List.of(subject)).get(subject);require(assessed!=null&&assessed.eligible(),"금융 근거가 변경되었습니다. 다시 확인하세요.");
      if(!Objects.equals(Objects.toString(assessed.parseAttemptId(),""),Objects.toString(item.get("admissionParseAttemptId"),"")))throw new OptimisticLockConflictException("분석 근거가 변경되었습니다. 새 미리보기가 필요합니다.");
      if(!Objects.equals(new MoneyReviewAdmission(db,users,json,money).fingerprint(assessed),item.get("admissionFingerprint")))throw new OptimisticLockConflictException("금액·시각·소유 계좌가 변경되었습니다. 새 미리보기가 필요합니다.");
-     UUID fact=money.recordUnresolvedTransactionId(assessed.transaction());long processingVersion=money.finishProcessingVersion(subject,MoneyTypes.ProcessingState.PROCESSED,"USER_CONFIRMED");UUID event=UUID.randomUUID();
+     UUID fact=money.recordUnresolvedTransactionId(assessed.transaction());
+     long processingVersion=money.finishProcessingVersion(subject,MoneyTypes.ProcessingState.PROCESSED,"USER_CONFIRMED");
+     var recorded=money.transaction(fact);
+     if(MoneyFinancialEvidence.quickProof(db,owner(),money,recorded,money.accounts())!=null)
+      MoneyObservedDirectionService.publishNew(db,owner(),recorded);
+     UUID event=UUID.randomUUID();
      // V73 enqueues every ledger INSERT. Review admits financial facts only; later explicit Bookkeeping requests can requeue normally.
      db.update("update money_classification_jobs set status='PROTECTED',result=cast(? as jsonb),updated_at=now() where user_id=? and transaction_id=? and status='QUEUED' and not requested",json.writeValueAsString(Map.of("reason","REVIEW_ADMISSION_ONLY")),owner(),fact);
      db.update("insert into money_ai_events(id,user_id,subject_id,kind,payload) values(?,?,?,'MOVE_TO_BOOKKEEPING',cast(? as jsonb))",event,owner(),subject,json.writeValueAsString(Map.of("kind","RAW","before",item,"transactionId",fact,"after",Map.of("version",processingVersion,"state","COMPLETED"))));
