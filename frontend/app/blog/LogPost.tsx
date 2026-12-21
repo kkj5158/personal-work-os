@@ -50,6 +50,7 @@ type Props = {
   openImage: (images: string[], index: number) => void;
   setGuard: GuardSink;
   beforeChange: () => Promise<boolean>;
+  continueThread?: (post: Post, trigger: HTMLElement) => void;
   repliesOnly?: boolean;
   maxImages?: number;
   maxImageBytes?: number;
@@ -377,6 +378,7 @@ export function LogPost({
   openImage,
   setGuard,
   beforeChange,
+  continueThread,
   repliesOnly = false,
   maxImages,
   maxImageBytes,
@@ -752,15 +754,21 @@ export function LogPost({
           ) : (
             <>
               <div
-                className="post-body editable"
+                className={continueThread ? "post-body thread-trigger" : "post-body editable"}
                 role="button"
                 tabIndex={0}
-                title="클릭하여 바로 수정"
-                onClick={edit}
+                aria-haspopup={continueThread ? "dialog" : undefined}
+                title={continueThread ? "스레드 이어 쓰기" : "클릭하여 바로 수정"}
+                onClick={(e) => {
+                  if ((e.target as Element).closest?.("a,button,input,textarea")) return;
+                  if (continueThread) continueThread(p, e.currentTarget);
+                  else void edit();
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
+                  if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
-                    edit();
+                    if (continueThread) continueThread(p, e.currentTarget);
+                    else void edit();
                   }
                 }}
               >
@@ -818,14 +826,16 @@ export function LogPost({
               <Icon name="comment" />
               {p.replyCount > 0 && <span>{p.replyCount}</span>}
             </button>
-            <button
-              className={`act-btn ${p.repostedAt ? "reposted" : ""}`}
-              disabled={busy || editing}
-              title="내 기록 다시 공유"
-              onClick={() => void action("reposted", !p.repostedAt)}
-            >
-              <Icon name="repost" />
-            </button>
+            {scope === "diet" && (
+              <button
+                className={`act-btn ${p.repostedAt ? "reposted" : ""}`}
+                disabled={busy || editing}
+                title="내 기록 다시 공유"
+                onClick={() => void action("reposted", !p.repostedAt)}
+              >
+                <Icon name="repost" />
+              </button>
+            )}
             <button
               className="act-btn"
               title="텍스트 공유/복사"

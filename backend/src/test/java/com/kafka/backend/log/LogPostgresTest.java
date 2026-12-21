@@ -46,8 +46,12 @@ class LogPostgresTest {
     migrate("V137__diet_presentation.sql");
     migrate("V139__diet_log_namespace.sql");
     migrate("V140__diet_threads.sql");
-    if (!info.getTestMethod().orElseThrow().getName().equals("sharedMigrationPreservesAllThreeLegacyIdentities")) {
+    String testName = info.getTestMethod().orElseThrow().getName();
+    if (!testName.equals("sharedMigrationPreservesAllThreeLegacyIdentities")) {
       migrate("V141__shared_pos_profiles.sql");
+      if (!testName.equals("legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations")) {
+        migrate("V144__log_thread_continuations.sql");
+      }
     }
     objects = new TestObjects();
     s =
@@ -91,6 +95,90 @@ class LogPostgresTest {
   void emptyReadDoesNotSeedOrWrite() {
     assertThat((List<?>) s.state().get("profiles")).isEmpty();
     assertThat(db.queryForObject("select count(*) from log_workspaces", Integer.class)).isZero();
+  }
+
+  @SuppressWarnings("unchecked")
+  List<String> threadTexts(UUID profile, UUID post) {
+    return ((List<Map<String, Object>>) s.thread(profile, post).get("parts")).stream()
+        .map(part -> (String) part.get("text"))
+        .toList();
+  }
+
+  @Test
+  void legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations() throws IOException {
+    UUID p = id(profile("journal")), other = id(profile("other"));
+    UUID image = readyImage(p);
+    UUID a = id(s.createPost(p, Map.of("id", UUID.randomUUID(), "text", "A", "images", List.of(image))));
+    s.createReply(p, a, Map.of("id", UUID.randomUUID(), "text", "R"));
+    var original = s.action(p, a, Map.of("action", "liked", "value", true,
+        "revision", s.getPost(p, a).get("revision")));
+    migrate("V144__log_thread_continuations.sql");
+    assertThat(threadTexts(p, a)).containsExactly("A");
+
+    var first = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("B", "C"));
+    var invalid = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("B", " "));
+    denied(() -> s.appendThread(p, a, invalid), 400);
+    assertThat(threadTexts(p, a)).containsExactly("A");
+    s.appendThread(p, a, first);
+    s.appendThread(p, a, first); // Client retries after losing its success response.
+    assertThat(threadTexts(p, a)).containsExactly("A", "B", "C");
+    UUID b = db.queryForObject("select id from log_posts where thread_root_id=? and thread_position=1",
+        UUID.class, a);
+    assertThat(s.thread(p, b)).isEqualTo(s.thread(p, a));
+    var second = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("D"));
+    s.appendThread(p, b, second);
+    s.appendThread(p, a, second);
+    assertThat(threadTexts(p, a)).containsExactly("A", "B", "C", "D");
+    assertThat(s.getPost(p, a)).isEqualTo(original);
+    assertThat(s.getPost(p, b)).containsEntry("replyCount", 0);
+    denied(() -> s.appendThread(p, a, Map.of("requestId", first.get("requestId"), "parts", List.of("E"))), 409);
+    denied(() -> s.thread(other, a), 404);
+    denied(() -> s.appendThread(other, b, second), 404);
+    denied(() -> s.dietScope().thread(p, a), 404);
+    current.set(OTHER);
+    denied(() -> s.thread(p, b), 404);
+    denied(() -> s.appendThread(p, a, second), 404);
+  }
+
+  @Test
+  void appendRollsBackTogetherWithReceiptAndDeletionDoesNotReplayACompletedBatch() {
+    UUID p = id(profile("journal")), a = id(post(p, "A"));
+    var request = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("B", "C"));
+    db.execute("alter table log_posts add constraint test_failure check (text <> 'C')");
+    assertThatThrownBy(() -> s.appendThread(p, a, request))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    assertThat(threadTexts(p, a)).containsExactly("A");
+    assertThat(db.queryForObject("select count(*) from log_thread_appends", Integer.class)).isZero();
+    db.execute("alter table log_posts drop constraint test_failure");
+    s.appendThread(p, a, request);
+    UUID b = db.queryForObject("select id from log_posts where thread_root_id=? and thread_position=1",
+        UUID.class, a);
+    UUID c = db.queryForObject("select id from log_posts where thread_root_id=? and thread_position=2",
+        UUID.class, a);
+    s.deletePost(p, a, Map.of("revision", 1, "confirm", true));
+    s.deletePost(p, b, Map.of("revision", 1, "confirm", true));
+    s.appendThread(p, c, request);
+    assertThat(threadTexts(p, c)).containsExactly("C");
+    s.appendThread(p, c, Map.of("requestId", UUID.randomUUID(), "parts", List.of("D")));
+    assertThat(threadTexts(p, c)).containsExactly("C", "D");
+  }
+
+  @Test
+  void concurrentAppendsAndDuplicateRequestsSerializeWithoutInterleaving() throws Exception {
+    UUID p = id(profile("journal")), a = id(post(p, "A"));
+    var first = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("B", "C"));
+    var second = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("D", "E"));
+    var start = new CountDownLatch(1);
+    try (var workers = Executors.newFixedThreadPool(3)) {
+      var jobs = List.of(first, second, first).stream().map((batch) -> workers.submit(() -> {
+        start.await();
+        s.appendThread(p, a, batch);
+        return null;
+      })).toList();
+      start.countDown();
+      for (var job : jobs) job.get(15, TimeUnit.SECONDS);
+    }
+    assertThat(threadTexts(p, a)).isIn(List.of("A", "B", "C", "D", "E"), List.of("A", "D", "E", "B", "C"));
   }
 
   @Test

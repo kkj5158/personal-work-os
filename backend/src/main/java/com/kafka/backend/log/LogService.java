@@ -3,6 +3,9 @@ package com.kafka.backend.log;
 import com.kafka.backend.common.CurrentUserProvider;
 import com.kafka.backend.shareddesk.storage.*;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
@@ -527,6 +530,80 @@ public class LogService {
   public Map<String, Object> getPost(UUID p, UUID id) {
     UUID o = owner();
     return postView(o, p, post(o, p, id));
+  }
+
+  private UUID threadRoot(UUID o, UUID p, UUID id) {
+    if (diet) throw error(404, "기록을 찾을 수 없습니다.");
+    var target = post(o, p, id);
+    return target.get("thread_root_id") instanceof UUID root ? root : id;
+  }
+
+  public Map<String, Object> thread(UUID p, UUID id) {
+    UUID o = owner(), root = threadRoot(o, p, id);
+    var parts = db.queryForList(
+        """
+        select id, text, created_at from log_posts
+        where owner_id=? and profile_id=? and (id=? or thread_root_id=?)
+        order by thread_position nulls first
+        """, o, p, root, root);
+    if (parts.isEmpty()) throw error(404, "기록을 찾을 수 없습니다.");
+    return Map.of("rootId", root, "parts", parts.stream().map(row -> {
+      UUID part = (UUID) row.get("id");
+      return Map.of("id", part, "text", row.get("text"),
+          "createdAt", millis(row.get("created_at")), "images", postImages(o, p, part));
+    }).toList());
+  }
+
+  public void appendThread(UUID p, UUID id, Map<String, Object> body) {
+    UUID o = owner();
+    locked(o, () -> {
+      UUID root = threadRoot(o, p, id);
+      UUID request = uuid(body.get("requestId"));
+      if (!(body.get("parts") instanceof List<?> parts) || parts.isEmpty() || parts.size() > 20)
+        throw error(400, "한 번에 1개부터 20개까지 이어 쓸 수 있습니다.");
+      var texts = parts.stream().map(part -> {
+        if (!(part instanceof String value)) throw error(400, "입력 형식을 확인해주세요.");
+        return text(Map.of("text", value), "text", 50000, true);
+      }).toList();
+      String fingerprint = threadFingerprint(texts);
+      int inserted = db.update(
+          """
+          insert into public.log_thread_appends(owner_id,profile_id,root_id,request_id,fingerprint)
+          values (?,?,?,?,?) on conflict do nothing
+          """, o, p, root, request, fingerprint);
+      if (inserted == 0) {
+        String saved = db.queryForObject(
+            """
+            select fingerprint from public.log_thread_appends
+            where owner_id=? and profile_id=? and root_id=? and request_id=?
+            """, String.class, o, p, root, request);
+        if (!fingerprint.equals(saved)) throw error(409, "이미 사용한 저장 요청입니다. 다시 저장해주세요.");
+        return null;
+      }
+      long position = db.queryForObject(
+          """
+          select coalesce(max(thread_position),0) from log_posts
+          where owner_id=? and profile_id=? and thread_root_id=?
+          """, Long.class, o, p, root);
+      for (String value : texts) {
+        db.update(
+            """
+            insert into log_posts(id,owner_id,profile_id,text,thread_root_id,thread_position)
+            values (?,?,?,?,?,?)
+            """, UUID.randomUUID(), o, p, value, root, ++position);
+      }
+      return null;
+    });
+  }
+
+  private static String threadFingerprint(List<String> texts) {
+    try {
+      // The existing text validator rejects NUL, so separators cannot occur inside a part.
+      byte[] payload = String.join("\0", texts).getBytes(StandardCharsets.UTF_8);
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   void setPostImages(UUID o, UUID p, UUID id, List<UUID> images) {

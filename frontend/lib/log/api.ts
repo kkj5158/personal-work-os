@@ -35,6 +35,11 @@ export type Post = {
   replyCount: number;
 };
 export type Draft = { text: string; images: string[]; revision: number };
+export type LogThread = {
+  rootId: string;
+  parts: Pick<Post, "id" | "text" | "createdAt" | "images">[];
+};
+export type ThreadAppend = { requestId: string; parts: string[] };
 export type State = {
   ownerId: string;
   profiles: Profile[];
@@ -68,6 +73,12 @@ export const logRequest = <T>(
   body?: unknown,
 ) => apiClient.scoped<T>(owner, path, method, body);
 export const loadState = (scope: LogScope = "blog") => apiClient.get<State>(logBase(scope) + "/state");
+const threadPath = (profile: string, post: string) =>
+  `${profilePath(profile)}/posts/${encodeURIComponent(post)}/thread`;
+export const loadThread = (owner: string, profile: string, post: string) =>
+  logRequest<LogThread>(owner, threadPath(profile, post));
+export const appendThread = (owner: string, profile: string, root: string, body: ThreadAppend) =>
+  logRequest<void>(owner, threadPath(profile, root), "POST", body);
 export const selectedProfile = (state: State | null) =>
   state?.profiles.find(profile => profile.id === state.activeProfileId) ?? state?.profiles[0];
 export const notifyProfileChange = (scope?: LogScope) =>

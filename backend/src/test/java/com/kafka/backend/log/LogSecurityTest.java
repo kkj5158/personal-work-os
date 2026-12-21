@@ -34,7 +34,8 @@ class LogSecurityTest {
   void anonymousCannotReadPrivateFamilies() throws Exception {
     for (String path :
         new String[] {
-          "/state", P + "/posts", P + "/draft", P + "/images" + ID, P + "/posts" + ID + "/replies"
+          "/state", P + "/posts", P + "/draft", P + "/images" + ID,
+          P + "/posts" + ID + "/replies", P + "/posts" + ID + "/thread"
         }) mvc.perform(get("/api/log" + path)).andExpect(status().isUnauthorized());
     verifyNoInteractions(service);
   }
@@ -49,7 +50,8 @@ class LogSecurityTest {
           P + "/images" + ID + "/complete",
           P + "/posts" + ID + "/delete",
           P + "/delete",
-          P + "/posts" + ID + "/replies"
+          P + "/posts" + ID + "/replies",
+          P + "/posts" + ID + "/thread"
         })
       mvc.perform(post("/api/log" + path).contentType("application/json").content("{}"))
           .andExpect(status().isUnauthorized());
