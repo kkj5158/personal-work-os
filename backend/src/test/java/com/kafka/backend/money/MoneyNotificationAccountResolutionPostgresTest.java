@@ -1,6 +1,8 @@
 package com.kafka.backend.money;
 
 import com.kafka.backend.common.ResourceNotFoundException;
+import com.kafka.backend.common.InvalidRequestException;
+import com.kafka.backend.common.OptimisticLockConflictException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +16,9 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.springframework.transaction.support.TransactionTemplate;
 import static com.kafka.backend.money.MoneyTypes.*;
 import static org.assertj.core.api.Assertions.*;
 
@@ -139,6 +144,74 @@ class MoneyNotificationAccountResolutionPostgresTest {
         assertThat(result.toString()).doesNotContain("0073", "0042");
         assertThat(fixture.money.attempts(raw)).hasSize(1);
         assertThat(fixture.db.queryForObject("select count(*) from money_transactions", Long.class)).isZero();
+    }
+
+    @Test void verifiedAliasReservesItsIdentityAcrossLaterAccountOperations() throws Exception {
+        var original=account("IBK","Synthetic reserved alias",OLD_MASK,"2058");
+        var other=account("IBK","Synthetic unrelated account",null,null);
+        var crossBank=account("WOORI","Synthetic other bank",NEW_MASK,null);
+        ibk("입금",NEW_MASK,0);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        var option=fixture.money.maskOptions(original.id()).getFirst();
+        var change=new MoneyMaskAliases.Change(original.version(),option.attemptId(),true,true);
+        var tx=new TransactionTemplate(fixture.manager);
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var attempts=List.of(executor.submit(()->registerOrConflict(tx,original.id(),change)),
+                executor.submit(()->registerOrConflict(tx,original.id(),change)));
+            assertThat(List.of(attempts.get(0).get(15,TimeUnit.SECONDS),attempts.get(1).get(15,TimeUnit.SECONDS)))
+                .containsExactlyInAnyOrder(true,false);
+        }
+        var linked=fixture.money.account(original.id());
+        assertThat(linked.verifiedMasks()).containsExactly(NEW_MASK);
+        assertThatThrownBy(()->tx.execute(status->account("IBK","Synthetic new conflicting",NEW_MASK,null)))
+            .isInstanceOf(InvalidRequestException.class);
+        assertThatThrownBy(()->tx.execute(status->fixture.money.updateAccount(other.id(),
+            new AccountUpdate(other.version(),new AccountInput("IBK",other.displayName(),AccountRole.SPENDING,NEW_MASK,null)))))
+            .isInstanceOf(InvalidRequestException.class);
+        assertThat(fixture.money.providerImpact(crossBank.id(),"IBK").collision()).isTrue();
+        assertThatThrownBy(()->fixture.money.providerImpact(linked.id(),"WOORI")).isInstanceOf(InvalidRequestException.class);
+
+        var archived=tx.execute(status->fixture.money.archiveAccount(linked.id(),new ArchiveAccount(linked.version(),true)));
+        assertThatThrownBy(()->tx.execute(status->account("IBK","Synthetic archived conflict",NEW_MASK,null)))
+            .isInstanceOf(InvalidRequestException.class);
+        var restored=tx.execute(status->fixture.money.archiveAccount(archived.id(),new ArchiveAccount(archived.version(),false)));
+        assertThat(restored.verifiedMasks()).containsExactly(NEW_MASK);
+        assertThat(new MoneyAccountManagementService(fixture.db,()->fixture.owner,fixture.money).eligibility(restored.id()).reasons())
+            .contains("은행 알림 마스킹 연결 이력");
+    }
+
+    @Test void registrationRevalidatesTheLatestEligibleParseAndCurrency() {
+        var original=account("IBK","Synthetic latest alias",OLD_MASK,"2058");
+        UUID id=ibk("입금",NEW_MASK,0);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        var prior=fixture.money.maskOptions(original.id()).getFirst();
+        var tx=new TransactionTemplate(fixture.manager);
+        var latest=tx.execute(status->fixture.money.process(id,new IbkNotificationParserV1()));
+        fixture.money.finishProcessing(id,ProcessingState.REVIEW_REQUIRED,"ACCOUNT_RESOLUTION_REQUIRED");
+        assertThat(fixture.money.maskOptions(original.id())).singleElement()
+            .satisfies(option->assertThat(option.attemptId()).isEqualTo(latest.id()));
+        assertThatThrownBy(()->tx.execute(status->fixture.money.changeMask(original.id(),
+            new MoneyMaskAliases.Change(original.version(),prior.attemptId(),true,true)))).isInstanceOf(InvalidRequestException.class);
+        fixture.db.update("update money_raw_notifications set review_deferred=true where id=?",id);
+        var command=new MoneyMaskAliases.Change(original.version(),latest.id(),true,true);
+        assertThatThrownBy(()->tx.execute(status->fixture.money.changeMask(original.id(),command))).isInstanceOf(InvalidRequestException.class);
+        UUID foreignCurrency=fixture.money.ingest(Map.of("sourcePackage",IBK,"title","입출금내역 알림",
+            "text","[입금] 700원 합성 거래처 "+NEW_MASK+" 09/15 10:02 / 잔액 30000원",
+            "postedAt",START.plusSeconds(120).toString(),"currency","USD")).notification().id();
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        assertThat(fixture.money.notification(foreignCurrency).processingReason()).isEqualTo("UNSUPPORTED_CURRENCY_OR_SOURCE");
+        assertThat(fixture.money.maskOptions(original.id())).isEmpty();
+        assertThatThrownBy(()->tx.execute(status->fixture.money.changeMask(original.id(),command))).isInstanceOf(InvalidRequestException.class);
+        assertThat(fixture.money.account(original.id()).version()).isEqualTo(original.version());
+    }
+
+    private boolean registerOrConflict(TransactionTemplate tx,UUID id,MoneyMaskAliases.Change change) {
+        try {
+            tx.executeWithoutResult(status->fixture.money.changeMask(id,change));
+            return true;
+        } catch(OptimisticLockConflictException conflict) {
+            return false;
+        }
     }
 
     @Test void verifiedCashKeepsUnresolvedMeaningAndAppearsOnceInUnifiedBookkeeping() {

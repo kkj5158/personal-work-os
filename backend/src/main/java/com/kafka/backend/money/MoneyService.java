@@ -104,11 +104,14 @@ public class MoneyService {
         require(input!=null && input.attemptId()!=null && input.register()!=null,"변경할 알림을 선택하세요.");
         MoneyMeaningService.version(current.version(),input.expectedVersion());
         var registry=new MoneyMaskAliases(db,owner());
+        if(input.register()){
+            require(Boolean.TRUE.equals(input.bankVerified()),"은행 앱에서 동일 계좌인지 확인하세요.");
+            registry.lockSource(input.attemptId());
+        }
         var all=accounts();
         var option=registry.options(current,all).stream()
             .filter(o->o.attemptId().equals(input.attemptId()) && o.registered()!=input.register())
             .findFirst().orElseThrow(()->new InvalidRequestException("연결 상태가 바뀌었습니다. 다시 확인하세요."));
-        require(!input.register() || Boolean.TRUE.equals(input.bankVerified()),"은행 앱에서 동일 계좌인지 확인하세요.");
         var masks=new ArrayList<>(current.verifiedMasks());
         if(input.register())masks.add(option.mask());else masks.remove(option.mask());
         var history=new MoneyAccountProviderChange(db,json,owner());
@@ -124,6 +127,8 @@ public class MoneyService {
     /** Initial owner-selected group is inserted atomically, before the history baseline trigger. */
     MoneyAccount createAccount(AccountInput input,String fundGroup,String savingsSubtype) {
         accountInput(input); ownerLock(); presentation(input,null);
+        if(input.maskedReference()!=null)new MoneyMaskAliases(db,owner())
+            .requireNoAliasConflict(accounts(),null,input.provider(),input.maskedReference(),List.of());
         UUID id = UUID.randomUUID();
         db.update("insert into money_accounts(id,user_id,provider,display_name,role,masked_reference,suffix,emoji,image_data,funding_account_id,fund_group,savings_subtype) values(?,?,?,?,?,?,?,?,?,?,?,?)",
                 id, owner(), input.provider(), input.displayName(), input.role().name(), input.maskedReference(), input.suffix(),input.emoji(),input.imageData(),input.fundingAccountId(),fundGroup,savingsSubtype);
@@ -141,6 +146,7 @@ public class MoneyService {
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public MoneyAccountProviderChange.Impact providerImpact(UUID id,String provider) {
         var current=account(id);
+        require(current.verifiedMasks().isEmpty(),"추가 마스킹 연결을 먼저 해제하세요.");
         return new MoneyAccountProviderChange(db,json,owner()).inspect(current,withProvider(current,provider),accounts()).impact();
     }
 
@@ -169,6 +175,9 @@ public class MoneyService {
         require(current.verifiedMasks().isEmpty() || (current.provider().equals(a.provider())
             && Objects.equals(current.maskedReference(),a.maskedReference()) && Objects.equals(current.suffix(),a.suffix())),
             "은행이나 계좌 식별 정보를 변경하려면 추가 마스킹 연결을 먼저 해제하세요.");
+        if(a.maskedReference()!=null&&(!current.provider().equals(a.provider())
+            || !Objects.equals(current.maskedReference(),a.maskedReference())))
+            new MoneyMaskAliases(db,owner()).requireNoAliasConflict(accounts(),id,a.provider(),a.maskedReference(),List.of());
         if(!current.provider().equals(a.provider())){
             MoneyMeaningService.version(current.version(),input.expectedVersion());
             var next=new MoneyAccount(id,a.provider(),a.displayName(),a.role(),a.maskedReference(),a.suffix(),
@@ -183,9 +192,19 @@ public class MoneyService {
     }
     public MoneyAccount archiveAccount(UUID id, ArchiveAccount input) {
         ownerLock();
-        account(id);
+        var current=account(id);
         require(input != null && input.expectedVersion() != null && input.expectedVersion() >= 0 && input.archived() != null,
                 "Expected version and archive state are required");
+        MoneyMeaningService.version(current.version(),input.expectedVersion());
+        if(current.archived()!=input.archived()){
+            var all=accounts();
+            if(!input.archived())new MoneyMaskAliases(db,owner())
+                .requireNoAliasConflict(all,id,current.provider(),current.maskedReference(),current.verifiedMasks());
+            if(!current.verifiedMasks().isEmpty()){
+                var history=new MoneyAccountProviderChange(db,json,owner());
+                history.preserve(history.inspect(current,current.withArchived(input.archived()),all));
+            }
+        }
         changed(db.update("update money_accounts set archived=?,version=version+1,updated_at=now() where user_id=? and id=? and version=?",
                 input.archived(), owner(), id, input.expectedVersion()));
         return account(id);
