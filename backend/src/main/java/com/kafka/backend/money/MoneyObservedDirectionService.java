@@ -1,6 +1,7 @@
 package com.kafka.backend.money;
 
 import com.kafka.backend.common.CurrentUserProvider;
+import com.kafka.backend.common.OptimisticLockConflictException;
 import java.util.*;
 import java.math.BigDecimal;
 import java.time.ZoneId;
@@ -25,6 +26,15 @@ public class MoneyObservedDirectionService {
 
     public MoneyObservedDirectionService(JdbcTemplate db,CurrentUserProvider users,MoneyService money,MoneyCommandService commands) {
         this.db=db;this.users=users;this.money=money;this.commands=commands;
+    }
+
+    static void publishNew(JdbcTemplate db, UUID owner, MoneyTransaction fact) {
+        int changed = db.update("""
+                update money_transactions set observed_direction=?
+                 where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'
+                   and observed_direction is null
+                """, fact.type().name(), owner, fact.id(), fact.version());
+        if (changed != 1) throw new OptimisticLockConflictException("새 거래의 관측 방향이 변경되었습니다.");
     }
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)

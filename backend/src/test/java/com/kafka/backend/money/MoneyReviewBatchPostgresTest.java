@@ -4,6 +4,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.math.BigDecimal;
@@ -120,7 +121,27 @@ class MoneyReviewBatchPostgresTest {
   assertThat(items(reopened).getFirst()).containsEntry("canUndo",false);
  }
  @Test void financialDraftCannotBeSilentlyPostedByOrdinaryBatch(){UUID raw=merchantRaw("합성 카페","975-******-01-014");var preview=service.preview(new MoneyReviewBatchService.Preview("SELECTED",List.of(new MoneyReviewBatchService.Target(raw,"RAW",true,"LOAN_PAYMENT")),"PENDING",null,null,null,null,"MOVE_TO_BOOKKEEPING"));assertThat(preview).containsEntry("eligibleCount",0L);assertThat(items(preview)).singleElement().satisfies(r->{assertThat(r).containsEntry("chosenFinancialType","LOAN_PAYMENT");assertThat(r.get("exclusionReason").toString()).contains("초안");});service.execute(new MoneyReviewBatchService.Execute((UUID)preview.get("previewId"),UUID.randomUUID()));assertThat(fixture.db.queryForObject("select count(*) from money_transactions",Long.class)).isZero();}
- @Test void unresolvedMeaningBatchMovesCashWithoutConfirmingIncomeOrSpending(){UUID raw=merchantRaw("분류와 의미가 미정인 상대","975-******-01-014");var preview=service.preview(selected("MOVE_TO_BOOKKEEPING",raw));assertThat(preview).containsEntry("eligibleCount",1L);assertThat(items(preview)).singleElement().satisfies(r->assertThat(r.get("financialImpact").toString()).contains("미확정"));var result=service.execute(new MoneyReviewBatchService.Execute((UUID)preview.get("previewId"),UUID.randomUUID()));assertThat(items(result)).singleElement().satisfies(r->assertThat(r).containsEntry("status","SAVED"));assertThat(fixture.db.queryForObject("select meaning_state from money_transactions",String.class)).isEqualTo("UNRESOLVED");}
+ @Test void unresolvedMeaningBatchPublishesCashDirectionInMonthlyBookkeeping(){
+  UUID raw=merchantRaw("분류와 의미가 미정인 상대","975-******-01-014");
+  var preview=service.preview(selected("MOVE_TO_BOOKKEEPING",raw));
+  assertThat(preview).containsEntry("eligibleCount",1L);
+  assertThat(items(preview)).singleElement().satisfies(r->assertThat(r.get("financialImpact").toString()).contains("미확정"));
+  var result=service.execute(new MoneyReviewBatchService.Execute((UUID)preview.get("previewId"),UUID.randomUUID()));
+  assertThat(items(result)).singleElement().satisfies(r->assertThat(r).containsEntry("status","SAVED"));
+  UUID transaction=UUID.fromString(items(result).getFirst().get("transactionId").toString());
+  var fact=fixture.money.transaction(transaction);
+  LocalDate day=fact.occurredAt().atZone(ZoneId.of("Asia/Seoul")).toLocalDate();
+  var ledger=new MoneyAccountLedgerService(fixture.db,()->fixture.owner,fixture.json,fixture.money,
+          null,fixture.web,fixture.commands,fixture.manager);
+  var workspace=new MoneyBookkeepingWorkspace(fixture.db,()->fixture.owner,ledger,null,fixture.money);
+  var filter=new MoneyBookkeepingWorkspace.Filter(day.withDayOfMonth(1),day,null,null,null,
+          null,false,"KRW",null,null,50,0,false);
+  assertThat(items(workspace.bookkeeping(filter))).singleElement().satisfies(r->assertThat(r)
+          .containsEntry("id",transaction).containsEntry("provisionalDirection","EXPENSE")
+          .containsEntry("canonicalType","UNRESOLVED").containsEntry("baseFinancialType",null));
+  assertThat(items(workspace.confirmed(filter))).isEmpty();
+  assertThat(fact.categoryId()).isNull();
+ }
 
  MoneyReviewBatchService.Single single(UUID raw,String action){
   var row=ai.item(raw,"RAW",false);
