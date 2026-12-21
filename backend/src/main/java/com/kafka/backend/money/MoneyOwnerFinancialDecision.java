@@ -39,7 +39,8 @@ final class MoneyOwnerFinancialDecision {
                when t.type in ('LOAN_PAYMENT','EXPENSE') then 'EXPENSE'
                when t.type='TRANSFER' then 'TRANSFER' end end
         """;
-    static final String FIELDS = "case when t.meaning_state='UNRESOLVED' and d.transaction_id is null and t.type=t.observed_direction then t.observed_direction end as \"provisionalDirection\", " + DISPLAY + " as display_type, " + CANONICAL + " as \"canonicalType\", "
+    static final String PROVISIONAL = "t.meaning_state='UNRESOLVED' and d.transaction_id is null and t.type=t.observed_direction";
+    static final String FIELDS = "case when " + PROVISIONAL + " then t.observed_direction end as \"provisionalDirection\", " + DISPLAY + " as display_type, " + CANONICAL + " as \"canonicalType\", "
         + BASE + " as \"baseFinancialType\", "
         + "coalesce(d.semantic_category_id,(select fp.category_id from money_category_financial_policy fp where fp.user_id=t.user_id and fp.semantic_code=t.type and t.meaning_state='CONFIRMED')) as \"semanticCategoryId\", d.request_id as \"decisionRequestId\", d.version as \"decisionVersion\", d.actor_id as \"decisionActorId\", d.declared_type as \"declaredFinancialType\", " + RELATION + " as \"relationStatus\"";
     private static final Set<String> OUT = Set.of("EXPENSE","LOAN_PAYMENT","SAVINGS");

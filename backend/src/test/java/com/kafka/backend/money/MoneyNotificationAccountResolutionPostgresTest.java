@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +91,41 @@ class MoneyNotificationAccountResolutionPostgresTest {
         assertThat(fixture.db.queryForObject("select count(*) from money_transactions", Long.class)).isZero();
     }
 
+    @Test void verifiedCashKeepsUnresolvedMeaningAndAppearsOnceInUnifiedBookkeeping() {
+        account("IBK", "Synthetic verified account", NEW_MASK, null);
+        UUID in = ibk("입금", NEW_MASK, 20, "합성 지급처");
+        UUID out = ibk("출금", NEW_MASK, 22, "합성 이용처");
+        UUID special = ibk("입금", NEW_MASK, 24, "합성 취소");
+
+        assertThat(worker().runOwner(fixture.owner)).isEqualTo(3);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        for (UUID id : List.of(in, out)) {
+            var links = fixture.db.queryForList("select transaction_id from money_transaction_sources where raw_event_id=?", UUID.class, id);
+            assertThat(links).hasSize(1);
+            UUID fact = links.getFirst();
+            assertThat(fixture.money.transaction(fact).meaningState()).isEqualTo("UNRESOLVED");
+            assertThat(fixture.web.v4Book(fact, false))
+                .containsEntry("interpretationStatus", "PROVISIONAL").containsEntry("categoryId", null)
+                .containsEntry("financialType", id.equals(in) ? "INCOME" : "EXPENSE");
+        }
+        var unified = new MoneyUnifiedBookkeepingService(fixture.db, () -> fixture.owner, fixture.json,
+            fixture.money, fixture.product, fixture.web, null, fixture.commands);
+        var ledger = new MoneyAccountLedgerService(fixture.db, () -> fixture.owner, fixture.json, fixture.money,
+            unified, fixture.web, fixture.commands, fixture.manager);
+        var workspace = new MoneyBookkeepingWorkspace(fixture.db, () -> fixture.owner, ledger, null, fixture.money);
+        var controller = new MoneyBookkeepingWorkspaceController(workspace, null);
+        var day = LocalDate.of(2026, 9, 15);
+        var filter = new MoneyBookkeepingWorkspace.Filter(day, day, null, null, null, null, null, null, null, null, 25, 0, false);
+        assertThat(controller.confirmed(filter)).containsEntry("total", 2L);
+        assertThat(workspace.confirmed(filter)).containsEntry("total", 0L);
+        assertThat(fixture.db.queryForObject("""
+            select t.observed_direction from money_transactions t
+            join money_transaction_sources s on s.user_id=t.user_id and s.transaction_id=t.id
+            where s.raw_event_id=?
+            """, String.class, special)).isNull();
+        assertThat(pending()).isEmpty();
+    }
+
     @Test void ambiguousMaskedReferencesCannotUseDisplayNameAsATieBreaker() {
         var first = account("IBK", OLD_MASK, OLD_MASK, null);
         var second = account("IBK", "Synthetic collision", OLD_MASK, null);
@@ -114,6 +150,10 @@ class MoneyNotificationAccountResolutionPostgresTest {
 
     private UUID ibk(String direction, String mask, int minute) {
         String party = direction.equals("입금") ? "합성 급여 지급" : "합성 카페";
+        return ibk(direction, mask, minute, party);
+    }
+
+    private UUID ibk(String direction, String mask, int minute, String party) {
         String body = "[%s] %d원 %s %s 09/15 10:%02d / 잔액 15,000원"
             .formatted(direction, 1000 + minute * 17, party, mask, minute);
         return ingest(IBK, "입출금내역 알림", body, START.plusSeconds(minute * 60L));
