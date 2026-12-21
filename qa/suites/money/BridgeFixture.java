@@ -22,6 +22,7 @@ class BridgeFixture {
      s.execute(Files.readString(Path.of("src/main/resources/db/migration/V60__money_bookkeeping_review_rules.sql")));
      s.execute(Files.readString(Path.of("src/main/resources/db/migration/V62__money_category_hierarchy.sql")));
      s.execute(Files.readString(Path.of("src/main/resources/db/migration/V65__money_mobile_funds.sql")));
+     s.execute(Files.readString(Path.of("src/main/resources/db/migration/V143__money_verified_mask_aliases.sql")));
     } else {
      try(PreparedStatement q=c.prepareStatement("select obj_description(oid,'pg_namespace') from pg_namespace where nspname=?")) {
       q.setString(1,schema);try(ResultSet r=q.executeQuery()) {
@@ -32,6 +33,7 @@ class BridgeFixture {
      s.execute("set local search_path="+schema+",public");
      try(ResultSet r=s.executeQuery("select count(*) from money_transactions")){r.next();if(r.getLong(1)!=0)throw new IllegalStateException("Unexpected QA ledger entries; preserve evidence");}
      // Explicit owned tables with RESTRICT: external dependencies block cleanup.
+     s.execute("drop table if exists "+schema+".money_account_mask_aliases restrict");
      for(String table:List.of("money_mobile_settings","money_review_decisions","money_meaning_audit","money_rule_projections","money_tracking_accounts","money_tracking_settings","money_bookkeeping_overrides","money_corrections","money_category_rules","money_transaction_sources","money_parse_attempts","money_raw_notifications","money_transactions","money_balance_checkpoints","money_loans","money_categories","money_accounts","money_bridge_enrollments","money_bridge_devices"))
       s.execute("drop table if exists "+schema+"."+table+" restrict");
      s.execute("drop function if exists "+schema+".money_category_hierarchy_guard() restrict");s.execute("drop function if exists "+schema+".money_account_default_fund() restrict");

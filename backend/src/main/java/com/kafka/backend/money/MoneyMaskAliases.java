@@ -29,6 +29,15 @@ final class MoneyMaskAliases {
     record Change(Long expectedVersion,UUID attemptId,Boolean register,Boolean bankVerified) {}
     record Option(UUID attemptId,String mask,boolean registered,long count) {}
 
+    void lockSource(UUID attemptId) {
+        if(db.queryForList("""
+            select r.id from money_raw_notifications r join money_parse_attempts p
+              on p.user_id=r.user_id and p.raw_event_id=r.id
+            where r.user_id=? and p.id=? for update of r
+            """,UUID.class,owner,attemptId).isEmpty())
+            throw new com.kafka.backend.common.InvalidRequestException("연결할 알림을 다시 선택하세요.");
+    }
+
     List<Option> options(MoneyAccount account,List<MoneyAccount> accounts) {
         var options=new ArrayList<>(db.query("select p.id," + HINT + " as mask " + BINDINGS + """
             and m.user_id=? and m.account_id=? and p.provider=? order by m.verified_at,m.id
@@ -39,7 +48,7 @@ final class MoneyMaskAliases {
         if(source==null)return options;
         var pending=db.query("""
             with pending as (
-              select p.id,r.received_at,p.parser_version,
+              select p.id,r.received_at,
             """ + HINT + """
                 as mask
               from money_raw_notifications r
@@ -48,17 +57,29 @@ final class MoneyMaskAliases {
               where r.user_id=? and r.source_package=? and r.state='REVIEW_REQUIRED'
                 and not r.review_deferred and r.processing_reason='ACCOUNT_RESOLUTION_REQUIRED' and r.processing_due_at is null
                 and p.status='PARSED' and p.provider=? and p.parser_key=lower(p.provider)||'-push'
+                and p.parser_version=any(?) and p.candidate->>'parserVersion'=p.parser_version
                 and p.candidate->>'provider'=p.provider and p.candidate->>'direction'=p.direction
+                and p.candidate->>'parseStatus'='PARSED' and p.candidate->>'rawEventId'=r.id::text
+                and p.amount>0 and p.candidate->>'occurredAt' is not null
+                and p.candidate->>'postedAt' is not null and p.candidate->>'timeSource' is not null
+                and coalesce(r.raw_payload->>'currency','KRW')='KRW'
+                and coalesce(p.candidate->>'currency','KRW')='KRW'
+                and coalesce(p.candidate->'evidence'->>'currency','KRW')='KRW'
                 and p.candidate->'evidence'->>'shape'='VERIFIED_PUSH_V1'
                 and not exists (select 1 from money_transaction_sources s where s.user_id=r.user_id and s.raw_event_id=r.id)
             )
-            select distinct on (mask) id,mask,parser_version,count(*) over(partition by mask) as hits
+            select distinct on (mask) id,mask,count(*) over(partition by mask) as hits
             from pending where mask is not null order by mask,received_at desc,id desc
-            """,(r,n)->MoneyOrdinaryAdmission.supportedParserVersion(account.provider(),r.getString("parser_version"))
-                ?new Option(r.getObject("id",UUID.class),r.getString("mask"),false,r.getLong("hits")):null,
-            owner,source,account.provider());
-        for(var option:pending)if(option!=null && canOffer(account,accounts,option.mask()))options.add(option);
+            """,(r,n)->new Option(r.getObject("id",UUID.class),r.getString("mask"),false,r.getLong("hits")),
+            owner,source,account.provider(),MoneyOrdinaryAdmission.supportedParserVersions(account.provider()).toArray(String[]::new));
+        for(var option:pending)if(canOffer(account,accounts,option.mask()))options.add(option);
         return options;
+    }
+
+    void requireNoAliasConflict(List<MoneyAccount> accounts,UUID accountId,String provider,String primary,List<String> aliases) {
+        boolean conflict=accounts.stream().filter(a->!a.id().equals(accountId)&&a.provider().equals(provider))
+            .anyMatch(a->primary!=null&&a.verifiedMasks().contains(primary)||aliases.stream().anyMatch(a::matchesMask));
+        MoneyService.require(!conflict,"다른 사용 중·보관 계좌에 같은 마스킹이 등록되어 있습니다.");
     }
 
     static boolean canOffer(MoneyAccount target,List<MoneyAccount> accounts,String mask) {

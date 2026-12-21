@@ -45,6 +45,10 @@ public final class MoneyTypes {
             return new MoneyAccount(id,provider,displayName,role,maskedReference,suffix,archived,version,emoji,imageData,
                 fundingAccountId,includeInAssets,includeInStatistics,memo,fundGroup,savingsSubtype,fundOrder,masks);
         }
+        MoneyAccount withArchived(boolean value) {
+            return new MoneyAccount(id,provider,displayName,role,maskedReference,suffix,value,version,emoji,imageData,
+                fundingAccountId,includeInAssets,includeInStatistics,memo,fundGroup,savingsSubtype,fundOrder,verifiedMasks);
+        }
         public MoneyAccount(UUID id,String provider,String displayName,AccountRole role,String maskedReference,String suffix,boolean archived,long version,String emoji,String imageData,UUID fundingAccountId,boolean includeInAssets,boolean includeInStatistics,String memo){this(id,provider,displayName,role,maskedReference,suffix,archived,version,emoji,imageData,fundingAccountId,includeInAssets,includeInStatistics,memo,null,null,0);}
         public MoneyAccount(UUID id,String provider,String displayName,AccountRole role,String maskedReference,String suffix,boolean archived,long version,String emoji,String imageData,UUID fundingAccountId,boolean includeInAssets,boolean includeInStatistics){this(id,provider,displayName,role,maskedReference,suffix,archived,version,emoji,imageData,fundingAccountId,includeInAssets,includeInStatistics,null);}
         public MoneyAccount(UUID id,String provider,String displayName,AccountRole role,String maskedReference,String suffix,boolean archived,long version,String emoji,String imageData,UUID fundingAccountId) {
