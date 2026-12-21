@@ -74,6 +74,56 @@ class MoneyNotificationAccountResolutionPostgresTest {
         assertThat(pending()).extracting(row -> row.get("id")).containsExactlyInAnyOrder(unboundIn, unboundOut);
     }
 
+    @Test void verifiedAliasPreservesReviewAndSupportsRevocationWithoutReposting() {
+        var original=account("IBK","Synthetic verified alias",OLD_MASK,"2058");
+        var first=ibk("입금",NEW_MASK,0);
+        var second=ibk("출금",NEW_MASK,2);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        var options=fixture.money.maskOptions(original.id());
+        assertThat(options).hasSize(1);
+        var option=options.getFirst();
+        assertThat(option.count()).isEqualTo(2);
+        assertThat(option.mask()).isEqualTo(NEW_MASK);
+        var command=new MoneyMaskAliases.Change(original.version(),option.attemptId(),true,true);
+        var other=MoneyPostgresIntegrationTest.service(fixture.db,UUID.randomUUID());
+        assertThatThrownBy(()->other.changeMask(original.id(),command)).isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(()->fixture.money.changeMask(original.id(),
+            new MoneyMaskAliases.Change(original.version(),option.attemptId(),true,false)))
+            .isInstanceOf(com.kafka.backend.common.InvalidRequestException.class);
+
+        var tx=new org.springframework.transaction.support.TransactionTemplate(fixture.manager);
+        var linked=tx.execute(status->fixture.money.changeMask(original.id(),command));
+        assertThat(linked.verifiedMasks()).containsExactly(NEW_MASK);
+        assertThat(linked.maskedReference()).isEqualTo(OLD_MASK);
+        assertThat(fixture.json.writeValueAsString(linked)).doesNotContain("verifiedMasks",NEW_MASK);
+        assertThatThrownBy(()->fixture.money.changeMask(original.id(),command))
+            .isInstanceOf(com.kafka.backend.common.OptimisticLockConflictException.class);
+        assertThat(pending()).hasSize(2).allSatisfy(row->assertThat(row).containsEntry("accountId",original.id()));
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        assertThat(fixture.db.queryForObject("select count(*) from money_transactions",Long.class)).isZero();
+        for(UUID raw:List.of(first,second)){
+            assertThat(fixture.money.notification(raw).state()).isEqualTo(ProcessingState.REVIEW_REQUIRED);
+            assertThat(fixture.money.attempts(raw)).hasSize(1);
+        }
+
+        var incoming=ibk("입금",NEW_MASK,20);
+        var outgoing=ibk("출금",OLD_MASK,22);
+        assertThat(ibk("입금",NEW_MASK,20)).isEqualTo(incoming);
+        assertThat(worker().runOwner(fixture.owner)).isEqualTo(2);
+        var unlinked=tx.execute(status->fixture.money.changeMask(original.id(),
+            new MoneyMaskAliases.Change(linked.version(),option.attemptId(),false,false)));
+        assertThat(unlinked.verifiedMasks()).isEmpty();
+        assertThat(unlinked.maskedReference()).isEqualTo(OLD_MASK);
+        assertThat(pending()).hasSize(2).allSatisfy(row->assertThat(row).containsEntry("accountId",null));
+        var blocked=ibk("출금",NEW_MASK,40);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        assertThat(fixture.money.notification(blocked).state()).isEqualTo(ProcessingState.REVIEW_REQUIRED);
+        for(UUID raw:List.of(incoming,outgoing)){
+            assertThat(fixture.db.queryForList("select transaction_id from money_transaction_sources where raw_event_id=?",UUID.class,raw)).hasSize(1);
+        }
+        assertThat(fixture.db.queryForObject("select count(*) from money_transactions",Long.class)).isEqualTo(2L);
+    }
+
     @Test void kakaoKnownOwnAccountAndUnboundOtherSideAreVisibleInBothAttempts() {
         var own = account("KAKAO", "Synthetic Kakao", null, "0042");
         var raw = ingest("com.kakaobank.channel", "입금 8,000원", "적금(0073) → 입출금통장(0042) 잔액 80,000원", START);

@@ -27,7 +27,24 @@ public final class MoneyTypes {
     public record ArchiveAccount(Long expectedVersion, Boolean archived) {}
     public record MoneyAccount(UUID id, String provider, String displayName, AccountRole role,
                                String maskedReference, String suffix, boolean archived, long version,
-                               String emoji, String imageData, UUID fundingAccountId, boolean includeInAssets, boolean includeInStatistics,String memo,String fundGroup,String savingsSubtype,int fundOrder) {
+                               String emoji, String imageData, UUID fundingAccountId, boolean includeInAssets, boolean includeInStatistics,String memo,String fundGroup,String savingsSubtype,int fundOrder,
+                               @com.fasterxml.jackson.annotation.JsonIgnore List<String> verifiedMasks) {
+        public MoneyAccount {
+            verifiedMasks = verifiedMasks == null ? List.of() : List.copyOf(verifiedMasks);
+        }
+        public MoneyAccount(UUID id,String provider,String displayName,AccountRole role,String maskedReference,String suffix,
+                boolean archived,long version,String emoji,String imageData,UUID fundingAccountId,boolean includeInAssets,
+                boolean includeInStatistics,String memo,String fundGroup,String savingsSubtype,int fundOrder) {
+            this(id,provider,displayName,role,maskedReference,suffix,archived,version,emoji,imageData,fundingAccountId,
+                includeInAssets,includeInStatistics,memo,fundGroup,savingsSubtype,fundOrder,List.of());
+        }
+        boolean matchesMask(String value) {
+            return value != null && (value.equals(maskedReference) || verifiedMasks.contains(value));
+        }
+        MoneyAccount withVerifiedMasks(List<String> masks) {
+            return new MoneyAccount(id,provider,displayName,role,maskedReference,suffix,archived,version,emoji,imageData,
+                fundingAccountId,includeInAssets,includeInStatistics,memo,fundGroup,savingsSubtype,fundOrder,masks);
+        }
         public MoneyAccount(UUID id,String provider,String displayName,AccountRole role,String maskedReference,String suffix,boolean archived,long version,String emoji,String imageData,UUID fundingAccountId,boolean includeInAssets,boolean includeInStatistics,String memo){this(id,provider,displayName,role,maskedReference,suffix,archived,version,emoji,imageData,fundingAccountId,includeInAssets,includeInStatistics,memo,null,null,0);}
         public MoneyAccount(UUID id,String provider,String displayName,AccountRole role,String maskedReference,String suffix,boolean archived,long version,String emoji,String imageData,UUID fundingAccountId,boolean includeInAssets,boolean includeInStatistics){this(id,provider,displayName,role,maskedReference,suffix,archived,version,emoji,imageData,fundingAccountId,includeInAssets,includeInStatistics,null);}
         public MoneyAccount(UUID id,String provider,String displayName,AccountRole role,String maskedReference,String suffix,boolean archived,long version,String emoji,String imageData,UUID fundingAccountId) {

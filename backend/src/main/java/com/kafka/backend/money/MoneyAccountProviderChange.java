@@ -28,11 +28,11 @@ final class MoneyAccountProviderChange {
 
     Plan inspect(MoneyAccount current,MoneyAccount proposed,List<MoneyAccount> accounts) {
         var next=accounts.stream().map(a->a.id().equals(current.id())?proposed:a).toList();
-        boolean collision=next.stream().anyMatch(a->!a.id().equals(proposed.id())
+        boolean collision=!current.provider().equals(proposed.provider()) && next.stream().anyMatch(a->!a.id().equals(proposed.id())
             &&a.provider().equals(proposed.provider())
             &&(proposed.displayName().equals(a.displayName())
                 ||proposed.suffix()!=null&&proposed.suffix().equals(a.suffix())
-                ||proposed.maskedReference()!=null&&proposed.maskedReference().equals(a.maskedReference())));
+                ||proposed.maskedReference()!=null&&a.matchesMask(proposed.maskedReference())));
         long transactions=db.queryForObject("""
             select count(*) from money_transactions
             where user_id=? and not excluded and merged_into is null and (from_account_id=? or to_account_id=?)

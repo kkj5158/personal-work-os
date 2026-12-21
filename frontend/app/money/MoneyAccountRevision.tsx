@@ -28,6 +28,8 @@ type ProviderImpact = {
 };
 
 /** Account administration uses the existing dock, with independent versioned saves. */
+type MaskOption = { attemptId: string; mask: string; registered: boolean; count: number };
+
 export function RevisionAccountPanel(p:EditorProps & {value:Account|null}) {
   const [account,setAccount]=useState(p.value),[name,setName]=useState(p.value?.displayName??""),[provider,setProvider]=useState(p.value?.provider??"SHINHAN"),[suffix,setSuffix]=useState(p.value?.suffix??""),[masked,setMasked]=useState(p.value?.maskedReference??""),[memo,setMemo]=useState(p.value?.memo??"");
   const [group,setGroup]=useState<Account["fundGroup"]>(p.value?.fundGroup??"LIVING"),[subtype,setSubtype]=useState<Account["savingsSubtype"]>(p.value?.savingsSubtype??"SAVINGS_ACCOUNT");
@@ -40,11 +42,28 @@ export function RevisionAccountPanel(p:EditorProps & {value:Account|null}) {
   const tracking=useMoneyData<Tracking>("/tracking"),preferences=useMoneyData<AccountPreferences>("/overview/preferences");
   const recent=useMoneyData<{items:Transaction[]}>(account?`/transactions?accountId=${account.id}&limit=10`:null);
   const history=useMoneyData<{fundGroup:string;savingsSubtype:string|null;effectiveAt:string|null;recordedAt:string}[]>(account?`/accounts/${account.id}/fund-history`:null);
+  const [showMasks,setShowMasks]=useState(false);
+  const masks=useMoneyData<MaskOption[]>(showMasks && account?.maskedReference
+    ? `/accounts/${account.id}/mask-aliases` : null);
   const eligibility=useMoneyData<{allowed:boolean;reasons:string[]}>(account?`/accounts/${account.id}/deletion-eligibility`:null);
   const cache=useMoneyCache(),{setDirty}=useContext(PanelContext),active=!!account&&!account.archived;
   useEffect(()=>{setDirty(account?name!==account.displayName||suffix!==(account.suffix??"")||masked!==(account.maskedReference??"")||memo!==(account.memo??"")||emoji!==(account.emoji??"")||group!==account.fundGroup||(group==="SAVINGS"&&subtype!==account.savingsSubtype):!!name||!!suffix||!!masked);},[account,name,suffix,masked,memo,group,subtype,emoji,setDirty]);
   async function run(label:string,fn:()=>Promise<unknown>){if(busy)return;setBusy(label);setError("");setStatus("");setLatest(null);try{await fn();cache.invalidate();p.onSaved();setStatus(label+" 저장됨");}catch(e){setError((e instanceof Error?e.message:"저장 응답 확인 실패")+" · 입력을 유지했습니다.");if(account){const current=await api.get<Account>(`/accounts/${account.id}`).catch(()=>null);setLatest(current);}}finally{setBusy("");}}
   function update(label:string,changes:Partial<Account>,impact?:string){if(!account||busy)return;if(impact&&!window.confirm(impact))return;void run(label,async()=>{const saved=await api.put<Account>(`/accounts/${account.id}`,accountUpdatePayload(account,changes));setAccount(saved);if(changes.displayName!==undefined)setName(saved.displayName);if(changes.emoji!==undefined)setEmoji(saved.emoji??"");});}
+  function changeMask(option:MaskOption) {
+    if (!account || busy || masks.loading || masks.error) return;
+    const register=!option.registered;
+    const question=register
+      ? `은행 앱에서 ${option.mask}가 ‘${account.displayName}’ 계좌와 일치하는지 직접 확인하셨나요? 확인한 경우에만 연결하세요. 기존 검토 건은 그대로 남습니다.`
+      : `${option.mask} 연결을 해제할까요? 이후 이 형식의 알림은 다시 검토가 필요합니다. 기존 거래는 유지됩니다.`;
+    if (!window.confirm(question)) return;
+    setProviderImpact(null);
+    void run(register?"마스킹 연결":"마스킹 해제",async()=>{
+      setAccount(await api.put<Account>(`/accounts/${account.id}/mask-aliases`,{
+        expectedVersion:account.version,attemptId:option.attemptId,register,bankVerified:register
+      }));
+    });
+  }
   async function previewProvider(nextProvider:string) {
     if (!account) { setProvider(nextProvider); return; }
     if (busy || checkingProvider || providerImpact || !active || nextProvider===account.provider) return;
@@ -83,6 +102,22 @@ export function RevisionAccountPanel(p:EditorProps & {value:Account|null}) {
       </select></label>
       {checkingProvider&&<p className="money-muted" role="status">변경 영향 확인 중…</p>}
       {(account?.provider??provider)!=="CASH"&&<><label className="money-field"><span>계좌 끝자리 · 금융 연결 식별</span><input maxLength={4} value={suffix} disabled={!!busy} onChange={e=>setSuffix(e.target.value)} onBlur={()=>{if(account&&suffix!==(account.suffix??""))update("계좌 끝자리",{suffix:suffix||null},"알림의 계좌 연결 기준이 달라집니다. 기존 거래 연결은 유지됩니다. 저장할까요?");}}/></label><label className="money-field"><span>마스킹 계좌 번호 · 선택</span><input maxLength={100} value={masked} disabled={!!busy} onChange={e=>setMasked(e.target.value)} onBlur={()=>{if(account&&masked!==(account.maskedReference??""))update("계좌 식별",{maskedReference:masked||null},"알림 계좌 연결 기준 변경을 확인하고 저장할까요?");}}/></label></>}
+      {account?.maskedReference && account.provider!=="CASH" && (
+        <details className="money-account-settings-history" onToggle={e=>setShowMasks(e.currentTarget.open)}>
+          <summary>은행 알림 마스킹 관리</summary>
+          <p className="money-muted">기본 마스킹은 유지됩니다. 은행 앱에서 같은 계좌로 확인한 형식만 추가하세요. 기존 검토 건은 자동 처리되지 않습니다.</p>
+          {showMasks && <>
+            <LoadState error={masks.error} loading={masks.loading}/>
+            {masks.data?.map(option=><p key={option.attemptId}>
+              <code>{option.mask}</code> · {option.registered?"연결됨":`검토 ${option.count}건`}{" "}
+              <button type="button" disabled={!!busy || !!masks.error || masks.loading || checkingProvider}
+                onClick={()=>changeMask(option)}>{option.registered?"연결 해제":"동일 계좌 확인 후 연결"}</button>
+            </p>)}
+            {!masks.loading && !masks.error && !masks.data?.length &&
+              <p className="money-muted">추가로 연결한 형식이나 새로 확인할 마스킹이 없습니다.</p>}
+          </>}
+        </details>
+      )}
       {account&&<><label className="money-field"><span>계좌 메모</span><textarea maxLength={500} value={memo} disabled={!!busy} onChange={e=>setMemo(e.target.value)} onBlur={()=>{if(memo!==(account.memo??""))update("계좌 메모",{memo});}}/></label><label className="money-field"><span>계좌 아이콘 · 이모지</span><input aria-label="계좌 이모지" maxLength={32} value={emoji} disabled={!!busy} onChange={e=>setEmoji(e.target.value)} onBlur={()=>{if(emoji!==(account.emoji??""))update("계좌 아이콘",{emoji:emoji||null,imageData:null});}}/></label><label className="money-field"><span>계좌 이미지 업로드</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={!!busy} onChange={e=>void upload(e.target.files?.[0])}/></label>{account.imageData&&<button disabled={!!busy} onClick={()=>update("계좌 이미지",{imageData:null})}>이미지 제거</button>}</>}
     </section>
     <section className="money-account-setting-section"><h3>자금 그룹</h3><label className="money-field"><span>자금 그룹</span><select disabled={!!busy||!!account&&!active} value={group} onChange={e=>setGroup(e.target.value as Account["fundGroup"])}><option value="LIVING">생활비</option><option value="SAVINGS">저축·적금</option><option value="OTHER">기타</option></select></label>{group==="SAVINGS"&&<label className="money-field"><span>통장 유형</span><select disabled={!!busy||!!account&&!active} value={subtype??"SAVINGS_ACCOUNT"} onChange={e=>setSubtype(e.target.value as Account["savingsSubtype"])}><option value="SAVINGS_ACCOUNT">저축통장</option><option value="INSTALLMENT">적금통장</option></select></label>}

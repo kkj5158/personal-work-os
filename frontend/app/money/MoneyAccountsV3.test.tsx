@@ -86,3 +86,36 @@ test('editing a large observation displays and resubmits the exact server decima
   assert.equal((submitted as {amount:string}).amount,exact);assert.equal((submitted as {observedAt:string}).observedAt,at);
  }finally{await act(()=>root.unmount());api.get=get;api.put=put;dom.window.close();}
 });
+
+test('mask alias requires confirmation and sends only the attempt ID and version',async()=>{
+ const {RevisionAccountPanel}=await import('./MoneyAccountRevision'),{dom,root}=await mount(),get=api.get,put=api.put;
+ const bank={...accounts[0],role:'SPENDING',provider:'IBK',maskedReference:'123-******-45-678',version:4} as Account;
+ const selection={kind:'account',value:bank,edit:true} as const;
+ const writes:unknown[]=[];
+ const path=`/accounts/${bank.id}/mask-aliases`;
+ api.get=async<T,>(url:string)=>{
+  if(url===path)return [{attemptId:'attempt',mask:'123-0123**-45-***',count:2,registered:writes.length===1}] as T;
+  if(url==='/overview/current-stock')return {unsupportedCurrencyAccountIds:[]} as T;
+  if(url.startsWith('/transactions?'))return {items:[]} as T;
+  if(url.endsWith('/deletion-eligibility'))return {allowed:false,reasons:['Synthetic transaction']} as T;
+  return data(url) as T;
+ };
+ api.put=async<T,>(url:string,payload:unknown)=>{writes.push({url,payload});return {...bank,version:4+writes.length} as T;};
+ try{
+  await act(()=>root.render(<MoneyDataProvider><RevisionAccountPanel value={bank} selection={selection} accounts={[bank]} categories={[]} onClose={()=>{}} onSaved={()=>{}} select={()=>{}}/></MoneyDataProvider>));
+  await tick();
+  const summary=[...document.querySelectorAll('summary')].find(el=>el.textContent==='은행 알림 마스킹 관리')!;
+  await act(async()=>{summary.click();await new Promise(r=>setTimeout(r,10));});
+  await tick();
+  const button=(name:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent===name)!;
+  dom.window.confirm=()=>false;
+  await act(()=>button('동일 계좌 확인 후 연결').click());
+  assert.equal(writes.length,0);
+  dom.window.confirm=()=>true;
+  await act(async()=>button('동일 계좌 확인 후 연결').click());
+  await tick();
+  assert.deepEqual(writes,[{url:path,payload:{expectedVersion:4,attemptId:'attempt',register:true,bankVerified:true}}]);
+  await act(async()=>button('연결 해제').click());
+  assert.deepEqual(writes[1],{url:path,payload:{expectedVersion:5,attemptId:'attempt',register:false,bankVerified:false}});
+ }finally{await act(()=>root.unmount());api.get=get;api.put=put;dom.window.close();}
+});

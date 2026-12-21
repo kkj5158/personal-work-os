@@ -22,6 +22,12 @@ public class MoneyController {
     @ExceptionHandler(org.springframework.dao.DataAccessException.class) public ResponseEntity<Map<String,String>> storageError(org.springframework.dao.DataAccessException e){return ResponseEntity.status(e instanceof org.springframework.dao.DataIntegrityViolationException?409:500).body(Map.of("message","Money data could not be saved. Reload and retry."));}
     @GetMapping("/accounts") public List<MoneyAccount> accounts() { return service.accounts(); }
     @GetMapping("/accounts/{id}") public MoneyAccount account(@PathVariable UUID id) { return service.account(id); }
+    @GetMapping("/accounts/{id}/mask-aliases")
+    public List<MoneyMaskAliases.Option> masks(@PathVariable UUID id) { return service.maskOptions(id); }
+    @PutMapping("/accounts/{id}/mask-aliases")
+    public MoneyAccount masks(@PathVariable UUID id,@RequestBody MoneyMaskAliases.Change input) {
+        return service.changeMask(id,input);
+    }
     @PostMapping("/accounts") @ResponseStatus(HttpStatus.CREATED)
     public MoneyAccount createAccount(@RequestBody AccountInput input) { return service.createAccount(input); }
     @GetMapping("/accounts/{id}/provider-impact") public MoneyAccountProviderChange.Impact providerImpact(
