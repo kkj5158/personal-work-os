@@ -28,23 +28,46 @@ public class MoneyReconciliationReadService {
   var raw=money.notification(rawId);
   var parsers=List.<MoneyNotificationParser>of(new KakaoNotificationParserV1(),new IbkNotificationParserV1(),new ShinhanNotificationParserV1(),new WooriNotificationParserV1());
   var parser=parsers.stream().filter(p->p.supports(raw)).findFirst();
-  var latest=db.queryForList("select id,parser_key,parser_version,status,failure_code,candidate::text from money_parse_attempts where user_id=? and raw_event_id=? order by created_at desc,id desc limit 1",owner(),rawId);
+  var latest=db.queryForList("""
+   select id,parser_key,parser_version,status,failure_code,candidate::text,provider,direction,
+          candidate->>'sourceAccountHint' as source_hint,candidate->>'destinationAccountHint' as destination_hint
+   from money_parse_attempts where user_id=? and raw_event_id=? order by created_at desc,id desc limit 1
+   """,owner(),rawId);
+  var accounts=money.accounts();
   var previous=new LinkedHashMap<String,Object>();
-  if(!latest.isEmpty()){var row=latest.getFirst();for(String key:List.of("id","parser_key","parser_version","status","failure_code"))previous.put(key,row.get(key));previous.put("candidateHash",hash(row.get("candidate")));}
+  if(!latest.isEmpty()){
+   var row=latest.getFirst();
+   for(String key:List.of("id","parser_key","parser_version","status","failure_code"))previous.put(key,row.get(key));
+   previous.put("candidateHash",hash(row.get("candidate")));
+   if("PARSED".equals(row.get("status"))&&row.get("direction") instanceof String direction)
+    describeAccountResolution(previous,accounts,(String)row.get("provider"),Direction.valueOf(direction),
+        (String)row.get("source_hint"),(String)row.get("destination_hint"));
+  }
   var out=new LinkedHashMap<String,Object>();out.put("rawId",rawId);out.put("rawVersion",raw.processingVersion());out.put("sourceFingerprint",hash(raw.sourcePackage(),raw.notificationKey(),raw.deviceId(),raw.title(),raw.text(),raw.bigText(),raw.postedAt(),raw.rawPayload()));out.put("previousAttempt",previous);
   out.put("protectedPriorHold",db.queryForObject("select review_deferred from money_raw_notifications where user_id=? and id=?",Boolean.class,owner(),rawId));
   out.put("existingSourceLinks",db.queryForObject("select count(*) from money_transaction_sources where user_id=? and raw_event_id=?",Long.class,owner(),rawId));
   var current=new LinkedHashMap<String,Object>();
   if(parser.isPresent()){
    var p=parser.get();var c=p.parse(raw);current.put("parserKey",p.key());current.put("parserVersion",p.version());current.put("status",c.parseStatus());current.put("candidateHash",hash(c));current.put("provider",c.provider());current.put("direction",c.direction());current.put("amount",c.amount());current.put("postBalance",c.postBalance());current.put("occurredAt",c.occurredAt());current.put("timeSource",c.timeSource());current.put("currency",MoneyOrdinaryAdmission.currency(c));
-   UUID resolvedId=null;String hint=c.direction()==Direction.OUT?c.sourceAccountHint():c.destinationAccountHint();
-   if(c.parseStatus()==ParseStatus.PARSED&&c.direction()!=null&&hint!=null&&!hint.isBlank()){var resolved=new MoneyAccountResolver().resolve(money.accounts(),c.provider(),hint);if(resolved.resolved())resolvedId=resolved.account().id();}
+   UUID resolvedId=null;
+   if(c.parseStatus()==ParseStatus.PARSED&&c.direction()!=null)
+    resolvedId=describeAccountResolution(current,accounts,c.provider(),c.direction(),c.sourceAccountHint(),c.destinationAccountHint());
    current.put("resolvedAccountId",resolvedId);current.put("supportedDomesticEvidence",c.parseStatus()==ParseStatus.PARSED&&MoneyOrdinaryAdmission.domestic(c));
   }else current.put("status","UNSUPPORTED_SOURCE");
   var missing=new ArrayList<String>();
   for(String key:List.of("direction","amount","occurredAt","resolvedAccountId","currency"))if(current.get(key)==null)missing.add(key);
   out.put("missingFields",missing);out.put("reason",raw.processingReason());out.put("sourcePackage",raw.sourcePackage());
   out.put("currentParser",current);out.put("sourceHistoryWrites",0);out.put("financialWrites",0);out.put("executionSupported",false);out.put("bankCorroborationVerified",false);out.put("blocker","BANK_ATTESTED_BOUNDED_REPROCESS_NOT_IMPLEMENTED");out.put("fingerprint",hash(out));return out;
+ }
+ /** Assess both candidates against the current registry without returning either account hint. */
+ private static UUID describeAccountResolution(Map<String,Object> target,List<MoneyAccount> accounts,
+         String provider,Direction direction,String from,String to){
+  var resolver=new MoneyAccountResolver();
+  var owned=resolver.resolve(accounts,provider,direction==Direction.OUT?from:to);
+  var opposite=resolver.resolve(accounts,provider,direction==Direction.OUT?to:from);
+  target.put("ownedAccountResolutionReason",owned.reason());
+  target.put("oppositeAccountResolutionReason",opposite.reason());
+  return owned.resolved()?owned.account().id():null;
  }
  public Map<String,Object> ownerDiagnostic(UUID rawId){
   var result=new LinkedHashMap<>(reparseDiagnostic(rawId));var raw=money.notification(rawId);

@@ -1,0 +1,145 @@
+package com.kafka.backend.money;
+
+import com.kafka.backend.common.ResourceNotFoundException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import static com.kafka.backend.money.MoneyTypes.*;
+import static org.assertj.core.api.Assertions.*;
+
+@EnabledIf("com.kafka.backend.money.MoneyPostgresIntegrationTest#contractFixture")
+class MoneyNotificationAccountResolutionPostgresTest {
+    private static final String IBK = "com.ibk.android.ionebank";
+    private static final String OLD_MASK = "836-******-02-058";
+    private static final String NEW_MASK = "836-0712**-02-***";
+    private static final Instant START = Instant.parse("2026-09-15T01:00:00Z");
+    private final MoneyRecommendationPostgresTest fixture = new MoneyRecommendationPostgresTest();
+
+    @BeforeEach void setUp() throws Exception {
+        fixture.create();
+        fixture.db.execute(Files.readString(Path.of("src/main/resources/db/migration/R__money_financial_evidence_engine.sql")));
+    }
+    @AfterEach void tearDown() { fixture.cleanup(); }
+
+    @Test void changedIbkMaskNeedsExactAccountEvidenceForBothDirections() {
+        var legacy = account("IBK", "Synthetic legacy IBK", OLD_MASK, "2058");
+        var legacyIn = ibk("입금", OLD_MASK, 0);
+        var legacyOut = ibk("출금", OLD_MASK, 2);
+        var unboundIn = ibk("입금", NEW_MASK, 4);
+        var unboundOut = ibk("출금", NEW_MASK, 6);
+
+        assertThat(worker().runOwner(fixture.owner)).isEqualTo(2);
+        assertThat(fixture.money.notification(legacyIn).state()).isEqualTo(ProcessingState.PROCESSED);
+        assertThat(fixture.money.notification(legacyOut).state()).isEqualTo(ProcessingState.PROCESSED);
+
+        var diag = diagnostic();
+        for (UUID id : List.of(unboundIn, unboundOut)) {
+            var result = diag.reparseDiagnostic(id);
+            assertThat(result).containsEntry("reason", "ACCOUNT_RESOLUTION_REQUIRED")
+                .containsEntry("sourceHistoryWrites", 0).containsEntry("financialWrites", 0)
+                .containsEntry("executionSupported", false).containsEntry("existingSourceLinks", 0L);
+            assertThat(section(result, "previousAttempt")).containsEntry("ownedAccountResolutionReason", "UNKNOWN_ACCOUNT");
+            assertThat(section(result, "currentParser")).containsEntry("ownedAccountResolutionReason", "UNKNOWN_ACCOUNT")
+                .containsEntry("oppositeAccountResolutionReason", "MISSING_HINT").containsEntry("resolvedAccountId", null);
+            assertThat(result.toString()).doesNotContain(NEW_MASK, OLD_MASK);
+            assertThat(fixture.money.attempts(id)).hasSize(1);
+        }
+
+        // A synthetic registry with an independently established exact reference can admit the new shape.
+        var newAccount = account("IBK", "Synthetic registered IBK reference", NEW_MASK, null);
+        assertThat(section(diag.reparseDiagnostic(unboundIn), "currentParser")).containsEntry("resolvedAccountId", newAccount.id());
+        assertThat(section(diag.reparseDiagnostic(legacyIn), "currentParser")).containsEntry("resolvedAccountId", legacy.id());
+        var newIn = ibk("입금", NEW_MASK, 12);
+        var newOut = ibk("출금", NEW_MASK, 14);
+        assertThat(ibk("출금", NEW_MASK, 14)).isEqualTo(newOut);
+        assertThat(worker().runOwner(fixture.owner)).isEqualTo(2);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+
+        for (UUID id : List.of(legacyIn, legacyOut, newIn, newOut)) {
+            var links = fixture.db.queryForList("select transaction_id from money_transaction_sources where raw_event_id=?", UUID.class, id);
+            assertThat(links).hasSize(1);
+            assertThat(fixture.web.bookkeepingRow(links.getFirst())).containsEntry("categoryId", null);
+        }
+        assertThat(fixture.db.queryForObject("select count(*) from money_transactions", Long.class)).isEqualTo(4L);
+        assertThat(pending()).extracting(row -> row.get("id")).containsExactlyInAnyOrder(unboundIn, unboundOut);
+    }
+
+    @Test void kakaoKnownOwnAccountAndUnboundOtherSideAreVisibleInBothAttempts() {
+        var own = account("KAKAO", "Synthetic Kakao", null, "0042");
+        var raw = ingest("com.kakaobank.channel", "입금 8,000원", "적금(0073) → 입출금통장(0042) 잔액 80,000원", START);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        var result = diagnostic().reparseDiagnostic(raw);
+        assertThat(result).containsEntry("reason", "ACCOUNT_RESOLUTION_REQUIRED");
+        assertThat(section(result, "previousAttempt")).containsEntry("ownedAccountResolutionReason", "PROVIDER_SUFFIX")
+            .containsEntry("oppositeAccountResolutionReason", "UNKNOWN_ACCOUNT");
+        assertThat(section(result, "currentParser")).containsEntry("resolvedAccountId", own.id())
+            .containsEntry("oppositeAccountResolutionReason", "UNKNOWN_ACCOUNT");
+        assertThat(pending()).singleElement().satisfies(row -> assertThat(row)
+            .containsEntry("id", raw).containsEntry("accountId", own.id()));
+        assertThat(result.toString()).doesNotContain("0073", "0042");
+        assertThat(fixture.money.attempts(raw)).hasSize(1);
+        assertThat(fixture.db.queryForObject("select count(*) from money_transactions", Long.class)).isZero();
+    }
+
+    @Test void ambiguousMaskedReferencesCannotUseDisplayNameAsATieBreaker() {
+        var first = account("IBK", OLD_MASK, OLD_MASK, null);
+        var second = account("IBK", "Synthetic collision", OLD_MASK, null);
+        UUID raw = ibk("출금", OLD_MASK, 0);
+        assertThat(worker().runOwner(fixture.owner)).isZero();
+        assertThat(pending()).singleElement().satisfies(row -> assertThat(row)
+            .containsEntry("id", raw).containsEntry("accountId", null));
+        assertThat(section(diagnostic().reparseDiagnostic(raw), "currentParser"))
+            .containsEntry("ownedAccountResolutionReason", "AMBIGUOUS_ACCOUNT");
+        fixture.money.archiveAccount(second.id(), new ArchiveAccount(second.version(), true));
+        assertThat(section(diagnostic().reparseDiagnostic(raw), "currentParser")).containsEntry("resolvedAccountId", first.id());
+        assertThat(pending()).singleElement().satisfies(row -> assertThat(row).containsEntry("accountId", first.id()));
+        UUID outsider = UUID.randomUUID();
+        var ownerService = MoneyPostgresIntegrationTest.service(fixture.db, outsider);
+        assertThatThrownBy(() -> new MoneyReconciliationReadService(fixture.db, () -> outsider, ownerService,
+            fixture.product, fixture.json).reparseDiagnostic(raw)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    private MoneyAccount account(String provider, String label, String reference, String suffix) {
+        return fixture.money.createAccount(new AccountInput(provider, label, AccountRole.SPENDING, reference, suffix));
+    }
+
+    private UUID ibk(String direction, String mask, int minute) {
+        String party = direction.equals("입금") ? "합성 급여 지급" : "합성 카페";
+        String body = "[%s] %d원 %s %s 09/15 10:%02d / 잔액 15,000원"
+            .formatted(direction, 1000 + minute * 17, party, mask, minute);
+        return ingest(IBK, "입출금내역 알림", body, START.plusSeconds(minute * 60L));
+    }
+
+    private UUID ingest(String source, String title, String body, Instant posted) {
+        return fixture.money.ingest(Map.of("sourcePackage", source, "title", title, "text", body,
+            "postedAt", posted.toString(), "deviceId", "synthetic-notification-account")).notification().id();
+    }
+
+    private MoneyProcessingService worker() {
+        return new MoneyProcessingService(fixture.db, fixture.json, fixture.manager,
+            Clock.fixed(Instant.now().plusSeconds(30), ZoneOffset.UTC));
+    }
+
+    private MoneyReconciliationReadService diagnostic() {
+        return new MoneyReconciliationReadService(fixture.db, () -> fixture.owner, fixture.money, fixture.product, fixture.json);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> pending() {
+        return (List<Map<String, Object>>) fixture.review().queue(null, null, null, "PENDING", null, null, 25, 0).get("items");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> section(Map<String, Object> diagnostic, String name) {
+        return (Map<String, Object>) diagnostic.get(name);
+    }
+}
