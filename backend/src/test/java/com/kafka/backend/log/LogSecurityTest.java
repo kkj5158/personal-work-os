@@ -32,31 +32,36 @@ class LogSecurityTest {
 
   @Test
   void anonymousCannotReadPrivateFamilies() throws Exception {
-    for (String path :
-        new String[] {
-          "/state", P + "/posts", P + "/draft", P + "/images" + ID,
-          P + "/posts" + ID + "/replies", P + "/posts" + ID + "/thread"
-        }) mvc.perform(get("/api/log" + path)).andExpect(status().isUnauthorized());
+    for (String base : new String[] {"/api/log", "/api/diet/log"}) {
+      for (String path :
+          new String[] {
+            "/state", P + "/posts", P + "/draft", P + "/images" + ID,
+            P + "/posts" + ID + "/replies", P + "/posts" + ID + "/thread"
+          })
+        mvc.perform(get(base + path)).andExpect(status().isUnauthorized());
+    }
     verifyNoInteractions(service);
   }
 
   @Test
   void anonymousCannotMutateAnyFamily() throws Exception {
-    for (String path :
-        new String[] {
-          "/profiles",
-          P + "/posts",
-          P + "/images",
-          P + "/images" + ID + "/complete",
-          P + "/posts" + ID + "/delete",
-          P + "/delete",
-          P + "/posts" + ID + "/replies",
-          P + "/posts" + ID + "/thread"
-        })
-      mvc.perform(post("/api/log" + path).contentType("application/json").content("{}"))
+    for (String base : new String[] {"/api/log", "/api/diet/log"}) {
+      for (String path :
+          new String[] {
+            "/profiles",
+            P + "/posts",
+            P + "/images",
+            P + "/images" + ID + "/complete",
+            P + "/posts" + ID + "/delete",
+            P + "/delete",
+            P + "/posts" + ID + "/replies",
+            P + "/posts" + ID + "/thread"
+          })
+        mvc.perform(post(base + path).contentType("application/json").content("{}"))
+            .andExpect(status().isUnauthorized());
+      mvc.perform(put(base + P + "/draft").contentType("application/json").content("{}"))
           .andExpect(status().isUnauthorized());
-    mvc.perform(put("/api/log" + P + "/draft").contentType("application/json").content("{}"))
-        .andExpect(status().isUnauthorized());
+    }
     verifyNoInteractions(service);
   }
 
