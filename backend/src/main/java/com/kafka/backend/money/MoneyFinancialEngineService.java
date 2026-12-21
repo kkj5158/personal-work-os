@@ -408,7 +408,18 @@ public class MoneyFinancialEngineService {
         boolean eligibleRule = ruleEnabled && rule != null
                 && !fact.occurredAt().isBefore(now.minus(Duration.ofMinutes(5)))
                 && !money.notification(proof.rawId()).receivedAt().isBefore(now.minus(Duration.ofMinutes(5)));
-        if (!verified && !eligibleRule) return;
+        if (!verified && !eligibleRule) {
+            if (ordinaryEnabled) {
+                // Publish the verified cash direction with the new fact while its financial meaning stays open.
+                int changed = db.update("""
+                        update money_transactions set observed_direction=?
+                           where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'
+                             and observed_direction is null
+                        """, fact.type().name(), owner, fact.id(), fact.version());
+                if (changed != 1) throw new OptimisticLockConflictException("새 거래의 관측 방향이 변경되었습니다.");
+            }
+            return;
+        }
         int changed = db.update("""
                 update money_transactions set meaning_state='CONFIRMED',version=version+1
                    where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'

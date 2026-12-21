@@ -37,6 +37,14 @@ public class MoneyBookkeepingWorkspace {
     }
 
     public Map<String,Object> confirmed(Filter f) {
+        return list(f,false);
+    }
+
+    public Map<String,Object> bookkeeping(Filter f) {
+        return list(f,true);
+    }
+
+    private Map<String,Object> list(Filter f,boolean includeObserved) {
         boolean allPeriods=Boolean.TRUE.equals(f.allPeriods());
         if(allPeriods) {
             require(Boolean.TRUE.equals(f.uncategorized()) && f.from()==null && f.to()==null,
@@ -49,7 +57,9 @@ public class MoneyBookkeepingWorkspace {
         validatePage(limit,offset);
         UUID owner=users.getCurrentUserId();
         var args=new ArrayList<Object>(List.of(owner));
-        var where=new StringBuilder(ACTIVE).append(" and t.meaning_state='CONFIRMED'");
+        var where=new StringBuilder(ACTIVE).append(includeObserved&&!allPeriods
+                ? " and (t.meaning_state='CONFIRMED' or ("+MoneyOwnerFinancialDecision.PROVISIONAL+"))"
+                : " and t.meaning_state='CONFIRMED'");
         if(!allPeriods) {
             where.append(" and t.occurred_at>=? and t.occurred_at<?");
             args.add(Timestamp.from(f.from().atStartOfDay(SEOUL).toInstant()));

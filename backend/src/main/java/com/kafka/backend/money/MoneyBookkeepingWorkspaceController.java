@@ -16,7 +16,7 @@ public class MoneyBookkeepingWorkspaceController {
 
     @GetMapping("/api/money/bookkeeping/unified/confirmed")
     public Map<String,Object> confirmed(@ModelAttribute Filter filter) {
-        return workspace.confirmed(filter);
+        return workspace.bookkeeping(filter);
     }
 
     @GetMapping("/api/money/bookkeeping/unified/review")
