@@ -86,12 +86,12 @@ public class MoneyReviewService {
    left join lateral (
     with hint as (select q.candidate::jsonb->>'provider' provider,case q.candidate::jsonb->>'direction' when 'OUT' then q.candidate::jsonb->>'sourceAccountHint' when 'IN' then q.candidate::jsonb->>'destinationAccountHint' end value),
     matches as (
-     select a.id,a.display_name,h.value,regexp_replace(h.value,'^([가-힣A-Za-z]+)[[:space:]]*\\(([0-9]{1,4})\\)$','\\1') product
+     select a.id,a.display_name,h.value,substring(h.value from '^([가-힣A-Za-z]+)[[:space:]]*\\(([0-9]{1,4})\\)$') product
      from hint h join money_accounts a on a.user_id=(select uid from me) and not a.archived and a.provider=h.provider
       and case when h.value ~ '^([가-힣A-Za-z]+)[[:space:]]*\\(([0-9]{1,4})\\)$'
        then a.suffix=regexp_replace(h.value,'^([가-힣A-Za-z]+)[[:space:]]*\\(([0-9]{1,4})\\)$','\\2') else a.masked_reference=h.value end
     ) select id from matches where (select count(*) from matches)=1 or
-     (display_name in (product,value) and (select count(*) from matches where display_name in (product,value))=1)
+     (product is not null and display_name in (product,value) and (select count(*) from matches where display_name in (product,value))=1)
    ) own on q.kind='RAW'
   """;
  static final String QUEUE=REASON_CONTEXT+"""
