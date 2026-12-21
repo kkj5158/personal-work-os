@@ -24,6 +24,7 @@ public class LogService {
   final LogDatabase db;
   private final JdbcTemplate jdbc;
   private final boolean diet;
+  private final boolean sharedDietJournal;
   final CurrentUserProvider users;
   final LogStorage storage;
   final TransactionTemplate tx;
@@ -42,26 +43,41 @@ public class LogService {
       CurrentUserProvider users,
       LogStorage storage,
       PlatformTransactionManager manager) {
-    this(db, users, storage, new TransactionTemplate(manager), false, 20);
+    this(db, users, storage, new TransactionTemplate(manager), false, false, 20);
   }
 
   private LogService(JdbcTemplate jdbc, CurrentUserProvider users, LogStorage storage,
-                     TransactionTemplate tx, boolean diet, int maxImages) {
+                     TransactionTemplate tx, boolean diet, boolean sharedDietJournal, int maxImages) {
     this.jdbc = jdbc;
-    this.db = new LogDatabase(jdbc, diet);
+    this.db = new LogDatabase(jdbc, diet, sharedDietJournal);
     this.users = users;
     this.storage = storage;
     this.tx = tx;
     this.diet = diet;
+    this.sharedDietJournal = sharedDietJournal;
     this.configuredMaxImagesPerPost = maxImages;
   }
 
   LogService dietScope() {
-    return diet ? this : new LogService(jdbc, users, storage, tx, true, configuredMaxImagesPerPost);
+    return new LogService(jdbc, users, storage, tx, true, sharedJournal(), configuredMaxImagesPerPost);
+  }
+
+  public boolean sharedJournal() {
+    return Boolean.TRUE.equals(jdbc.queryForObject(
+        "select activated_at is not null from diet_log.log_cutover", Boolean.class));
+  }
+
+  boolean lockCutoverForMaintenance() {
+    return Boolean.TRUE.equals(jdbc.queryForObject(
+        "select activated_at is not null from diet_log.log_cutover for share", Boolean.class));
+  }
+
+  boolean legacyDietJournal() {
+    return diet && !sharedDietJournal;
   }
 
   String avatarColumn() {
-    return diet ? "diet_avatar_id" : "avatar_id";
+    return legacyDietJournal() ? "diet_avatar_id" : "avatar_id";
   }
 
   UUID owner() {
@@ -74,6 +90,8 @@ public class LogService {
           "insert into public.log_workspaces(owner_id) values(?) on conflict(owner_id) do nothing", owner);
       jdbc.queryForObject(
           "select owner_id from public.log_workspaces where owner_id=? for update", UUID.class, owner);
+      if (legacyDietJournal() && sharedJournal())
+        throw error(409, "LOG 저장 경로가 변경되었습니다. 다시 시도해주세요.");
       if (diet) jdbc.update(
           "insert into diet_log.log_workspaces(owner_id) values(?) on conflict(owner_id) do nothing", owner);
       return work.get();
@@ -196,6 +214,7 @@ public class LogService {
     result.put("storageEnabled", storage.objects.enabled());
     result.put("maxImagesPerPost", maxImagesPerPost());
     result.put("maxImageBytes", MAX_IMAGE_BYTES);
+    result.put("sharedJournal", sharedJournal());
     return result;
   }
 
@@ -274,8 +293,8 @@ public class LogService {
               text(b, "name", 100, true).strip(),
               requestedHandle.equals(r.get("handle")) ? requestedHandle : handle(o, p, b),
               text(b, "bio", 4000, false),
-              sameImage ? r.get("avatar_id") : diet ? null : avatar,
-              sameImage ? r.get("diet_avatar_id") : diet ? avatar : null,
+              sameImage ? r.get("avatar_id") : legacyDietJournal() ? null : avatar,
+              sameImage ? r.get("diet_avatar_id") : legacyDietJournal() ? avatar : null,
               sameImage ? r.get("journal_avatar_id") : null,
               o,
               p);
@@ -348,6 +367,7 @@ public class LogService {
           if (Boolean.TRUE.equals(jdbc.queryForObject("""
               select exists(select 1 from public.log_posts where owner_id=? and profile_id=?
                             union all select 1 from diet_log.log_posts where owner_id=? and profile_id=?
+                              and not exists(select 1 from diet_log.log_cutover where activated_at is not null)
                             union all select 1 from public.log_drafts where owner_id=? and profile_id=? and text<>''
                             union all select 1 from diet_log.log_drafts where owner_id=? and profile_id=? and text<>''
                             union all select 1 from public.log_draft_images where owner_id=? and profile_id=?
@@ -406,6 +426,7 @@ public class LogService {
         Map.of("createdAt", "created_at", "updatedAt", "updated_at", "repostedAt", "reposted_at")
             .entrySet()) v.put(key.getKey(), millis(r.get(key.getValue())));
     UUID id = (UUID) r.get("id");
+    v.put("dietOrigin", legacyDietJournal() || Boolean.TRUE.equals(r.get("diet_origin")));
     v.put("images", postImages(o, p, id));
     v.put(
         "replyCount",
@@ -533,9 +554,18 @@ public class LogService {
   }
 
   private UUID threadRoot(UUID o, UUID p, UUID id) {
-    if (diet) throw error(404, "기록을 찾을 수 없습니다.");
+    if (legacyDietJournal()) throw error(404, "기록을 찾을 수 없습니다.");
     var target = post(o, p, id);
     return target.get("thread_root_id") instanceof UUID root ? root : id;
+  }
+
+  private void rejectDeletedEntry(UUID owner, UUID profile, UUID id, String kind) {
+    if (Boolean.TRUE.equals(jdbc.queryForObject("""
+        select exists(select 1 from diet_log.log_deleted_entries
+          where owner_id=? and profile_id=? and id=? and kind=?
+            and (origin=? or exists(select 1 from diet_log.log_cutover where activated_at is not null)))
+        """, Boolean.class, owner, profile, id, kind, legacyDietJournal() ? "DIET" : "BLOG")))
+      throw error(409, "삭제된 기록을 다시 저장할 수 없습니다.");
   }
 
   public Map<String, Object> thread(UUID p, UUID id) {
@@ -630,6 +660,7 @@ public class LogService {
               db.queryForList(
                   "select * from log_posts where owner_id=? and profile_id=? and id=?", o, p, id);
           if (!existing.isEmpty()) return postView(o, p, existing.getFirst());
+          rejectDeletedEntry(o, p, id, "log_posts");
           String text = text(b, "text", 50000, false);
           var images = images(o, p, b);
           if (text.isBlank() && images.isEmpty()) throw error(400, "글 또는 사진을 추가해주세요.");
@@ -642,6 +673,8 @@ public class LogService {
               text,
               Timestamp.from(date(b.get("createdAt"))),
               b.get("legacyKey") == null ? null : text(b, "legacyKey", 180, true));
+          if (sharedDietJournal)
+            db.update("update log_posts set diet_origin=true where owner_id=? and profile_id=? and id=?", o, p, id);
           setPostImages(o, p, id, images);
           if (b.get("legacyKey") != null) {
             // One imported record, its flags and its discussion commit together. A retry returns it
@@ -800,6 +833,7 @@ public class LogService {
                   postId,
                   id);
           if (!existing.isEmpty()) return replyView(existing.getFirst());
+          rejectDeletedEntry(o, p, id, "log_replies");
           if (db.queryForObject(
                   "select count(*) from log_replies where owner_id=? and profile_id=? and"
                       + " post_id=?",
@@ -1137,7 +1171,7 @@ public class LogService {
           .stream().findFirst().orElseThrow(() -> error(404, "사진을 찾을 수 없습니다."));
     }
     if (id.equals(shared.get(diet ? "avatar_id" : "diet_avatar_id"))) {
-      var opposite = new LogDatabase(jdbc, !diet);
+      var opposite = new LogDatabase(jdbc, !diet, false);
       var avatar = opposite.queryForList(
           "select * from log_images where owner_id=? and profile_id=? and id=? and state='READY'", o, p, id);
       if (!avatar.isEmpty()) return storedImage(o, avatar.getFirst());

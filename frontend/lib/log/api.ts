@@ -31,6 +31,7 @@ export type Post = {
   pinned: boolean;
   archived: boolean;
   repostedAt: number | null;
+  dietOrigin?: boolean;
   replies: Reply[];
   replyCount: number;
 };
@@ -47,6 +48,7 @@ export type State = {
   storageEnabled: boolean;
   maxImagesPerPost?: number;
   maxImageBytes?: number;
+  sharedJournal?: boolean;
 };
 export type Stats = {
   posts: number;
@@ -73,14 +75,44 @@ export const logRequest = <T>(
   body?: unknown,
 ) => apiClient.scoped<T>(owner, path, method, body);
 export const loadState = (scope: LogScope = "blog") => apiClient.get<State>(logBase(scope) + "/state");
-const threadPath = (profile: string, post: string) =>
-  `${profilePath(profile)}/posts/${encodeURIComponent(post)}/thread`;
-export const loadThread = (owner: string, profile: string, post: string) =>
-  logRequest<LogThread>(owner, threadPath(profile, post));
-export const appendThread = (owner: string, profile: string, root: string, body: ThreadAppend) =>
-  logRequest<void>(owner, threadPath(profile, root), "POST", body);
+const threadPath = (profile: string, post: string, scope: LogScope) =>
+  `${profilePath(profile, scope)}/posts/${encodeURIComponent(post)}/thread`;
+export const loadThread = (owner: string, profile: string, post: string, scope: LogScope) =>
+  logRequest<LogThread>(owner, threadPath(profile, post, scope));
+export const appendThread = (owner: string, profile: string, root: string, body: ThreadAppend, scope: LogScope) =>
+  logRequest<void>(owner, threadPath(profile, root, scope), "POST", body);
 export const selectedProfile = (state: State | null) =>
   state?.profiles.find(profile => profile.id === state.activeProfileId) ?? state?.profiles[0];
+const webProfileKey = (owner: string) => `pos.log.profile.${owner}`;
+export function webLogSelection(state: State, requested?: string | null): State {
+  if (!state.sharedJournal) return state;
+  let previous: string | null = null;
+  try { previous = window.sessionStorage.getItem(webProfileKey(state.ownerId)); } catch { /* browser storage unavailable */ }
+  const candidates = [requested, previous, state.activeProfileId];
+  const activeProfileId = (candidates.find(id => state.profiles.some(p => p.id === id))
+    ?? state.profiles[0]?.id) ?? null;
+  return { ...state, activeProfileId };
+}
+export function rememberWebLogSelection(state: State) {
+  if (!state.sharedJournal) return;
+  try {
+    const key = webProfileKey(state.ownerId);
+    if (state.activeProfileId) window.sessionStorage.setItem(key, state.activeProfileId);
+    else window.sessionStorage.removeItem(key);
+  } catch { /* the current view still has an in-memory selection */ }
+}
+export async function activateWebLogProfile(state: State, id: string, scope: LogScope) {
+  if (!state.sharedJournal) return logRequest<State>(state.ownerId, `${profilePath(id, scope)}/active`, "PUT");
+  if (!state.profiles.some(profile => profile.id === id)) throw new Error("프로필을 다시 불러와주세요.");
+  return { ...state, activeProfileId: id };
+}
+const feedKey = (owner: string, profile: string) => `${owner}:${profile}`;
+export const notifyLogFeed = (owner: string, profile: string) =>
+  publishEntityChange({ entityType: "pos-log-feed", entityId: feedKey(owner, profile), revision: Date.now() });
+export const subscribeLogFeed = (owner: string, profile: string, refresh: () => void) =>
+  subscribeEntityChanges(event => {
+    if (event.entityType === "pos-log-feed" && event.entityId === feedKey(owner, profile)) refresh();
+  });
 export const notifyProfileChange = (scope?: LogScope) =>
   publishEntityChange({ entityType: "pos-profile", entityId: scope ?? "shared", revision: Date.now() });
 export const subscribeProfiles = (scope: LogScope, refresh: () => void) =>

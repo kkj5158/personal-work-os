@@ -140,6 +140,8 @@ public class DietThreads {
                 return null;
             }
             var canonical = diet.getPost(profile, post);
+            if (!Boolean.TRUE.equals(canonical.get("dietOrigin")))
+                throw new InvalidRequestException("이 LOG 기록은 비공개로만 사용할 수 있습니다.");
             if (Boolean.TRUE.equals(canonical.get("archived")) || number(canonical.get("revision")) != draft.postRevision()
                     || !(canonical.get("images") instanceof List<?> attached) || !attached.containsAll(images)) {
                 throw new InvalidRequestException("원본 글이 변경되었습니다. 다시 확인하세요.");

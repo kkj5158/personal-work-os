@@ -52,6 +52,7 @@ class LogPostgresTest {
       if (!testName.equals("legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations")) {
         migrate("V144__log_thread_continuations.sql");
       }
+      migrate("V145__log_shared_journal_cutover.sql");
     }
     objects = new TestObjects();
     s =
@@ -182,6 +183,121 @@ class LogPostgresTest {
   }
 
   @Test
+  void sharedCutoverPreservesLegacyIdentityMediaDraftsAndBothApiScopes() throws Exception {
+    var legacyDiet = s.dietScope();
+    UUID p = id(legacyDiet.createProfile(Map.of("id", UUID.randomUUID(), "name", "P", "handle", "journal")));
+    UUID q = id(profile("other_profile"));
+    byte[] imageBytes = TestObjects.PNG;
+    UUID image = UUID.randomUUID();
+    legacyDiet.ticket(p, claim(image, imageBytes));
+    objects.bytes.put(legacyDiet.image(OWNER, p, image).get("staging_key").toString(), imageBytes);
+    legacyDiet.complete(p, image);
+    legacyDiet.updateProfile(p, Map.of("revision", 1, "name", "Shared", "handle", "journal", "avatar", image));
+    assertThat(s.download(p, image).bytes()).isEqualTo(imageBytes);
+
+    UUID a = UUID.randomUUID();
+    Map<String, Object> original = legacyDiet.createPost(p,
+        Map.of("id", a, "text", "same", "images", List.of(image), "createdAt", 1000L));
+    UUID distinct = id(s.createPost(p, Map.of("id", UUID.randomUUID(), "text", "same", "createdAt", 1000L)));
+    UUID shared = id(post(p, "existing BLOG entry"));
+    UUID oldReply = id(legacyDiet.createReply(p, a, Map.of("id", UUID.randomUUID(), "text", "legacy reply")));
+    legacyDiet.saveDraft(p, Map.of("revision", 1, "text", "private DIET draft", "images", List.of(image)));
+    s.saveDraft(p, Map.of("revision", 1, "text", "private BLOG draft", "images", List.of()));
+    assertThat(db.queryForObject("select sum(unresolved + dangling) from diet_log.log_cutover_check", Long.class))
+        .isZero();
+    denied(() -> s.getPost(p, a), 404);
+    denied(() -> legacyDiet.getPost(p, distinct), 404);
+
+    s.tx.executeWithoutResult(status -> {
+      assertThat(activateShared()).isTrue();
+      assertThat(s.getPost(p, a)).containsEntry("id", a);
+      status.setRollbackOnly();
+    });
+    assertThat(s.sharedJournal()).isFalse();
+    denied(() -> s.getPost(p, a), 404);
+    assertThat(db.queryForObject("select count(*) from diet_log.log_origin_map", Long.class)).isZero();
+
+    assertThat(activateShared()).isTrue();
+    assertThat(activateShared()).isFalse();
+    var diet = s.dietScope();
+    assertThat(diet.state()).containsEntry("sharedJournal", true);
+    assertThat(pageIds(s, p)).containsExactlyElementsOf(pageIds(diet, p)).containsExactlyInAnyOrder(a, distinct, shared);
+    assertThat(s.feed(p, "threads", "same", 0, 10)).isEqualTo(diet.feed(p, "threads", "same", 0, 10));
+    assertThat(s.getPost(p, a)).isEqualTo(diet.getPost(p, a))
+        .containsEntry("createdAt", original.get("createdAt")).containsEntry("images", List.of(image))
+        .containsEntry("replyCount", 1);
+    assertThat(s.download(p, image).bytes()).isEqualTo(diet.download(p, image).bytes());
+    assertThat(diet.state().get("profiles")).isEqualTo(s.state().get("profiles"));
+    assertThat(diet.draft(p)).containsEntry("text", "private DIET draft");
+    assertThat(s.draft(p)).containsEntry("text", "private BLOG draft");
+    denied(() -> legacyDiet.createPost(p, Map.of("id", UUID.randomUUID(), "text", "in-flight old write")), 409);
+    assertThatThrownBy(() -> db.update("update diet_log.log_posts set liked=true where id=?", a))
+        .hasMessageContaining("read-only");
+
+    var batch = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("B", "C"));
+    s.appendThread(p, a, batch);
+    diet.appendThread(p, a, batch);
+    diet.appendThread(p, a, Map.of("requestId", UUID.randomUUID(), "parts", List.of("D")));
+    assertThat(threadTexts(p, a)).containsExactly("same", "B", "C", "D");
+    assertThat(diet.thread(p, a)).isEqualTo(s.thread(p, a));
+    assertThat(diet.replies(p, a, 0).toString()).contains(oldReply.toString());
+    diet.appendThread(p, distinct, Map.of("requestId", UUID.randomUUID(), "parts", List.of("from DIET")));
+    assertThat(threadTexts(p, distinct)).containsExactly("same", "from DIET");
+
+    Map<String, Object> edited = diet.updatePost(p, a, Map.of("revision", original.get("revision"), "text", "edited"));
+    denied(() -> s.updatePost(p, a, Map.of("revision", original.get("revision"), "text", "stale")), 409);
+    edited = s.action(p, a, Map.of("revision", edited.get("revision"), "action", "saved", "value", true));
+    edited = diet.action(p, a, Map.of("revision", edited.get("revision"), "action", "archived", "value", true));
+    assertThat(s.feed(p, "archive", "", 0, 10)).isEqualTo(diet.feed(p, "archive", "", 0, 10));
+    denied(() -> diet.getPost(q, a), 404);
+    denied(() -> diet.download(q, image), 404);
+    denied(() -> diet.appendThread(q, a, batch), 404);
+    current.set(OTHER);
+    denied(() -> diet.getPost(p, a), 404);
+    denied(() -> s.download(p, image), 404);
+    denied(() -> diet.appendThread(p, a, batch), 404);
+    current.set(OWNER);
+    diet.deletePost(p, a, Map.of("revision", edited.get("revision"), "confirm", true));
+    denied(() -> s.getPost(p, a), 404);
+    denied(() -> diet.createPost(p, Map.of("id", a, "text", "old client retry")), 409);
+    assertThat(activateShared()).isFalse();
+    assertThat(db.queryForObject("select count(*) from diet_log.log_origin_map", Long.class)).isEqualTo(4);
+    assertThat(db.queryForObject("select count(*) from diet_log.log_posts where id=?", Long.class, a)).isEqualTo(1);
+  }
+
+  @Test
+  void scopedIdentityCollisionStopsCutoverWithoutMergingOrChangingOtherRows() {
+    UUID p = id(profile("journal")), reused = UUID.randomUUID();
+    s.createPost(p, Map.of("id", reused, "text", "first"));
+    var diet = s.dietScope();
+    diet.createPost(p, Map.of("id", reused, "text", "second"));
+    UUID independent = id(diet.createPost(p, Map.of("id", UUID.randomUUID(), "text", "third")));
+    assertThat(db.queryForObject("select sum(unresolved) from diet_log.log_cutover_check", Long.class)).isEqualTo(1);
+    assertThatThrownBy(this::activateShared).hasMessageContaining("unresolved");
+    assertThat(s.sharedJournal()).isFalse();
+    assertThat(s.getPost(p, reused)).containsEntry("text", "first");
+    assertThat(diet.getPost(p, reused)).containsEntry("text", "second");
+    assertThat(diet.getPost(p, independent)).containsEntry("text", "third");
+    assertThat(db.queryForObject("select count(*) from diet_log.log_origin_map", Long.class)).isZero();
+  }
+
+  private boolean activateShared() {
+    return Boolean.TRUE.equals(db.queryForObject("select diet_log.activate_shared_journal()", Boolean.class));
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<UUID> pageIds(LogService service, UUID profile) {
+    var ids = new ArrayList<UUID>();
+    Integer offset = 0;
+    while (offset != null) {
+      var page = service.feed(profile, "threads", "", offset, 1);
+      ids.addAll(((List<Map<String, Object>>) page.get("posts")).stream().map(this::id).toList());
+      offset = (Integer) page.get("nextOffset");
+    }
+    return ids;
+  }
+
+  @Test
   void profilesAreUniqueWithinOwnerAndCaseInsensitive() {
     profile("Kafka");
     denied(() -> profile("kafka"), 409);
@@ -256,6 +372,8 @@ class LogPostgresTest {
     db.update("insert into diet_presentation_images values (?,-1,?),(?,0,?)", OWNER, media, OWNER, media);
 
     migrate("V141__shared_pos_profiles.sql");
+    migrate("V144__log_thread_continuations.sql");
+    migrate("V145__log_shared_journal_cutover.sql");
 
     assertThat(s.state()).containsEntry("activeProfileId", blog);
     assertThat(s.dietScope().state()).containsEntry("activeProfileId", diet);

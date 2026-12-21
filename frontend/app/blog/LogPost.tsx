@@ -484,6 +484,7 @@ export function LogPost({
           setEditing(false);
           setGuard(`post:${p.id}`, null);
           notify("글을 수정했습니다.");
+          refresh();
         }
         return true;
       } catch (e) {
@@ -664,7 +665,9 @@ export function LogPost({
               )}
             </div>
           </div>
-          {scope === "diet" && !editing && <ThreadsPostControl owner={owner} profile={profile.id} post={p}/>}
+          {scope === "diet" && p.dietOrigin !== false && !editing && (
+            <ThreadsPostControl owner={owner} profile={profile.id} post={p}/>
+          )}
           {p.pinned && (
             <div className="subtle-line pinmark">
               <Icon name="pin" />
@@ -826,7 +829,7 @@ export function LogPost({
               <Icon name="comment" />
               {p.replyCount > 0 && <span>{p.replyCount}</span>}
             </button>
-            {scope === "diet" && (
+            {scope === "diet" && !continueThread && (
               <button
                 className={`act-btn ${p.repostedAt ? "reposted" : ""}`}
                 disabled={busy || editing}

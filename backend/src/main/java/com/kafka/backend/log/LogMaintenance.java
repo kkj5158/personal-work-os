@@ -16,13 +16,20 @@ class LogMaintenance {
   }
 
   @Scheduled(fixedDelayString = "${LOG_CLEANUP_DELAY_MS:3600000}")
-  void cleanup() { cleanup(s); }
+  void cleanup() {
+    if (s.storage.objects.enabled())
+      s.tx.executeWithoutResult(status -> cleanup(s, s.lockCutoverForMaintenance()));
+  }
 
   @Scheduled(fixedDelayString = "${LOG_CLEANUP_DELAY_MS:3600000}")
-  void cleanupDiet() { cleanup(s.dietScope()); }
-
-  private void cleanup(LogService s) {
+  void cleanupDiet() {
     if (!s.storage.objects.enabled()) return;
+    s.tx.executeWithoutResult(status -> {
+      if (!s.lockCutoverForMaintenance()) cleanup(s.dietScope(), false);
+    });
+  }
+
+  private void cleanup(LogService s, boolean sharedJournal) {
     for (var row :
         s.db.queryForList(
             "select owner_id,profile_id,id,staging_key from log_images where state='READY' and not"
@@ -41,7 +48,13 @@ class LogMaintenance {
       }
     String unused = " and not exists(select 1 from log_post_images x where x.image_id=m.id)"
         + " and not exists(select 1 from log_draft_images x where x.image_id=m.id)"
-        + " and p." + s.avatarColumn() + " is distinct from m.id";
+        + " and p." + s.avatarColumn() + " is distinct from m.id"
+        + (sharedJournal ? """
+            and not exists(select 1 from diet_log.log_draft_images x
+              where (x.owner_id,x.profile_id,x.image_id)=(m.owner_id,m.profile_id,m.id))
+            and not exists(select 1 from diet_log.threads_publications t
+              where (t.owner_id,t.profile_id)=(m.owner_id,m.profile_id) and m.id=any(t.images))
+            """ : "");
     var candidates =
         s.db.queryForList(
             "select m.owner_id,m.profile_id,m.id from log_images m join log_profiles p on"

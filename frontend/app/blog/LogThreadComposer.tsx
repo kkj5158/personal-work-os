@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "@/lib/api/client";
+import { useLogScope } from "@/lib/log/scope";
 import {
   appendThread,
   errorText,
@@ -27,6 +28,7 @@ export function LogThreadComposer({
   close: () => void;
   saved: () => void;
 }) {
+  const scope = useLogScope();
   const [thread, setThread] = useState<LogThread | null>(null);
   const [drafts, setDrafts] = useState([""]);
   const [reload, setReload] = useState(0);
@@ -40,7 +42,7 @@ export function LogThreadComposer({
   useEffect(() => {
     let active = true;
     alive.current = true;
-    loadThread(owner, profile.id, postId)
+    loadThread(owner, profile.id, postId, scope)
       .then((result) => {
         if (active) setThread(result);
       })
@@ -51,7 +53,7 @@ export function LogThreadComposer({
       active = false;
       alive.current = false;
     };
-  }, [owner, profile.id, postId, reload]);
+  }, [owner, profile.id, postId, reload, scope]);
 
   useEffect(() => {
     if (drafts.length > 1) scrollArea.current?.lastElementChild?.scrollIntoView({ block: "nearest" });
@@ -66,7 +68,7 @@ export function LogThreadComposer({
     setAttempt(request);
     setError("");
     try {
-      await appendThread(owner, profile.id, postId, request);
+      await appendThread(owner, profile.id, postId, request, scope);
       if (alive.current) saved();
     } catch (failure) {
       if (!alive.current) return;

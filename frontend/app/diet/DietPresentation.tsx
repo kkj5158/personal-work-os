@@ -10,7 +10,10 @@ import { boardBase, type Board } from "./boardStore";
 import { PrivateImage } from "./BoardPage";
 import { Avatar } from "../blog/LogMedia";
 import { ProfileManager } from "../blog/LogProfiles";
-import { loadState, logRequest, notifyProfileChange, profilePath, selectedProfile, subscribeProfiles, type State } from "@/lib/log/api";
+import {
+  activateWebLogProfile, loadState, notifyProfileChange, rememberWebLogSelection,
+  selectedProfile, subscribeProfiles, webLogSelection, type State,
+} from "@/lib/log/api";
 import { LogScopeContext } from "@/lib/log/scope";
 import "../blog/log.css";
 import "./diet-presentation.css";
@@ -56,7 +59,12 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
     const refresh = () => {
       const request = ++generation;
       loadState("diet").then(result => {
-        if (request === generation) { setProfiles(result); setProfileError(""); }
+        if (request === generation) {
+          const next = webLogSelection(result);
+          rememberWebLogSelection(next);
+          setProfiles(next);
+          setProfileError("");
+        }
       }).catch(() => { if (request === generation) setProfileError("공유 프로필을 불러오지 못했습니다."); });
     };
     refresh();
@@ -116,9 +124,15 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
       </div>
     </section>}
     {manager && profiles && <div className="pos-log"><ProfileManager state={profiles} initialEdit={manager.edit}
-      close={() => setManager(null)} change={setProfiles} activate={async id => {
-        setProfiles(await logRequest<State>(profiles.ownerId, profilePath(id, "diet") + "/active", "PUT"));
-        notifyProfileChange("diet");
+      close={() => setManager(null)} change={result => {
+        const next = webLogSelection(result);
+        rememberWebLogSelection(next);
+        setProfiles(next);
+      }} activate={async id => {
+        const next = await activateWebLogProfile(profiles, id, "diet");
+        rememberWebLogSelection(next);
+        setProfiles(next);
+        notifyProfileChange(next.sharedJournal ? undefined : "diet");
       }}/></div>}
     <section className="diet-vision-panel" aria-label="나의 변화 과정">
       <header><h2>나의 변화 과정</h2>
