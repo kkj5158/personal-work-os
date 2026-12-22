@@ -32,6 +32,11 @@ public class LogController {
     return service().createProfile(b);
   }
 
+  @PutMapping("/profiles/order")
+  public Map<String, Object> reorder(@RequestBody Map<String, Object> body) {
+    return service().reorderProfiles(body);
+  }
+
   @PutMapping("/profiles/{p}")
   public Map<String, Object> update(@PathVariable UUID p, @RequestBody Map<String, Object> b) {
     return service().updateProfile(p, b);
@@ -54,8 +59,12 @@ public class LogController {
       @RequestParam(defaultValue = "") String q,
       @RequestParam(defaultValue = "0") int offset,
       @RequestParam(defaultValue = "30") int limit,
-      @RequestParam(defaultValue = "false") boolean chronological) {
-    return service().feed(p, filter, q, offset, limit, chronological);
+      @RequestParam(defaultValue = "false") boolean chronological,
+      @RequestParam(defaultValue = "false") boolean grouped) {
+    var log = service();
+    if (grouped && "threads".equals(filter) && q.isEmpty() && !chronological)
+      return log.groupedFeed(p, offset, limit);
+    return log.feed(p, filter, q, offset, limit, chronological);
   }
 
   @GetMapping("/profiles/{p}/posts/{id}")
@@ -63,9 +72,17 @@ public class LogController {
     return service().getPost(p, id);
   }
 
+  @GetMapping("/profiles/{p}/posts/{id}/group")
+  public Map<String, Object> group(@PathVariable UUID p, @PathVariable UUID id,
+                                   @RequestParam(defaultValue = "0") int offset,
+                                   @RequestParam(defaultValue = "false") boolean around) {
+    return service().group(p, id, offset, around);
+  }
+
   @GetMapping("/profiles/{p}/posts/{id}/thread")
-  public Map<String, Object> thread(@PathVariable UUID p, @PathVariable UUID id) {
-    return service().thread(p, id);
+  public Map<String, Object> thread(@PathVariable UUID p, @PathVariable UUID id,
+                                    @RequestParam(required = false) Integer offset) {
+    return service().thread(p, id, offset);
   }
 
   @PostMapping("/profiles/{p}/posts/{id}/thread")

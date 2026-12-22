@@ -35,9 +35,19 @@ export type Post = {
   replies: Reply[];
   replyCount: number;
 };
-export type Draft = { text: string; images: string[]; revision: number };
+export type Draft = { text: string; images: string[]; revision: number; parts?: string[] };
+export type DraftPublish = {
+  id: string;
+  text: string;
+  images: string[];
+  draftRevision: number;
+  parts?: string[];
+};
+export type PostGroup = { rootId: string; parts: Post[]; total: number; startOffset: number; nextOffset: number | null };
 export type LogThread = {
   rootId: string;
+  total?: number;
+  nextOffset?: number | null;
   parts: Pick<Post, "id" | "text" | "createdAt" | "images">[];
 };
 export type ThreadAppend = { requestId: string; parts: string[] };
@@ -49,6 +59,7 @@ export type State = {
   maxImagesPerPost?: number;
   maxImageBytes?: number;
   sharedJournal?: boolean;
+  profileOrderRevision?: number;
 };
 export type Stats = {
   posts: number;
@@ -59,6 +70,7 @@ export type Stats = {
 };
 export type Feed = {
   posts: Post[];
+  groups?: PostGroup[];
   replyEntries?: { reply: Reply; post: Post }[];
   nextOffset: number | null;
   total: number;
@@ -73,12 +85,18 @@ export const logRequest = <T>(
   path: string,
   method = "GET",
   body?: unknown,
-) => apiClient.scoped<T>(owner, path, method, body);
-export const loadState = (scope: LogScope = "blog") => apiClient.get<State>(logBase(scope) + "/state");
+  signal?: AbortSignal,
+) => apiClient.scoped<T>(owner, path, method, body, signal);
+export const loadState = (scope: LogScope = "blog", signal?: AbortSignal) => apiClient.get<State>(logBase(scope) + "/state", signal);
 const threadPath = (profile: string, post: string, scope: LogScope) =>
   `${profilePath(profile, scope)}/posts/${encodeURIComponent(post)}/thread`;
-export const loadThread = (owner: string, profile: string, post: string, scope: LogScope) =>
-  logRequest<LogThread>(owner, threadPath(profile, post, scope));
+export const loadThread = (owner: string, profile: string, post: string, scope: LogScope, offset = 0) =>
+  logRequest<LogThread>(owner, threadPath(profile, post, scope) + `?offset=${offset}`);
+export const loadGroup = (owner: string, profile: string, post: string, offset: number, scope: LogScope, around = false) =>
+  logRequest<PostGroup>(owner, `${profilePath(profile, scope)}/posts/${post}/group?offset=${offset}&around=${around}`);
+export const saveProfileOrder = (state: State, orderedProfileIds: string[], scope: LogScope) =>
+  logRequest<State>(state.ownerId, logBase(scope) + "/profiles/order", "PUT",
+    { orderedProfileIds, revision: state.profileOrderRevision }, AbortSignal.timeout(12000));
 export const appendThread = (owner: string, profile: string, root: string, body: ThreadAppend, scope: LogScope) =>
   logRequest<void>(owner, threadPath(profile, root, scope), "POST", body);
 export const selectedProfile = (state: State | null) =>
@@ -124,12 +142,7 @@ export const subscribeProfiles = (scope: LogScope, refresh: () => void) =>
 export async function publishDraft(
   owner: string,
   profile: string,
-  payload: {
-    id: string;
-    text: string;
-    images: string[];
-    draftRevision: number;
-  },
+  payload: DraftPublish,
   scope: LogScope = "blog",
 ) {
   const base = profilePath(profile, scope);

@@ -76,3 +76,14 @@ The V4 JSON backup represents each continuation as an independent post. Restorin
 Integrate LOG with current DEV and verify its actual API deployment before pinning/deploying Web. Follow the repository's 2026-11-10 API branch-following policy and the owner-approved Railway CLI process for reviewed, environment-scoped Web source pins. Promote only the LOG delta when DEV contains unrelated unreleased features. Verify exact actual deployment SHA/ID/health and scoped UI/API behavior in each environment.
 
 Rollback application code to the preceding successful source/deployment only after reviewing compatibility. Keep V108 tables, new content and object bytes; do not roll back or delete schema/data. A new forward migration is required for later schema changes. No manual browser-local import is part of deployment.
+
+
+## LOG-006–009 | 공유 Web 스레드와 프로필 순서
+
+두 경로 `/api/log`와 `/api/diet/log`에서 같은 프로필 순서와 공유 저널을 사용한다. V146은 두 임시저장 테이블에 글 배열, 공유 프로필과 워크스페이스에 순서 및 순서 버전, 그리고 게시 요청 영수증과 공개 범위 내 스레드 인덱스를 추가한다. V145 상태와 기존 기록은 그대로 유지한다.
+
+- **임시저장.** `GET /profiles/{p}/draft`는 `parts: string[]`를 추가한다. `PUT`은 기존 `revision`과 함께 배열을 받는다. 초안에는 빈 칸을 포함할 수 있다. 현재 초안에 이어 쓸 칸이 있으면 `parts`를 생략한 구형 수정이나 초안 소비를 409로 거절한다. 스코프별 초안과 서버 revision을 유지한다.
+- **첫 게시.** `POST /profiles/{p}/posts`에 `parts`와 `draftRevision`을 보내면 기존 `id`를 제출 ID로 쓴다. 서버는 루트 텍스트와 사진 순서 및 이어 쓸 글을 저장된 초안과 대조한다. 계정 잠금 아래 루트와 최대 20개 이어 쓸 글, 이미지 연결, 요청 영수증 및 임시저장 소비를 한 트랜잭션에서 처리한다. 각 글은 최대 50,000자다. 클라이언트는 끝의 빈 칸을 제외하고 중간의 빈 칸을 표시한다. 동일한 요청은 소비된 초안 revision을 검사하기 전에 확인한다. 다른 내용으로 같은 ID를 사용하거나 이미 삭제된 요청을 다시 보내면 409를 반환한다.
+- **피드 조회.** `GET /profiles/{p}/posts?filter=threads&grouped=true`는 검색어와 `chronological` 옵션 없이 호출한다. `nextOffset`은 그룹 단위이며 `total`과 `stats`는 글 단위다. `groups`에는 `rootId`, `total`, `startOffset`, `nextOffset`, 최대 8개의 `parts`가 있다. 그룹은 표시되는 글 중 고정 여부, 가장 최근 생성 시각, 루트 ID 순이다. `GET /profiles/{p}/posts/{id}/group?offset=…`로 같은 그룹의 다음 30개를 읽는다. `around=true`는 요청 글이 포함된 페이지를 선택한다. 숨겨진 글은 번호와 일반 피드에서 제외한다. 기존 플랫 피드와 검색 필터를 유지한다.
+- **이어 쓰기.** `GET /profiles/{p}/posts/{id}/thread?offset=…`는 글 30개 및 `total`, `nextOffset`을 반환한다. `offset`을 생략한 기존 조회도 유지한다. 기존 `POST .../thread`가 `requestId`와 `parts`를 사용해 입력을 순서대로 추가한다. 답글 API는 독립적이다. 다중 글의 Web 작성 화면은 외부 발행을 비활성화한다.
+- **프로필 순서.** `GET /state`에 `profileOrderRevision`이 포함된다. `PUT /profiles/order`는 `orderedProfileIds`와 기준 `revision`을 받아 현재 계정의 모든 활성 프로필인지 검증하고 최신 `state`를 반환한다. 목록이 바뀌거나 기준 순서가 오래되었으면 409를 반환한다. 같은 순서의 재전송은 상태만 반환한다. 처음에는 생성 시각과 ID 순서를 사용한다. 수동 순서를 설정한 계정의 새 프로필은 마지막에 추가되며, 삭제 후 나머지 순서는 유지한다. 순서 및 현재 선택은 독립이다.

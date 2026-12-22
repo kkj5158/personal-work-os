@@ -1,4 +1,6 @@
 "use client";
+import { ApiError } from "@/lib/api/client";
+import { MAX_LOG_TEXT, nextPartDisabled, submittedParts } from "@/lib/log/threadParts";
 import { useLogScope, LogScopeContext } from "@/lib/log/scope";
 import { DietThreadsProvider, useDietThreads } from "../diet/DietThreads";
 import {
@@ -14,6 +16,7 @@ import {
   activateWebLogProfile,
   errorText,
   loadState,
+  loadGroup,
   logRequest,
   notifyLogFeed,
   notifyProfileChange,
@@ -26,6 +29,8 @@ import {
   webLogSelection,
   publishDraft,
   type Draft,
+  type DraftPublish,
+  type PostGroup,
   type Feed,
   type Post,
   type Profile,
@@ -59,6 +64,8 @@ import { LogThreadComposer } from "./LogThreadComposer";
 import "./log.css";
 
 type Guard = (() => Promise<boolean>) | null;
+const emptyParts: string[] = [];
+const draftHasContent = (draft: Draft) => !!(draft.text || draft.images.length || draft.parts?.length);
 const emptyFeed: Feed = {
   posts: [],
   nextOffset: null,
@@ -120,8 +127,10 @@ function Timeline({
     [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(
       null,
     );
+  const [pendingPublish, setPendingPublish] = useState(false);
   const [threadPost, setThreadPost] = useState<Post | null>(null);
   const threadTrigger = useRef<HTMLElement | null>(null);
+  const focusAfterRefresh = useRef<{ id: string; trigger: HTMLElement | null } | null>(null);
   const tabs = [
     ["threads", "스레드"],
     ["replies", "답글"],
@@ -137,10 +146,18 @@ function Timeline({
     alive = useRef(true),
     requestSequence = useRef(0),
     file = useRef<HTMLInputElement>(null),
-    postId = useRef(crypto.randomUUID()),
+    publishAttempt = useRef<DraftPublish | null>(null),
+    groupLoad = useRef(new Set<string>()),
+    draftConflict = useRef(false),
     draftError = useRef(false),
     publishingRef = useRef(false),
     pendingJump = useRef<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const post = params.get("postId");
+    if (params.get("profileId") === pid && post && /^[0-9a-f-]{36}$/i.test(post))
+      pendingJump.current = post;
+  }, [pid]);
   const setEditorGuard = useCallback((id: string, fn: Guard) => {
     if (fn) editorGuards.current.set(id, fn);
     else editorGuards.current.delete(id);
@@ -157,26 +174,45 @@ function Timeline({
       : ["saved", "liked", "archive"].includes(view)
         ? view
         : "threads";
+  const grouped = privateJournal && view === "profile" && filter === "threads";
+  const parts = draft.parts ?? emptyParts;
+  const validParts = submittedParts(parts);
+  const oversizedPart = parts.some(part => part.length > MAX_LOG_TEXT);
+  const addReason = nextPartDisabled(parts, !!(draft.text.trim() || draft.images.length));
+  const lockedComposer = publishing || pendingPublish;
   const refresh = useCallback(
     async (append = false) => {
-      const seq = ++requestSequence.current;
       const cursor = append ? feed.nextOffset : 0;
       if (cursor === null) return;
+      const seq = ++requestSequence.current;
       try {
         const result = await logRequest<Feed>(
           owner,
           filter === "replies"
             ? `${base}/reply-feed?offset=${cursor}`
-            : `${base}/posts?filter=${filter}&q=${encodeURIComponent(view === "search" ? query : "")}&offset=${cursor}`,
+            : `${base}/posts?filter=${filter}&q=${encodeURIComponent(view === "search" ? query : "")}&offset=${cursor}${grouped ? "&grouped=true" : ""}`,
         );
-        const jump = filter === "threads" ? pendingJump.current : null;
-        if (jump && !result.posts.some((p) => p.id === jump))
-          result.posts.unshift(
-            await logRequest<Post>(owner, `${base}/posts/${jump}`),
-          );
+        const jump = view === "profile" && filter === "threads" ? pendingJump.current : null;
+        if (jump && !result.posts.some((p) => p.id === jump) &&
+          !result.groups?.some(group => group.parts.some(p => p.id === jump))) {
+          try {
+            const target = await logRequest<Post>(owner, `${base}/posts/${jump}`);
+            if (grouped && !target.archived) {
+              const context = await loadGroup(owner, pid, jump, 0, scope, true);
+              result.groups = [context, ...(result.groups ?? []).filter(group => group.rootId !== context.rootId)];
+            } else {
+              result.posts.unshift(target);
+            }
+          } catch (failure) {
+            if (alive.current && seq === requestSequence.current) setError(errorText(failure));
+          }
+        }
         if (alive.current && seq === requestSequence.current) {
           setFeed((old) => ({
             ...result,
+            groups: append && result.groups
+              ? [...(old.groups ?? []), ...result.groups.filter(g => !old.groups?.some(x => x.rootId === g.rootId))]
+              : result.groups,
             posts: append
               ? [
                   ...old.posts,
@@ -190,6 +226,14 @@ function Timeline({
               : result.replyEntries,
           }));
           setLoading(false);
+          const restore = focusAfterRefresh.current;
+          focusAfterRefresh.current = null;
+          if (restore) requestAnimationFrame(() => {
+            if (document.activeElement === document.body || document.activeElement === restore.trigger) {
+              const entry = document.querySelector<HTMLElement>(`[data-post="${restore.id}"] .thread-continue`);
+              (entry ?? document.querySelector<HTMLElement>(".compose-trigger"))?.focus({ preventScroll: true });
+            }
+          });
           if (jump) {
             pendingJump.current = null;
             setTimeout(
@@ -208,7 +252,7 @@ function Timeline({
         }
       }
     },
-    [owner, base, filter, view, query, feed.nextOffset],
+    [owner, base, pid, scope, filter, view, query, grouped, feed.nextOffset],
   );
   const refreshRef = useRef(refresh);
   useLayoutEffect(() => {
@@ -244,9 +288,7 @@ function Timeline({
         ) {
           draftRef.current = result;
           setDraft(result);
-          setComposer(
-            (open) => open || !!result.text || !!result.images.length,
-          );
+          setComposer((open) => open || draftHasContent(result));
         }
       })
       .catch((e) => {
@@ -256,32 +298,45 @@ function Timeline({
       live = false;
     };
   }, [owner, base]);
-  const saveDraft = useCallback(async (): Promise<boolean> => {
+  const saveDraft = useCallback(async (resolveConflict = false): Promise<boolean> => {
     saveChain.current = saveChain.current
       .catch(() => false)
       .then(async () => {
         if (!dirty.current) return true;
-        if (!draftRef.current.revision) return false;
+        if (!draftRef.current.revision || publishAttempt.current ||
+          draftRef.current.parts?.some(part => part.length > MAX_LOG_TEXT)) return false;
         const seq = sequence.current,
           copy = { ...draftRef.current };
         if (alive.current) setSaving(true);
         try {
-          const result = await logRequest<Draft>(
-            owner,
-            `${base}/draft`,
-            "PUT",
-            copy,
-          );
+          if (draftConflict.current && resolveConflict) {
+            const remote = await logRequest<Draft>(owner, `${base}/draft`);
+            if (!window.confirm("다른 기기의 임시저장을 현재 입력으로 바꿀까요?")) return false;
+            copy.revision = remote.revision;
+          }
+          let result: Draft;
+          try {
+            result = await logRequest<Draft>(owner, `${base}/draft`, "PUT", copy);
+          } catch (failure) {
+            // A dropped response can leave the exact draft already persisted.
+            const remote = await logRequest<Draft>(owner, `${base}/draft`).catch(() => null);
+            if (!remote || remote.text !== copy.text ||
+              JSON.stringify(remote.images) !== JSON.stringify(copy.images) ||
+              JSON.stringify(remote.parts ?? []) !== JSON.stringify(copy.parts ?? [])) throw failure;
+            result = remote;
+          }
           draftRef.current = { ...draftRef.current, revision: result.revision };
           if (sequence.current === seq) {
             dirty.current = false;
             draftRef.current = result;
           }
           draftError.current = false;
+          draftConflict.current = false;
           if (alive.current) setDraft({ ...draftRef.current });
           return true;
         } catch (e) {
           draftError.current = true;
+          draftConflict.current = e instanceof ApiError && e.status === 409;
           if (alive.current)
             setError(
               `임시저장 실패: ${errorText(e)}\n입력은 유지됩니다. 복사하거나 다시 저장해주세요.`,
@@ -294,7 +349,10 @@ function Timeline({
     return saveChain.current;
   }, [owner, base]);
   function changeDraft(next: Partial<Draft>) {
+    if (publishAttempt.current) return;
     if (
+      (next.parts === undefined ||
+        JSON.stringify(next.parts) === JSON.stringify(draftRef.current.parts ?? [])) &&
       (next.text === undefined || next.text === draftRef.current.text) &&
       (next.images === undefined ||
         JSON.stringify(next.images) === JSON.stringify(draftRef.current.images))
@@ -319,28 +377,28 @@ function Timeline({
       setComposer(true);
       attachments.add(files);
     },
-    publishing || !draft.revision || !state.storageEnabled,
+    lockedComposer || !draft.revision || !state.storageEnabled,
   );
   usePreventFileNavigation();
   useEffect(() => {
     if (!dirty.current) return;
     const timer = setTimeout(() => void saveDraft(), 700);
     return () => clearTimeout(timer);
-  }, [draft.text, draft.images, saveDraft]);
+  }, [draft.text, draft.images, draft.parts, saveDraft]);
   const guard = useCallback(async () => {
-    if (uploading || publishing || threadPost) return false;
+    if (uploading || publishingRef.current || publishAttempt.current || threadPost) return false;
     for (const save of editorGuards.current.values())
       if (!(await save())) return false;
     const ok = await saveDraft();
     return ok && !dirty.current;
-  }, [saveDraft, uploading, publishing, threadPost]);
+  }, [saveDraft, uploading, threadPost]);
   useEffect(() => {
     register(guard);
     return () => register(null);
   }, [register, guard]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (dirty.current || editorGuards.current.size || uploading || threadPost) {
+      if (dirty.current || editorGuards.current.size || uploading || threadPost || publishAttempt.current) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -363,7 +421,8 @@ function Timeline({
         document.hidden ||
         dirty.current ||
         editorGuards.current.size ||
-        publishing ||
+        publishingRef.current ||
+        publishAttempt.current ||
         uploading ||
         draftError.current
       )
@@ -375,10 +434,13 @@ function Timeline({
           alive.current &&
           !dirty.current &&
           !editorGuards.current.size &&
+          !publishingRef.current &&
+          !publishAttempt.current &&
           d.revision >= draftRef.current.revision
         ) {
           draftRef.current = d;
           setDraft(d);
+          if (draftHasContent(d)) setComposer(true);
         }
       } catch {
         /* next foreground refresh retries */
@@ -420,7 +482,7 @@ function Timeline({
   }
   function publish() {
     if (publishingRef.current || attachments.blocked) return;
-    if (crossPost && threads?.connected) {
+    if (crossPost && threads?.connected && !draftRef.current.parts?.length && !publishAttempt.current) {
       threads.open({ owner, profile: pid, text: draftRef.current.text, images: draftRef.current.images,
         privatePost: publishPrivate });
       return;
@@ -434,31 +496,45 @@ function Timeline({
     setPublishing(true);
     setError("");
     try {
-      if (!(await saveDraft())) return null;
-      const payload = {
-        id: postId.current,
-        text: draftRef.current.text,
-        images: draftRef.current.images,
-        draftRevision: draftRef.current.revision,
-      };
+      let payload = publishAttempt.current;
+      if (!payload) {
+        if (!(await saveDraft())) return null;
+        const saved = draftRef.current;
+        const continuations = submittedParts(saved.parts ?? []);
+        if (!continuations) return null;
+        payload = {
+          id: crypto.randomUUID(),
+          text: saved.text,
+          images: saved.images,
+          draftRevision: saved.revision,
+          ...(privateJournal ? { parts: continuations } : {}),
+        };
+        publishAttempt.current = payload;
+      }
       const { post, draft: d } = await publishDraft(owner, pid, payload, scope);
       if (!alive.current) return null;
       setCrossPost(false);
-      postId.current = crypto.randomUUID();
+      publishAttempt.current = null;
+      setPendingPublish(false);
       dirty.current = false;
       draftRef.current = d;
       setDraft(d);
       attachments.reset(d.images);
-      setComposer(!!d.text || !!d.images.length);
-      setFeed((old) => ({
-        ...old,
-        posts: [post, ...old.posts.filter((x) => x.id !== post.id)],
-      }));
+      setComposer(draftHasContent(d));
       refreshAfterMutation();
       notify("내 기록에 게시했습니다.");
       return post;
     } catch (e) {
-      if (alive.current) setError(errorText(e));
+      if (alive.current) {
+        const definitive = e instanceof ApiError && [400, 404, 409, 413, 422].includes(e.status);
+        if (definitive) {
+          publishAttempt.current = null;
+          setPendingPublish(false);
+        } else {
+          setPendingPublish(!!publishAttempt.current);
+        }
+        setError(definitive ? errorText(e) : `${errorText(e)} 게시 결과를 확인하려면 다시 시도해주세요.`);
+      }
       return null;
     } finally {
       publishingRef.current = false;
@@ -477,20 +553,85 @@ function Timeline({
   );
   const openImage = (images: string[], index: number) =>
     setViewer({ images, index });
-  const update = (post: Post) =>
+  function update(post: Post) {
     setFeed((old) => ({
       ...old,
-      posts: old.posts.map((x) => (x.id === post.id ? post : x)),
+      posts: old.posts.map(x => x.id === post.id ? post : x),
+      groups: old.groups?.map(group => ({
+        ...group,
+        parts: group.parts.flatMap(x => x.id !== post.id ? [x] : post.archived ? [] : [post]),
+      })),
     }));
+  }
   const remove = (id: string) => {
-    setFeed((old) => ({ ...old, posts: old.posts.filter((x) => x.id !== id) }));
+    setFeed((old) => ({
+      ...old,
+      posts: old.posts.filter(x => x.id !== id),
+      groups: old.groups?.map(group => ({ ...group, parts: group.parts.filter(x => x.id !== id) })),
+    }));
     refreshAfterMutation();
   };
-  async function openThread(post: Post, trigger: HTMLElement) {
-    if (switching || !(await guard())) return;
-    threadTrigger.current = trigger;
-    setThreadPost(post);
+  async function expandGroup(group: PostGroup, earlier = false) {
+    const offset = earlier ? Math.max(0, group.startOffset - 30) : group.nextOffset;
+    if (offset === null || groupLoad.current.has(group.rootId) || !group.parts[0]) return;
+    groupLoad.current.add(group.rootId);
+    const sequence = requestSequence.current;
+    try {
+      const page = await loadGroup(owner, pid, group.parts[0].id, offset, scope);
+      if (!alive.current || requestSequence.current !== sequence) return;
+      setFeed(old => ({
+        ...old,
+        groups: old.groups?.map(x => x.rootId !== group.rootId ? x : {
+          ...x,
+          total: page.total,
+          startOffset: earlier ? page.startOffset : x.startOffset,
+          nextOffset: earlier ? x.nextOffset : page.nextOffset,
+          parts: earlier ? [...page.parts.filter(p => !x.parts.some(y => y.id === p.id)), ...x.parts]
+            : [...x.parts, ...page.parts.filter(p => !x.parts.some(y => y.id === p.id))],
+        }),
+      }));
+    } catch (failure) {
+      if (alive.current && requestSequence.current === sequence) setError(errorText(failure));
+    } finally {
+      groupLoad.current.delete(group.rootId);
+    }
   }
+  const openingThread = useRef(false);
+  async function openThread(post: Post, trigger: HTMLElement) {
+    if (openingThread.current || threadPost) return;
+    openingThread.current = true;
+    try {
+      if (switching || !(await guard()) || !alive.current) {
+        if (alive.current) notify("사진 전송이나 입력 저장을 마친 뒤 이어 써주세요.");
+        return;
+      }
+      threadTrigger.current = trigger;
+      setThreadPost(post);
+    } finally {
+      openingThread.current = false;
+    }
+  }
+  function addPart() {
+    const position = parts.length;
+    setCrossPost(false);
+    changeDraft({ parts: [...parts, ""] });
+    requestAnimationFrame(() => {
+      const field = document.getElementById(`new-log-part-${position}`);
+      field?.focus({ preventScroll: true });
+      field?.scrollIntoView({ block: "nearest" });
+    });
+  }
+  function removePart(index: number) {
+    if (parts[index].trim() && !window.confirm("작성한 이어 쓰기 글을 지울까요?")) return;
+    changeDraft({ parts: parts.filter((_, i) => i !== index) });
+  }
+  function publishWithKeyboard(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (!event.nativeEvent.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      if (validParts && !oversizedPart && (draft.text.trim() || draft.images.length) && draft.revision) publish();
+    }
+  }
+  /* Focus the originating control when the continuation dialog closes. */
   function closeThread() {
     setThreadPost(null);
     const trigger = threadTrigger.current;
@@ -505,7 +646,7 @@ function Timeline({
       <button onClick={() => void navigate("archive")}>보관함</button>
     </div>
   );
-  const postCards = feed.posts.map((p) => (
+  const postCard = (p: Post) => (
     <LogPost
       key={p.id}
       owner={owner}
@@ -523,7 +664,7 @@ function Timeline({
       maxImageBytes={state.maxImageBytes}
       repliesOnly={view === "profile" && profileTab === "replies"}
     />
-  ));
+  );
   return (
     <>
       <aside className="side" aria-label="LOG 탐색">
@@ -646,7 +787,7 @@ function Timeline({
                 다시 불러오기
               </button>
               {
-                <button className="btn-quiet" onClick={() => void saveDraft()}>
+                <button className="btn-quiet" onClick={() => void saveDraft(true)}>
                   임시저장 다시 시도
                 </button>
               }
@@ -736,16 +877,17 @@ function Timeline({
                     </button>
                   </div>
                   <div className="compose-expanded">
+                    <div className={parts.length ? "compose-thread-root" : undefined}>
                     <div className="compose-head">
                       <Avatar owner={owner} profile={profile} />
                       <div className="compose-field">
-                        <div className="composer-name">{profile.name}</div>
+                        <div className="composer-name">{profile.name} {parts.length > 0 && <small>1/{parts.length + 1}</small>}</div>
                         <AutoTextarea
                           className="compose-textarea"
                           aria-label="새로운 글 작성"
                           placeholder="지금 떠오르는 생각을 기록하세요…"
-                          maxLength={50000}
-                          disabled={publishing || !draft.revision}
+                          maxLength={MAX_LOG_TEXT}
+                          disabled={lockedComposer || !draft.revision}
                           value={draft.text}
                           onChange={(e) =>
                             changeDraft({ text: e.target.value })
@@ -753,12 +895,7 @@ function Timeline({
                           onBlur={() => {
                             if (dirty.current) void saveDraft();
                           }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                              e.preventDefault();
-                              void publish();
-                            }
-                          }}
+                          onKeyDown={publishWithKeyboard}
                         />
                       </div>
                     </div>
@@ -767,12 +904,39 @@ function Timeline({
                         queue={attachments}
                         owner={owner}
                         profile={pid}
-                        disabled={publishing}
+                        disabled={lockedComposer}
                       />
                     </div>
+                    </div>
+                    {parts.map((part, index) => (
+                      <div className="compose-thread-part" key={index}>
+                        <div className="thread-part-meta">
+                          <label htmlFor={`new-log-part-${index}`}>이어 쓸 글 {index + 2}/{parts.length + 1}</label>
+                          <button className="btn-quiet" disabled={lockedComposer} onClick={() => removePart(index)}
+                            aria-label={`${index + 2}번째 글 삭제`}>삭제</button>
+                        </div>
+                        <AutoTextarea id={`new-log-part-${index}`} aria-invalid={part.length > MAX_LOG_TEXT}
+                          placeholder="이어서 기록하기…" disabled={lockedComposer} value={part}
+                          onKeyDown={publishWithKeyboard}
+                          onChange={event => changeDraft({ parts: parts.map((value, i) => i === index ? event.target.value : value) })} />
+                      </div>
+                    ))}
+                    {privateJournal && <div className="compose-add-part">
+                      <button className="btn-quiet"
+                        disabled={lockedComposer || uploading || !draft.revision || !!addReason || oversizedPart}
+                        aria-describedby="log-compose-add-hint" onClick={addPart}>+ 스레드에 추가</button>
+                      <small id="log-compose-add-hint">
+                        {pendingPublish ? "게시 결과를 먼저 확인해주세요." : uploading ? "사진 전송 중…" :
+                          !draft.revision ? "임시저장을 불러오는 중…" : addReason}
+                      </small>
+                    </div>}
+                    {oversizedPart && <p className="error-banner" role="alert">이어 쓸 글은 각 50,000자까지 입력할 수 있습니다.</p>}
+                    {validParts === null && <p className="error-banner" role="alert">빈 글을 채우거나 삭제해주세요.</p>}
                     {threads?.connected && <label className="diet-inline">
-                      <input type="checkbox" checked={crossPost} disabled={publishing}
+                      <input type="checkbox" checked={crossPost && !parts.length}
+                        disabled={lockedComposer || !!parts.length}
                         onChange={event => setCrossPost(event.target.checked)}/> Threads에도 발행
+                      {!!parts.length && <small>스레드 게시에는 외부 발행을 사용할 수 없습니다.</small>}
                     </label>}
                     <div className="compose-tools">
                       <div className="compose-icons">
@@ -780,7 +944,7 @@ function Timeline({
                           title="사진 추가"
                           aria-label="사진 추가"
                           disabled={
-                            publishing ||
+                            lockedComposer ||
                             !state.storageEnabled ||
                             attachments.items.length >= attachments.limit ||
                             !draft.revision
@@ -792,7 +956,7 @@ function Timeline({
                         <button
                           title="임시저장"
                           aria-label="임시저장"
-                          disabled={publishing || uploading || !draft.revision}
+                          disabled={lockedComposer || uploading || !draft.revision}
                           onClick={() =>
                             void saveDraft().then((ok) => {
                               if (ok) notify("임시저장했습니다.");
@@ -812,7 +976,7 @@ function Timeline({
                         </span>
                         <button
                           className="btn-quiet"
-                          disabled={publishing || uploading}
+                          disabled={lockedComposer || uploading}
                           onClick={() =>
                             void saveDraft().then((ok) => {
                               if (ok) setComposer(false);
@@ -827,11 +991,11 @@ function Timeline({
                             publishing ||
                             uploading ||
                             !draft.revision ||
-                            (!draft.text.trim() && !draft.images.length)
+                            (!draft.text.trim() && !draft.images.length) || validParts === null || oversizedPart
                           }
                           onClick={() => void publish()}
                         >
-                          {publishing ? "게시 중…" : "게시"}
+                          {publishing ? "게시 중…" : pendingPublish ? "게시 다시 시도" : "게시"}
                         </button>
                       </div>
                     </div>
@@ -964,7 +1128,7 @@ function Timeline({
                   기록 불러오는 중…
                 </p>
               )}
-              {!loading && !feed.posts.length && !feed.replyEntries?.length && (
+              {!loading && !feed.posts.length && !feed.groups?.length && !feed.replyEntries?.length && (
                 <Empty />
               )}
               {view === "profile" && profileTab === "media"
@@ -978,6 +1142,7 @@ function Timeline({
                         />
                         <b>{profile.name}</b>
                         <time>{age(p.createdAt)}</time>
+                        <button className="btn-quiet" onClick={() => void jumpToPost(p.id)}>글 보기</button>
                       </div>
                       {p.text && (
                         <p className="media-album-summary">{p.text}</p>
@@ -1002,7 +1167,23 @@ function Timeline({
                         jump={() => void jumpToPost(entry.post.id)}
                       />
                     ))
-                  : postCards}
+                  : <>
+                      {feed.posts.map(postCard)}
+                      {feed.groups?.filter(group => group.parts.length).map(group => group.total === 1
+                        ? postCard(group.parts[0])
+                        : <div className="feed-thread" key={group.rootId} aria-label={`스레드 ${group.total}개 글`}>
+                            {group.startOffset > 0 && <button className="btn-quiet thread-more"
+                              onClick={() => void expandGroup(group, true)}>스레드 앞 글 보기</button>}
+                            {group.parts.map((part, index) => (
+                              <div className="feed-thread-part" key={part.id}>
+                                <span className="thread-position">{group.startOffset + index + 1}/{group.total}</span>
+                                {postCard(part)}
+                              </div>
+                            ))}
+                            {group.nextOffset !== null && <button className="btn-quiet thread-more"
+                              onClick={() => void expandGroup(group)}>스레드 글 더 보기</button>}
+                          </div>)}
+                    </>}
               {feed.nextOffset !== null && (
                 <button
                   className="btn-outline load-more"
@@ -1040,6 +1221,7 @@ function Timeline({
           postId={threadPost.id}
           close={closeThread}
           saved={() => {
+            focusAfterRefresh.current = { id: threadPost.id, trigger: threadTrigger.current };
             closeThread();
             notify("스레드에 글을 추가했습니다.");
             refreshAfterMutation();
@@ -1266,6 +1448,7 @@ function LogSurface() {
     generation = useRef(0);
   const visibleProfile = useRef<string | undefined>(undefined);
   const visibleSharedJournal = useRef(false);
+  const visibleOrderRevision = useRef(0);
   const deepLinkRead = useRef(false);
   const switchQueue = useRef<Promise<void> | null>(null);
   const switchGroup = useRef<symbol | null>(null);
@@ -1285,7 +1468,8 @@ function LogSurface() {
     const seq = ++generation.current;
     try {
       const raw = await loadState(scope);
-      if (seq !== generation.current) return;
+      if (seq !== generation.current || (owner.current === raw.ownerId &&
+        (raw.profileOrderRevision ?? 0) < visibleOrderRevision.current)) return;
       const deepLink = raw.sharedJournal && !deepLinkRead.current
         ? new URLSearchParams(window.location.search).get("profileId")
         : null;
@@ -1306,6 +1490,7 @@ function LogSurface() {
       if (raw.sharedJournal) deepLinkRead.current = true;
       rememberWebLogSelection(result);
       owner.current = result.ownerId;
+      visibleOrderRevision.current = result.profileOrderRevision ?? 0;
       visibleProfile.current = nextProfile;
       visibleSharedJournal.current = !!result.sharedJournal;
       setState(result);
@@ -1514,6 +1699,9 @@ function LogSurface() {
           initialEdit={manager.edit}
           close={() => setManager(null)}
           change={(result) => {
+            if (result.ownerId !== owner.current ||
+              (result.profileOrderRevision ?? 0) < visibleOrderRevision.current) return;
+            visibleOrderRevision.current = result.profileOrderRevision ?? 0;
             const next = webLogSelection(result);
             rememberWebLogSelection(next);
             const changed = selectedProfile(next)?.id !== visibleProfile.current;

@@ -198,17 +198,21 @@ public class LogService {
     return null;
   }
 
+  private static final String PROFILE_ORDER = "manual_rank nulls last,created_at,id";
+
   public Map<String, Object> state() {
     UUID o = owner();
     var rows = db.queryForList("""
-        select p.*,w.active_profile_id
+        select p.*,w.active_profile_id,coalesce(shared.profile_order_revision,0) as order_revision
         from (select cast(? as uuid) as owner_id) requested
+        left join public.log_workspaces shared on shared.owner_id=requested.owner_id
         left join log_workspaces w on w.owner_id=requested.owner_id
         left join log_profiles p on p.owner_id=requested.owner_id and p.deleted_at is null
-        order by p.created_at,p.id
+        order by p.manual_rank nulls last,p.created_at,p.id
         """, o);
     var result = new LinkedHashMap<String, Object>();
     result.put("ownerId", o);
+    result.put("profileOrderRevision", rows.getFirst().get("order_revision"));
     result.put("profiles", rows.stream().filter(row -> row.get("id") != null).map(this::profileView).toList());
     result.put("activeProfileId", rows.getFirst().get("active_profile_id"));
     result.put("storageEnabled", storage.objects.enabled());
@@ -216,6 +220,33 @@ public class LogService {
     result.put("maxImageBytes", MAX_IMAGE_BYTES);
     result.put("sharedJournal", sharedJournal());
     return result;
+  }
+
+  private void bumpProfileOrder(UUID owner) {
+    jdbc.update("update public.log_workspaces set profile_order_revision=profile_order_revision+1 where owner_id=?", owner);
+  }
+
+  public Map<String, Object> reorderProfiles(Map<String, Object> body) {
+    UUID owner = owner();
+    return locked(owner, () -> {
+      if (!(body.get("orderedProfileIds") instanceof List<?> values) || values.isEmpty() || values.size() > 30)
+        throw error(400, "프로필 순서를 확인해주세요.");
+      var ids = values.stream().map(LogService::uuid).toList();
+      var live = jdbc.queryForList("select id from public.log_profiles where owner_id=? and deleted_at is null order by "
+          + PROFILE_ORDER, UUID.class, owner);
+      if (ids.size() != live.size() || !new HashSet<>(ids).equals(new HashSet<>(live)))
+        throw error(409, "프로필 목록이 변경되었습니다. 현재 목록을 확인해주세요.");
+      long expected = number(body.get("revision"));
+      if (live.equals(ids)) return state();
+      long current = jdbc.queryForObject(
+          "select profile_order_revision from public.log_workspaces where owner_id=?", Long.class, owner);
+      if (expected != current) throw error(409, "다른 기기에서 프로필 순서를 변경했습니다.");
+      for (int index = 0; index < ids.size(); index++)
+        jdbc.update("update public.log_profiles set manual_rank=? where owner_id=? and id=?",
+            index, owner, ids.get(index));
+      bumpProfileOrder(owner);
+      return state();
+    });
   }
 
   public Map<String, Object> createProfile(Map<String, Object> b) {
@@ -248,10 +279,14 @@ public class LogService {
   }
 
   private void insertProfile(UUID owner, UUID id, String name, String handle, String bio) {
-    jdbc.update("insert into public.log_profiles(id,owner_id,name,handle,bio) values(?,?,?,?,?)",
-        id, owner, name, handle, bio);
+    jdbc.update("""
+        insert into public.log_profiles(id,owner_id,name,handle,bio,manual_rank)
+        values(?,?,?,?,?,(select max(manual_rank)+1 from public.log_profiles
+                          where owner_id=? and deleted_at is null))
+        """, id, owner, name, handle, bio, owner);
     jdbc.update("insert into public.log_drafts(owner_id,profile_id) values(?,?)", owner, id);
     jdbc.update("insert into diet_log.log_drafts(owner_id,profile_id) values(?,?)", owner, id);
+    bumpProfileOrder(owner);
   }
 
   String handle(UUID o, UUID p, Map<String, Object> b) {
@@ -368,8 +403,8 @@ public class LogService {
               select exists(select 1 from public.log_posts where owner_id=? and profile_id=?
                             union all select 1 from diet_log.log_posts where owner_id=? and profile_id=?
                               and not exists(select 1 from diet_log.log_cutover where activated_at is not null)
-                            union all select 1 from public.log_drafts where owner_id=? and profile_id=? and text<>''
-                            union all select 1 from diet_log.log_drafts where owner_id=? and profile_id=? and text<>''
+                            union all select 1 from public.log_drafts where owner_id=? and profile_id=? and (text<>'' or cardinality(thread_parts)>0)
+                            union all select 1 from diet_log.log_drafts where owner_id=? and profile_id=? and (text<>'' or cardinality(thread_parts)>0)
                             union all select 1 from public.log_draft_images where owner_id=? and profile_id=?
                             union all select 1 from diet_log.log_draft_images where owner_id=? and profile_id=?
                             union all select 1 from diet_log.threads_publications where owner_id=? and profile_id=?)
@@ -378,7 +413,7 @@ public class LogService {
           var rest =
               db.queryForList(
                   "select id from log_profiles where owner_id=? and deleted_at is null and id<>?"
-                      + " order by created_at,id",
+                      + " order by " + PROFILE_ORDER,
                   o,
                   p);
           if (rest.isEmpty()) throw error(409, "마지막 프로필은 삭제할 수 없습니다. 새 프로필을 먼저 추가해주세요.");
@@ -390,6 +425,7 @@ public class LogService {
                   + " owner_id=? and id=?",
               o,
               p);
+          bumpProfileOrder(o);
           return state();
         });
   }
@@ -419,35 +455,28 @@ public class LogService {
   }
 
   Map<String, Object> postView(UUID o, UUID p, Map<String, Object> r) {
+    UUID id = (UUID) r.get("id");
+    return postView(r, postImages(o, p, id),
+        db.queryForObject("select count(*) from log_replies where owner_id=? and profile_id=? and post_id=?",
+            Integer.class, o, p, id),
+        db.queryForList("""
+            select * from log_replies where owner_id=? and profile_id=? and post_id=?
+            order by created_at,id limit 3
+            """, o, p, id));
+  }
+
+  private Map<String, Object> postView(Map<String, Object> r, List<UUID> images, int count,
+                                       List<Map<String, Object>> replies) {
     var v = new LinkedHashMap<String, Object>();
     for (String key : List.of("id", "text", "revision", "liked", "saved", "pinned", "archived"))
       v.put(key, r.get(key));
     for (var key :
         Map.of("createdAt", "created_at", "updatedAt", "updated_at", "repostedAt", "reposted_at")
             .entrySet()) v.put(key.getKey(), millis(r.get(key.getValue())));
-    UUID id = (UUID) r.get("id");
     v.put("dietOrigin", legacyDietJournal() || Boolean.TRUE.equals(r.get("diet_origin")));
-    v.put("images", postImages(o, p, id));
-    v.put(
-        "replyCount",
-        db.queryForObject(
-            "select count(*) from log_replies where owner_id=? and profile_id=? and post_id=?",
-            Integer.class,
-            o,
-            p,
-            id));
-    v.put(
-        "replies",
-        db
-            .queryForList(
-                "select * from log_replies where owner_id=? and profile_id=? and post_id=? order by"
-                    + " created_at,id limit 3",
-                o,
-                p,
-                id)
-            .stream()
-            .map(this::replyView)
-            .toList());
+    v.put("images", images);
+    v.put("replyCount", count);
+    v.put("replies", replies.stream().map(this::replyView).toList());
     return v;
   }
 
@@ -502,6 +531,132 @@ public class LogService {
         db.queryForObject(
             "select count(*) from log_posts" + where, Integer.class, o, p, query, query));
     result.put("stats", stats(o, p));
+    return result;
+  }
+
+  private static final int GROUP_PREVIEW = 8;
+  private static final int GROUP_PAGE = 30;
+
+  public Map<String, Object> groupedFeed(UUID p, int offset, int limit) {
+    UUID o = owner();
+    profile(o, p);
+    if (legacyDietJournal() || offset < 0 || offset > 1000000 || limit < 1 || limit > 30)
+      throw error(400, "스레드 보기 범위를 확인해주세요.");
+    var rows = db.queryForList("""
+        with groups as (
+          select coalesce(thread_root_id,id) root, bool_or(pinned) pinned_group,
+                 max(created_at) activity, count(*) part_count
+          from log_posts where owner_id=? and profile_id=? and not archived
+          group by coalesce(thread_root_id,id)
+          order by pinned_group desc,activity desc,root
+          limit ? offset ?
+        )
+        select member.*,g.root,g.part_count from groups g
+        cross join lateral (
+          select * from log_posts where owner_id=? and profile_id=? and not archived
+          and coalesce(thread_root_id,id)=g.root
+          order by coalesce(thread_position,0),id limit ?
+        ) member
+        order by g.pinned_group desc,g.activity desc,g.root,coalesce(member.thread_position,0),member.id
+        """, o, p, limit + 1, offset, o, p, GROUP_PREVIEW);
+    var byRoot = new LinkedHashMap<UUID, List<Map<String, Object>>>();
+    for (var row : rows)
+      byRoot.computeIfAbsent((UUID) row.get("root"), key -> new ArrayList<>()).add(row);
+    var visible = byRoot.values().stream().limit(limit).flatMap(List::stream).toList();
+    var posts = batchPostViews(o, p, visible);
+    var groups = byRoot.entrySet().stream().limit(limit).map(entry -> {
+      var members = entry.getValue();
+      int total = ((Number) members.getFirst().get("part_count")).intValue();
+      return groupView(entry.getKey(), members, posts, total, 0);
+    }).toList();
+    var stats = stats(o, p);
+    var result = new LinkedHashMap<String, Object>();
+    result.put("posts", List.of());
+    result.put("groups", groups);
+    result.put("nextOffset", byRoot.size() > limit ? offset + limit : null);
+    result.put("total", stats.get("posts"));
+    result.put("stats", stats);
+    return result;
+  }
+
+  public Map<String, Object> group(UUID p, UUID id, int offset) {
+    return group(p, id, offset, false);
+  }
+
+  public Map<String, Object> group(UUID p, UUID id, int offset, boolean around) {
+    UUID o = owner(), root = threadRoot(o, p, id);
+    if (offset < 0 || offset > 1000000) throw error(400, "스레드 보기 범위를 확인해주세요.");
+    if (around) {
+      int before = db.queryForObject("""
+          select count(*) from log_posts member join log_posts target on target.id=?
+          where member.owner_id=? and member.profile_id=? and not member.archived
+            and coalesce(member.thread_root_id,member.id)=?
+            and coalesce(member.thread_position,0)<coalesce(target.thread_position,0)
+          """, Integer.class, id, o, p, root);
+      offset = before / GROUP_PAGE * GROUP_PAGE;
+    }
+    var rows = db.queryForList("""
+        select *,count(*) over() part_count from log_posts
+        where owner_id=? and profile_id=? and not archived and coalesce(thread_root_id,id)=?
+        order by coalesce(thread_position,0),id limit ? offset ?
+        """, o, p, root, GROUP_PAGE, offset);
+    int total = rows.isEmpty() ? offset : ((Number) rows.getFirst().get("part_count")).intValue();
+    return groupView(root, rows, batchPostViews(o, p, rows), total, offset);
+  }
+
+  private Map<String, Object> groupView(UUID root, List<Map<String, Object>> rows,
+      Map<UUID, Map<String, Object>> posts, int total, int offset) {
+    var group = new LinkedHashMap<String, Object>();
+    group.put("rootId", root);
+    group.put("parts", rows.stream().map(row -> posts.get(row.get("id"))).toList());
+    group.put("total", total);
+    group.put("startOffset", offset);
+    group.put("nextOffset", offset + rows.size() < total ? offset + rows.size() : null);
+    return group;
+  }
+
+  private record Batch(Object[] args, String ids) {}
+
+  private Batch batch(UUID o, UUID p, List<Map<String, Object>> rows) {
+    var ids = rows.stream().map(row -> row.get("id")).toList();
+    var args = new ArrayList<Object>();
+    args.add(o);
+    args.add(p);
+    args.addAll(ids);
+    return new Batch(args.toArray(), String.join(",", Collections.nCopies(ids.size(), "?")));
+  }
+
+  private Map<UUID, List<UUID>> batchImages(Batch batch) {
+    var images = new HashMap<UUID, List<UUID>>();
+    db.queryForList("select post_id,image_id from log_post_images where owner_id=? and profile_id=?"
+        + " and post_id in (" + batch.ids() + ") order by post_id,position", batch.args())
+        .forEach(row -> images.computeIfAbsent((UUID) row.get("post_id"), key -> new ArrayList<>())
+            .add((UUID) row.get("image_id")));
+    return images;
+  }
+
+  private Map<UUID, Map<String, Object>> batchPostViews(UUID o, UUID p, List<Map<String, Object>> rows) {
+    if (rows.isEmpty()) return Map.of();
+    var batch = batch(o, p, rows);
+    var images = batchImages(batch);
+    var previews = new HashMap<UUID, List<Map<String, Object>>>();
+    var counts = new HashMap<UUID, Integer>();
+    db.queryForList("""
+        select * from (select r.*,count(*) over(partition by post_id) reply_count,
+            row_number() over(partition by post_id order by created_at,id) position
+            from log_replies r where owner_id=? and profile_id=? and post_id in (%s)
+        ) ranked where position<=3 order by post_id,position
+        """.formatted(batch.ids()), batch.args()).forEach(row -> {
+          UUID id = (UUID) row.get("post_id");
+          previews.computeIfAbsent(id, key -> new ArrayList<>()).add(row);
+          counts.put(id, ((Number) row.get("reply_count")).intValue());
+        });
+    var result = new HashMap<UUID, Map<String, Object>>();
+    for (var row : rows) {
+      UUID id = (UUID) row.get("id");
+      result.put(id, postView(row, images.getOrDefault(id, List.of()),
+          counts.getOrDefault(id, 0), previews.getOrDefault(id, List.of())));
+    }
     return result;
   }
 
@@ -569,32 +724,41 @@ public class LogService {
   }
 
   public Map<String, Object> thread(UUID p, UUID id) {
+    return thread(p, id, null);
+  }
+
+  public Map<String, Object> thread(UUID p, UUID id, Integer offset) {
     UUID o = owner(), root = threadRoot(o, p, id);
-    var parts = db.queryForList(
-        """
-        select id, text, created_at from log_posts
-        where owner_id=? and profile_id=? and (id=? or thread_root_id=?)
-        order by thread_position nulls first
-        """, o, p, root, root);
-    if (parts.isEmpty()) throw error(404, "기록을 찾을 수 없습니다.");
-    return Map.of("rootId", root, "parts", parts.stream().map(row -> {
-      UUID part = (UUID) row.get("id");
-      return Map.of("id", part, "text", row.get("text"),
-          "createdAt", millis(row.get("created_at")), "images", postImages(o, p, part));
-    }).toList());
+    if (offset != null && (offset < 0 || offset > 1000000))
+      throw error(400, "스레드 보기 범위를 확인해주세요.");
+    var parts = db.queryForList("""
+        select id,text,created_at,count(*) over() part_count from log_posts
+        where owner_id=? and profile_id=? and not archived and coalesce(thread_root_id,id)=?
+        order by coalesce(thread_position,0),id limit ? offset ?
+        """, o, p, root, offset == null ? Integer.MAX_VALUE : GROUP_PAGE, offset == null ? 0 : offset);
+    if (parts.isEmpty() && (offset == null || offset == 0)) throw error(404, "기록을 찾을 수 없습니다.");
+    var images = parts.isEmpty() ? Map.<UUID,List<UUID>>of() : batchImages(batch(o, p, parts));
+    var result = new LinkedHashMap<String, Object>();
+    result.put("rootId", root);
+    result.put("parts", parts.stream().map(row -> Map.of("id", row.get("id"), "text", row.get("text"),
+        "createdAt", millis(row.get("created_at")), "images", images.getOrDefault(row.get("id"), List.of()))).toList());
+    if (offset != null) {
+      int total = parts.isEmpty() ? offset : ((Number) parts.getFirst().get("part_count")).intValue();
+      result.put("total", total);
+      result.put("nextOffset", offset + parts.size() < total ? offset + parts.size() : null);
+    }
+    return result;
   }
 
   public void appendThread(UUID p, UUID id, Map<String, Object> body) {
     UUID o = owner();
     locked(o, () -> {
       UUID root = threadRoot(o, p, id);
+      if (Boolean.TRUE.equals(post(o, p, id).get("archived")))
+        throw error(409, "보관된 기록을 복원한 뒤 이어 쓸 수 있습니다.");
       UUID request = uuid(body.get("requestId"));
-      if (!(body.get("parts") instanceof List<?> parts) || parts.isEmpty() || parts.size() > 20)
-        throw error(400, "한 번에 1개부터 20개까지 이어 쓸 수 있습니다.");
-      var texts = parts.stream().map(part -> {
-        if (!(part instanceof String value)) throw error(400, "입력 형식을 확인해주세요.");
-        return text(Map.of("text", value), "text", 50000, true);
-      }).toList();
+      var texts = parseParts(body.get("parts"), false);
+      if (texts.isEmpty()) throw error(400, "이어 쓸 글을 입력해주세요.");
       String fingerprint = threadFingerprint(texts);
       int inserted = db.update(
           """
@@ -615,15 +779,19 @@ public class LogService {
           select coalesce(max(thread_position),0) from log_posts
           where owner_id=? and profile_id=? and thread_root_id=?
           """, Long.class, o, p, root);
-      for (String value : texts) {
-        db.update(
-            """
-            insert into log_posts(id,owner_id,profile_id,text,thread_root_id,thread_position)
-            values (?,?,?,?,?,?)
-            """, UUID.randomUUID(), o, p, value, root, ++position);
-      }
+      insertParts(o, p, root, position, texts);
       return null;
     });
+  }
+
+  private void insertParts(UUID o, UUID p, UUID root, long position, List<String> texts) {
+    for (String value : texts) {
+      db.update(
+            """
+            insert into log_posts(id,owner_id,profile_id,text,thread_root_id,thread_position,diet_origin)
+            values (?,?,?,?,?,?,?)
+            """, UUID.randomUUID(), o, p, value, root, ++position, sharedDietJournal);
+    }
   }
 
   private static String threadFingerprint(List<String> texts) {
@@ -656,14 +824,39 @@ public class LogService {
         o,
         () -> {
           profile(o, p);
+          boolean modernDraft = b.containsKey("parts");
+          List<String> parts = modernDraft ? parseParts(b.get("parts"), false) : List.of();
+          if (modernDraft && (b.get("draftRevision") == null || b.get("legacyKey") != null ||
+              (legacyDietJournal() && !parts.isEmpty())))
+            throw error(400, "스레드 게시 요청을 확인해주세요.");
+          String fingerprint = modernDraft ? publishFingerprint(b, parts) : null;
+          String receipt = jdbc.query("""
+              select fingerprint from public.log_thread_publishes where owner_id=? and profile_id=? and request_id=?
+              """, (row, index) -> row.getString(1), o, p, id).stream().findFirst().orElse(null);
+          if (receipt != null && !receipt.equals(fingerprint)) throw error(409, "이미 사용한 게시 요청입니다.");
           var existing =
               db.queryForList(
                   "select * from log_posts where owner_id=? and profile_id=? and id=?", o, p, id);
-          if (!existing.isEmpty()) return postView(o, p, existing.getFirst());
+          if (!existing.isEmpty()) {
+            if (modernDraft && receipt == null) throw error(409, "이미 사용한 게시 요청입니다.");
+            return postView(o, p, existing.getFirst());
+          }
+          if (receipt != null) throw error(409, "이미 게시된 뒤 삭제된 기록입니다.");
           rejectDeletedEntry(o, p, id, "log_posts");
           String text = text(b, "text", 50000, false);
           var images = images(o, p, b);
           if (text.isBlank() && images.isEmpty()) throw error(400, "글 또는 사진을 추가해주세요.");
+          if (b.get("draftRevision") != null) {
+            var draft = draftRow(o, p);
+            revision(draft, Map.of("revision", b.get("draftRevision")));
+            var savedParts = draftParts(draft);
+            int end = savedParts.size();
+            while (end > 0 && savedParts.get(end - 1).isBlank()) end--;
+            if (modernDraft ? !parts.equals(savedParts.subList(0, end)) : !savedParts.isEmpty())
+              throw error(409, "스레드 임시저장이 변경되었습니다. 입력을 확인해주세요.");
+            if (modernDraft && (!text.equals(draft.get("text")) || !images.equals(draftImages(o, p))))
+              throw error(409, "임시저장이 변경되었습니다. 입력을 확인해주세요.");
+          }
           db.update(
               "insert into log_posts(id,owner_id,profile_id,text,created_at,legacy_key)"
                   + " values(?,?,?,?,?,?)",
@@ -717,18 +910,35 @@ public class LogService {
                       : Timestamp.from(date(reply.get("updatedAt"))));
             }
           }
+          if (modernDraft) {
+            insertParts(o, p, id, 0, parts);
+            jdbc.update("""
+                insert into public.log_thread_publishes(owner_id,profile_id,request_id,fingerprint) values (?,?,?,?)
+                """, o, p, id, fingerprint);
+          }
           if (b.get("draftRevision") != null) {
-            var d = draftRow(o, p);
-            revision(d, Map.of("revision", b.get("draftRevision")));
             db.update("delete from log_draft_images where owner_id=? and profile_id=?", o, p);
             db.update(
-                "update log_drafts set text='',revision=revision+1,updated_at=current_timestamp"
+                "update log_drafts set text='',thread_parts='{}',revision=revision+1,updated_at=current_timestamp"
                     + " where owner_id=? and profile_id=?",
                 o,
                 p);
           }
           return postView(o, p, post(o, p, id));
         });
+  }
+
+  private String publishFingerprint(Map<String, Object> body, List<String> parts) {
+    Object raw = body.getOrDefault("images", List.of());
+    if (!(raw instanceof List<?> images)) throw error(400, "사진 목록을 확인해주세요.");
+    var content = new ArrayList<String>();
+    content.add(diet ? "diet" : "blog");
+    content.add(Long.toString(number(body.get("draftRevision"))));
+    content.add(body.get("createdAt") == null ? "" : date(body.get("createdAt")).toString());
+    content.add(text(body, "text", 50000, false));
+    content.add(String.join(",", images.stream().map(i -> uuid(i).toString()).toList()));
+    content.addAll(parts);
+    return threadFingerprint(content);
   }
 
   public Map<String, Object> updatePost(UUID p, UUID id, Map<String, Object> b) {
@@ -948,13 +1158,33 @@ public class LogService {
         r.get("text"),
         "revision",
         r.get("revision"),
+        "parts",
+        draftParts(r),
         "images",
-        db.queryForList(
-            "select image_id from log_draft_images where owner_id=? and profile_id=? order by"
-                + " position",
-            UUID.class,
-            o,
-            p));
+        draftImages(o, p));
+  }
+
+  private List<UUID> draftImages(UUID o, UUID p) {
+    return db.queryForList(
+        "select image_id from log_draft_images where owner_id=? and profile_id=? order by position",
+        UUID.class, o, p);
+  }
+
+  private static List<String> draftParts(Map<String, Object> row) {
+    try {
+      return List.of((String[]) ((java.sql.Array) row.get("thread_parts")).getArray());
+    } catch (java.sql.SQLException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private static List<String> parseParts(Object raw, boolean allowBlanks) {
+    if (!(raw instanceof List<?> parts) || parts.size() > 20)
+      throw error(400, "한 번에 최대 20개까지 이어 쓸 수 있습니다.");
+    return parts.stream().map(part -> {
+      if (!(part instanceof String value)) throw error(400, "입력 형식을 확인해주세요.");
+      return text(Map.of("text", value), "text", 50000, !allowBlanks);
+    }).toList();
   }
 
   public Map<String, Object> draft(UUID p) {
@@ -966,15 +1196,23 @@ public class LogService {
     return locked(
         o,
         () -> {
-          revision(draftRow(o, p), b);
+          var row = draftRow(o, p);
+          revision(row, b);
+          if (!b.containsKey("parts") && !draftParts(row).isEmpty())
+            throw error(409, "스레드 임시저장이 있습니다. 최신 웹에서 계속 작성해주세요.");
+          var parts = parseParts(b.getOrDefault("parts", List.of()), true);
+          if (legacyDietJournal() && !parts.isEmpty()) throw error(409, "공유 LOG에서 이어 쓸 수 있습니다.");
           var images = images(o, p, b);
           String text = text(b, "text", 50000, false);
-          db.update(
-              "update log_drafts set text=?,revision=revision+1,updated_at=current_timestamp where"
-                  + " owner_id=? and profile_id=?",
-              text,
-              o,
-              p);
+          var args = new ArrayList<Object>();
+          args.add(text);
+          args.addAll(parts);
+          args.add(o);
+          args.add(p);
+          db.update("update log_drafts set text=?,thread_parts=array["
+                  + String.join(",", Collections.nCopies(parts.size(), "?"))
+                  + "]::text[],revision=revision+1,updated_at=current_timestamp where owner_id=? and profile_id=?",
+              args.toArray());
           db.update("delete from log_draft_images where owner_id=? and profile_id=?", o, p);
           for (int i = 0; i < images.size(); i++)
             db.update(

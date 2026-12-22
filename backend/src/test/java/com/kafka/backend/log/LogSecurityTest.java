@@ -36,7 +36,7 @@ class LogSecurityTest {
       for (String path :
           new String[] {
             "/state", P + "/posts", P + "/draft", P + "/images" + ID,
-            P + "/posts" + ID + "/replies", P + "/posts" + ID + "/thread"
+            P + "/posts" + ID + "/replies", P + "/posts" + ID + "/thread", P + "/posts" + ID + "/group"
           })
         mvc.perform(get(base + path)).andExpect(status().isUnauthorized());
     }
@@ -59,10 +59,25 @@ class LogSecurityTest {
           })
         mvc.perform(post(base + path).contentType("application/json").content("{}"))
             .andExpect(status().isUnauthorized());
+      mvc.perform(put(base + "/profiles/order").contentType("application/json").content("{}"))
+          .andExpect(status().isUnauthorized());
       mvc.perform(put(base + P + "/draft").contentType("application/json").content("{}"))
           .andExpect(status().isUnauthorized());
     }
     verifyNoInteractions(service);
+  }
+
+  @Test
+  void staticProfileOrderRouteTakesPrecedenceOverProfileIdInBothFamilies() throws Exception {
+    var diet = mock(LogService.class);
+    when(service.dietScope()).thenReturn(diet);
+    for (String base : new String[] {"/api/log", "/api/diet/log"}) {
+      mvc.perform(put(base + "/profiles/order").contentType("application/json").content("{}")
+              .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt()))
+          .andExpect(status().isOk());
+    }
+    verify(service).reorderProfiles(eq(java.util.Map.of()));
+    verify(diet).reorderProfiles(eq(java.util.Map.of()));
   }
 
   @Test

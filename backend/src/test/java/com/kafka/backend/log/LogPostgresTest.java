@@ -53,6 +53,8 @@ class LogPostgresTest {
         migrate("V144__log_thread_continuations.sql");
       }
       migrate("V145__log_shared_journal_cutover.sql");
+      if (!testName.equals("legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations"))
+        migrate("V146__log_thread_composition_and_profile_order.sql");
     }
     objects = new TestObjects();
     s =
@@ -98,6 +100,152 @@ class LogPostgresTest {
     assertThat(db.queryForObject("select count(*) from log_workspaces", Integer.class)).isZero();
   }
 
+  @Test
+  void publishesOneAtomicGroupAndReplaysWithoutConsumingANewerDraft() {
+    assertThat(activateShared()).isTrue();
+    UUID profile = id(profile("thread_fixture")), root = UUID.randomUUID();
+    var diet = s.dietScope();
+    var draft = diet.saveDraft(profile, Map.of("revision", 1, "text", "A", "parts", List.of("B", "C", "")));
+    assertThat(draft).containsEntry("parts", List.of("B", "C", ""));
+    assertThat(s.draft(profile)).containsEntry("parts", List.of());
+    var request = Map.<String,Object>of("id", root, "text", "A", "parts", List.of("B", "C"),
+        "draftRevision", draft.get("revision"));
+    denied(() -> diet.saveDraft(profile, Map.of("revision", draft.get("revision"), "text", "legacy edit")), 409);
+    denied(() -> diet.createPost(profile, Map.of("id", root, "text", "legacy publish",
+        "draftRevision", draft.get("revision"))), 409);
+    // The second insert fails after the root and first continuation were written.
+    db.execute("alter table public.log_posts add constraint synthetic_failure check (text <> 'C')");
+    assertThatThrownBy(() -> diet.createPost(profile, request))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    assertThat(diet.draft(profile)).isEqualTo(draft);
+    assertThat(s.feed(profile, "threads", "", 0, 10)).containsEntry("total", 0);
+    db.execute("alter table public.log_posts drop constraint synthetic_failure");
+    diet.createPost(profile, request);
+    assertThat(threadTexts(profile, root)).containsExactly("A", "B", "C");
+    assertThat(s.groupedFeed(profile, 0, 10)).isEqualTo(diet.groupedFeed(profile, 0, 10));
+    var newer = diet.saveDraft(profile, Map.of("revision", diet.draft(profile).get("revision"), "text", "new draft"));
+    assertThat(id(diet.createPost(profile, request))).isEqualTo(root);
+    var changed = new HashMap<>(request);
+    changed.put("parts", List.of("C", "B"));
+    denied(() -> diet.createPost(profile, changed), 409);
+    assertThat(diet.draft(profile)).isEqualTo(newer);
+    diet.deletePost(profile, root, Map.of("revision", 1, "confirm", true));
+    denied(() -> diet.createPost(profile, request), 409);
+    assertThat(diet.draft(profile)).isEqualTo(newer);
+    assertThat(s.feed(profile, "threads", "", 0, 10)).containsEntry("total", 2);
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<Map<String, Object>> groups(Map<String, Object> feed) {
+    return (List<Map<String, Object>>) feed.get("groups");
+  }
+
+  @Test
+  void groupedPagingKeepsVisibleMembersAndFiltersByPostOnLegacyLists() {
+    UUID profile = id(profile("group_feed")), other = id(profile("other_feed"));
+    UUID root = id(post(profile, "root"));
+    var parts = java.util.stream.IntStream.range(0, 20).mapToObj(i -> "part " + i).toList();
+    s.appendThread(profile, root, Map.of("requestId", UUID.randomUUID(), "parts", parts));
+    for (int i = 0; i < 6; i++) post(profile, "singleton " + i);
+    UUID member = db.queryForObject("select id from log_posts where thread_root_id=? and thread_position=1", UUID.class, root);
+    s.createReply(profile, member, Map.of("id", UUID.randomUUID(), "text", "reply marker"));
+    s.action(profile, member, Map.of("revision", 1, "action", "pinned", "value", true));
+    var seen = new HashSet<Object>();
+    for (int offset = 0; offset < 7; offset += 2) {
+      var page = groups(s.groupedFeed(profile, offset, 2));
+      assertThat(page).isNotEmpty();
+      for (var group : page) assertThat(seen.add(group.get("rootId"))).isTrue();
+    }
+    assertThat(seen).hasSize(7);
+    var pinned = groups(s.groupedFeed(profile, 0, 2)).getFirst();
+    assertThat(pinned).containsEntry("rootId", root).containsEntry("total", 21).containsEntry("nextOffset", 8);
+    assertThat((List<?>) pinned.get("parts")).hasSize(8);
+    assertThat((List<?>) s.group(profile, member, 8).get("parts")).hasSize(13);
+    assertThat(s.feed(profile, "threads", "reply marker", 0, 10)).containsEntry("total", 1);
+    denied(() -> s.group(other, member, 0), 404);
+    s.action(profile, root, Map.of("revision", 1, "action", "archived", "value", true));
+    assertThat(threadTexts(profile, member)).containsExactlyElementsOf(parts);
+    s.deletePost(profile, member, Map.of("revision", 2, "confirm", true));
+    assertThat(groups(s.groupedFeed(profile, 0, 30))).anySatisfy(
+        group -> assertThat(group).containsEntry("rootId", root).containsEntry("total", 19));
+    current.set(OTHER);
+    denied(() -> s.groupedFeed(profile, 0, 10), 404);
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<UUID> order(Map<String, Object> state) {
+    return ((List<Map<String, Object>>) state.get("profiles")).stream().map(this::id).toList();
+  }
+
+  @Test
+  void profileOrderValidatesPermutationAndMembershipRevisionAcrossScopes() {
+    var initial = java.util.stream.IntStream.range(1, 8).mapToObj(i -> id(profile("fixture" + i))).toList();
+    var diet = s.dietScope();
+    UUID active = initial.get(4), sixth = initial.get(5);
+    s.activate(active);
+    diet.activate(active);
+    long revision = ((Number) s.state().get("profileOrderRevision")).longValue();
+    assertThat(order(s.state())).containsExactlyElementsOf(initial);
+    var target = new ArrayList<>(initial);
+    target.remove(sixth);
+    target.addFirst(sixth);
+    var request = Map.<String,Object>of("orderedProfileIds", target, "revision", revision);
+    var saved = diet.reorderProfiles(request);
+    assertThat(order(saved)).containsExactlyElementsOf(target);
+    assertThat(order(s.state()).subList(0, 5)).containsExactly(sixth, initial.get(0), initial.get(1), initial.get(2), initial.get(3));
+    assertThat(s.state()).containsEntry("activeProfileId", active);
+    assertThat(diet.reorderProfiles(request)).isEqualTo(saved);
+    denied(() -> s.reorderProfiles(Map.of("orderedProfileIds", initial, "revision", revision)), 409);
+    denied(() -> s.reorderProfiles(Map.of("orderedProfileIds", target.subList(0, 6), "revision", revision)), 409);
+    var invalid = new ArrayList<>(target);
+    invalid.set(0, active);
+    denied(() -> s.reorderProfiles(Map.of("orderedProfileIds", invalid, "revision", revision)), 409);
+    current.set(OTHER);
+    invalid.set(0, id(profile("foreign")));
+    current.set(OWNER);
+    denied(() -> s.reorderProfiles(Map.of("orderedProfileIds", invalid, "revision", revision)), 409);
+
+    UUID created = id(profile("new_fixture"));
+    denied(() -> diet.reorderProfiles(request), 409);
+    assertThat(order(diet.state())).endsWith(created);
+    s.updateProfile(sixth, Map.of("revision", 1, "name", "renamed", "handle", "fixture6"));
+    assertThat(order(s.state())).startsWith(sixth);
+    s.deleteProfile(sixth, Map.of("revision", 2, "confirm", true));
+    assertThat(order(s.state())).containsExactly(initial.get(0), initial.get(1), initial.get(2),
+        initial.get(3), active, initial.get(6), created);
+    assertThat(s.draft(active)).containsEntry("revision", 1L);
+  }
+
+  @Test
+  void competingReordersCannotBothReplaceTheSameVersion() throws Exception {
+    var first = id(profile("first_fixture"));
+    var second = id(profile("second_fixture"));
+    var third = id(profile("third_fixture"));
+    var current = s.state();
+    var revision = current.get("profileOrderRevision");
+    var left = List.of(second, first, third);
+    var right = List.of(third, second, first);
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var start = new CountDownLatch(1);
+      java.util.function.Function<List<UUID>, Callable<Integer>> attempt = ids -> () -> {
+        start.await();
+        try {
+          s.reorderProfiles(Map.of("orderedProfileIds", ids, "revision", revision));
+          return 200;
+        } catch (LogException conflict) {
+          return conflict.status;
+        }
+      };
+      var a = executor.submit(attempt.apply(left));
+      var b = executor.submit(attempt.apply(right));
+      start.countDown();
+      assertThat(List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS)))
+          .containsExactlyInAnyOrder(200, 409);
+    }
+    assertThat(order(s.state())).isIn(left, right);
+    assertThat(s.state().get("activeProfileId")).isEqualTo(current.get("activeProfileId"));
+  }
+
   @SuppressWarnings("unchecked")
   List<String> threadTexts(UUID profile, UUID post) {
     return ((List<Map<String, Object>>) s.thread(profile, post).get("parts")).stream()
@@ -107,13 +255,19 @@ class LogPostgresTest {
 
   @Test
   void legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations() throws IOException {
-    UUID p = id(profile("journal")), other = id(profile("other"));
+    UUID p = UUID.randomUUID(), other = UUID.randomUUID(), a = UUID.randomUUID();
+    db.update("insert into public.log_workspaces(owner_id) values(?)", OWNER);
+    db.update("""
+        insert into public.log_profiles(id,owner_id,name,handle) values (?,?,'Journal','journal'),(?,?,'Other','other')
+        """, p, OWNER, other, OWNER);
     UUID image = readyImage(p);
-    UUID a = id(s.createPost(p, Map.of("id", UUID.randomUUID(), "text", "A", "images", List.of(image))));
+    db.update("insert into public.log_posts(id,owner_id,profile_id,text) values (?,?,?,'A')", a, OWNER, p);
+    s.setPostImages(OWNER, p, a, List.of(image));
     s.createReply(p, a, Map.of("id", UUID.randomUUID(), "text", "R"));
     var original = s.action(p, a, Map.of("action", "liked", "value", true,
         "revision", s.getPost(p, a).get("revision")));
     migrate("V144__log_thread_continuations.sql");
+    migrate("V146__log_thread_composition_and_profile_order.sql");
     assertThat(threadTexts(p, a)).containsExactly("A");
 
     var first = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("B", "C"));
@@ -374,6 +528,7 @@ class LogPostgresTest {
     migrate("V141__shared_pos_profiles.sql");
     migrate("V144__log_thread_continuations.sql");
     migrate("V145__log_shared_journal_cutover.sql");
+    migrate("V146__log_thread_composition_and_profile_order.sql");
 
     assertThat(s.state()).containsEntry("activeProfileId", blog);
     assertThat(s.dietScope().state()).containsEntry("activeProfileId", diet);
