@@ -1,5 +1,6 @@
 "use client";
 import { useCallback,useEffect,useRef } from "react";
+import { notifyWorkRecordsChanged } from "@/lib/api/workRecords";
 import { apiClient } from "@/lib/api/client";
 import type { ActualSourceType } from "@/lib/api/types";
 import { minuteTime,timeMinutes } from "./editorModel";
@@ -17,8 +18,10 @@ export async function writeActualPlacement(sourceType:ActualSourceType,id:string
   const oldSpan=saved.startTime && saved.endTime ? timeMinutes(saved.endTime.slice(0,5))-timeMinutes(saved.startTime.slice(0,5)) : null;
   const newSpan=startTime && end ? timeMinutes(end)-timeMinutes(startTime) : null;
   const durationMinutes=newSpan !== null && newSpan !== oldSpan ? newSpan : saved.durationMinutes;
-  return apiClient.put<ActualRecord>(path,{date,title:saved.title,categoryId:saved.categoryId,memo:saved.memo,phaseId:saved.phaseId,
+  const updated=await apiClient.put<ActualRecord>(path,{date,title:saved.title,categoryId:saved.categoryId,memo:saved.memo,phaseId:saved.phaseId,
     durationMinutes,startTime,endTime:end});
+  if(sourceType !== "LIFE_TIME_ENTRY") notifyWorkRecordsChanged();
+  return updated;
 }
 
 /** Shared by direct grid writes and navigation, preventing late responses from

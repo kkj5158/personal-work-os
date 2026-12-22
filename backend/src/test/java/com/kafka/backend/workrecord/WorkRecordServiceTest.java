@@ -637,10 +637,14 @@ class WorkRecordServiceTest {
 
     @Test
     void clockInStampsTheCurrentTimeWhenEligible() {
+        UUID criterionId = UUID.randomUUID();
+        StartTimeCriterion criterion = mock(StartTimeCriterion.class);
+        when(criterion.isSelectableForNewUse()).thenReturn(true);
+        when(criterionRepository.findByIdAndUserId(criterionId, USER_ID)).thenReturn(Optional.of(criterion));
         WorkRecord existing = new WorkRecord(USER_ID, TODAY);
         existing.applyChanges(
                 WorkAttendanceStatus.WORK, null, null, null, null, null, null,
-                UUID.randomUUID(), "오전 출근", LocalTime.of(9, 0), 0, false, null
+                criterionId, "오전 출근", LocalTime.of(9, 0), 0, false, null
         );
 
         when(currentUserProvider.getCurrentUserId()).thenReturn(USER_ID);

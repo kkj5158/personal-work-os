@@ -31,7 +31,7 @@ export const WORK_GROUPS = [
     { label: "Waiting", href: "/workflow/waiting" }, { label: "WORK QUEUE", href: "/workflow/attention" },
   ] },
   { section: "EXECUTION", items: [{ label: "Calendar", href: "/calendar" }, { label: "Work Routine", href: "/workflow/routine" }] },
-  { section: "RECORDS", items: [{ label: "근무 기록", href: "/worklog" }, { label: "출결 관리", href: "/worklog/attendance" }, { label: "근무 체크리스트", href: "/worklog/checklist" }] },
+  { section: "RECORDS", items: [{ label: "근무 기록", href: "/worklog" }, { label: "근무 LOG", href: "/worklog/log" }, { label: "출결 관리", href: "/worklog/attendance" }, { label: "근무 체크리스트", href: "/worklog/checklist" }] },
   { section: "TOOLS", items: [{ label: "공유 작업대", href: "/workflow/shared-desk" }] },
   { section: "ARCHIVED", items: [{ label: "Workpad", href: "/workflow/today" }] },
 ] as const;

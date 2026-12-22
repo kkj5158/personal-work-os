@@ -5,6 +5,10 @@ import { AttendanceBadge } from "./AttendanceBadge";
 import { ActualWorkSummaryCard } from "./ActualWorkSummaryCard";
 import { SupplementalWorkEntryEditor } from "./SupplementalWorkEntryEditor";
 import { WorkTimeEntryEditor } from "./WorkTimeEntryEditor";
+import Link from "next/link";
+import { toDateKey } from "@/lib/date";
+import { isDraftRecord } from "./mapping";
+import { getNetWorkMinutes, getSupplementalWorkMinutes } from "./selectors";
 import { isWorkdayStatus } from "./attendance";
 import { FOCUS_VISIBLE, formatHoursMinutes, formatKoreanDateWithWeekday, parseHoursMinutes } from "./format";
 import type { WorkLogRecord } from "./mockData";
@@ -77,7 +81,7 @@ export function DailyWorkLogView({
             업무시간 기록
           </h3>
           <span className="text-sm tabular-nums text-fg-muted">{formatKoreanDateWithWeekday(date)}</span>
-          {record && <AttendanceBadge status={record.status} />}
+          {record && (isDraftRecord(record) ? <span className="text-sm text-fg-muted">미입력</span> : <AttendanceBadge status={record.status} />)}
         </div>
         {isDirty && <span className="whitespace-nowrap text-xs font-medium text-warning-fg">저장하지 않은 변경사항</span>}
       </div>
@@ -97,7 +101,17 @@ export function DailyWorkLogView({
         </div>
       ) : (
         <>
-          <ActualWorkSummaryCard regularMinutes={isEligible ? regularDraftTotal : 0} supplementalMinutes={supplementalDraftTotal} />
+          <ActualWorkSummaryCard
+            regularMinutes={isDirty ? (isEligible ? regularDraftTotal : 0) : getNetWorkMinutes(record)}
+            supplementalMinutes={isDirty ? supplementalDraftTotal : getSupplementalWorkMinutes(record)}
+          />
+          {!!record.calendarActuals?.length && <ul className="flex flex-col gap-1 text-sm text-fg-muted">
+            {record.calendarActuals.map(entry => <li key={`${entry.sourceType}:${entry.id}`}>
+              <Link href={`/calendar?date=${toDateKey(date)}&view=day`}>
+                {entry.item} · {entry.sourceType === "WORK_TIME_ENTRY" ? "정규" : "보강"} · {formatHoursMinutes(entry.minutes)}
+              </Link>
+            </li>)}
+          </ul>}
 
           {isEligible ? (
             <WorkTimeEntryEditor entries={entries} onChange={onChange} errors={errors} categories={categories} />
