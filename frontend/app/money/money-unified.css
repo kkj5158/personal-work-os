@@ -76,7 +76,9 @@
 .money-unified-table [data-direction=TRANSFER] :is(.money-unified-amount,.al-type-trigger){color:#2556dc}
 .money-unified-table .al-type-trigger{white-space:nowrap}
 .money-unified-amount strong{font-size:15px}
-.money-unified-category .category-picker button,.money-unified-detail-fields .category-picker button{max-width:100%;overflow-wrap:anywhere}
+.money-unified-category .category-picker>button,.money-unified-detail-fields .category-picker>button{
+ display:inline-flex;align-items:center;justify-content:flex-start;gap:5px;width:auto;max-width:100%;overflow-wrap:anywhere
+}
 .money-unified-category .category-picker button.money-uncategorized-trigger,
 .money-unified-detail-fields .category-picker button.money-uncategorized-trigger{
  display:inline-flex;align-items:center;gap:5px;width:auto;min-height:27px;padding:4px 8px;

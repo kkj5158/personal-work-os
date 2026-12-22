@@ -22,6 +22,7 @@
 .money-revision .money-main[data-section=bookkeeping]>.money-workspace>.money-workspace-list{min-width:0}
 @media(max-width:640px){
  .money-main[data-section=bookkeeping]>.money-header{gap:12px;align-items:stretch}
+ .money-main[data-section=bookkeeping]>.money-header h1{padding-inline-start:36px}
  .money-main[data-section=bookkeeping]>.money-header>.money-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:6px}
  .money-main[data-section=bookkeeping] .money-period{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px}
  .money-main[data-section=bookkeeping] .money-period-presets{grid-column:1/-1;display:flex;justify-content:space-between;gap:3px}
