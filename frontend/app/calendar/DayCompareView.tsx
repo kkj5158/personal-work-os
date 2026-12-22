@@ -1,17 +1,14 @@
 "use client";
 
 import { useCallback, useRef } from "react";
-import type { CalendarStateBlockDto } from "@/lib/api/types";
 import type { ColorMode } from "@/lib/calendarColor";
 import { TimeGrid } from "./TimeGrid";
-import { StateRail } from "./StateRail";
 import type { GridBlock } from "./gridTypes";
 
 interface DayCompareViewProps {
   date: Date;
   planBlocks: GridBlock[];
   actualBlocks: GridBlock[];
-  stateBlocks: CalendarStateBlockDto[];
   colorMode: ColorMode;
   phases: { id: string; projectId: string }[];
   projects: { id: string; colorToken: string }[];
@@ -21,12 +18,11 @@ interface DayCompareViewProps {
 }
 
 /** Day Plan vs Actual, side by side on a shared, scroll-synced time scale
- *  (locked V1 policy §18). State appears with Actual, never with Plan. */
+ *  (locked V1 policy §18). */
 export function DayCompareView({
   date,
   planBlocks,
   actualBlocks,
-  stateBlocks,
   colorMode,
   phases,
   projects,
@@ -74,23 +70,18 @@ export function DayCompareView({
         <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-500">
           <span aria-hidden>▶</span> 실제 (ACTUAL)
         </h3>
-        <div className="flex gap-1.5">
-          {stateBlocks.length > 0 && <StateRail stateBlocks={stateBlocks} />}
-          <div className="min-w-0 flex-1">
-            <TimeGrid
-              days={[date]}
-              blocks={actualBlocks}
-              colorMode={colorMode}
-              phases={phases}
-              projects={projects}
-              interactionMode="actual"
-              onBlockClick={onActualBlockClick}
-              onBlockTimeChange={onActualTimeChange}
-              scrollContainerRef={actualScrollRef}
-              onScroll={handleActualScroll}
-            />
-          </div>
-        </div>
+        <TimeGrid
+          days={[date]}
+          blocks={actualBlocks}
+          colorMode={colorMode}
+          phases={phases}
+          projects={projects}
+          interactionMode="actual"
+          onBlockClick={onActualBlockClick}
+          onBlockTimeChange={onActualTimeChange}
+          scrollContainerRef={actualScrollRef}
+          onScroll={handleActualScroll}
+        />
       </div>
     </div>
   );

@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
-import type { CalendarAttendanceContextDto, CalendarStateBlockDto, CalendarUnscheduledActualDto, CalendarWorkRecordSummaryDto, WorkAttendanceStatus } from "@/lib/api/types";
+import type { CalendarAttendanceContextDto, CalendarUnscheduledActualDto, CalendarWorkRecordSummaryDto, WorkAttendanceStatus } from "@/lib/api/types";
 import { formatDayHeader, parseLocalDateTime, startOfDay, toDateKey } from "@/lib/date";
 import { calendarToday, calendarNowMinute } from "./actualPolicy";
-import { resolveBlockColor, STATE_COLORS, type ColorMode } from "@/lib/calendarColor";
+import { resolveBlockColor, type ColorMode } from "@/lib/calendarColor";
 import { layoutDayLanes } from "./layoutLanes";
 import { civilMinute } from "./gridClock";
 import type { GridBlock } from "./gridTypes";
@@ -13,11 +13,22 @@ import { WeekUnscheduledActualRow } from "./WeekUnscheduledActualRow";
 import { VisualGroupLayer, VisualGroupPeriodBands } from "./VisualGroupLayer";
 import { moveVisualGroup, resizeVisualGroup, type CalendarVisualGroup, type VisualGroupSlice } from "./visualGroups";
 
-import { formatDuration } from "./duration";
-const TOTAL_MIN = 1440;
-const ACTIVITY_INSET = 14; // Reserved even when context is hidden: visibility never changes geometry.
 import { snapCreate as snap, snapResize, gestureSpan, ACTIVE_DAY_MINUTES } from "./overview";
-import { STATE_LABELS } from "./statePolicy";
+import { formatDuration } from "./duration";
+
+const TOTAL_MIN = 1440;
+const BLOCK_GUTTER = 2;
+const LANE_GAP = 2;
+
+function laneBounds(laneIndex = 0, laneCount = 1) {
+  if (laneCount === 1) return { left: BLOCK_GUTTER, right: BLOCK_GUTTER };
+  const lane = `(100% - ${2 * BLOCK_GUTTER - LANE_GAP}px) / ${laneCount}`;
+  return {
+    left: `calc(${BLOCK_GUTTER}px + ${laneIndex} * ${lane})`,
+    width: `calc(${lane} - ${LANE_GAP}px)`,
+  };
+}
+
 const clamp = (n: number, low: number, high: number) => Math.min(Math.max(n, low), high);
 const at = (date: Date, min: number) => { const d = startOfDay(date); d.setMinutes(min); return d; };
 const minute = (value: string, date: Date) => civilMinute(value,toDateKey(date));
@@ -62,9 +73,6 @@ export interface TimeGridProps {
   clipboardActive?:boolean;
   onPasteTarget?:(date:string,minute?:number)=>void;
   onBlockTimeChange: (block: GridBlock, newStart: Date, newEnd: Date) => void;
-  stateBlocksByDate?: Map<string, CalendarStateBlockDto[]>;
-  /** Thin overlay context rail, supported in Day and Week. */
-  showWeekStateStrip?: boolean;
   maxHeightVh?: number;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   onScroll?: (scrollTop: number) => void;
@@ -89,12 +97,10 @@ export interface TimeGridProps {
   onGroupCreate?:(date:Date,start:number,end:number)=>void;
   onGroupSelect?:(group:CalendarVisualGroup,slice:VisualGroupSlice,additive?:boolean)=>void;
   onGroupChange?:(group:CalendarVisualGroup,transform:(current:CalendarVisualGroup)=>CalendarVisualGroup)=>void;
-  onStateCreate?: (date: Date, start: number, end: number) => void;
-  onStateClick?: (state: CalendarStateBlockDto) => void;
 }
 
 type Gesture = {
-  mode: "create" | "state" | "move" | "resize" | "schedule" | "group" | "group-create";
+  mode: "create" | "move" | "resize" | "schedule" | "group" | "group-create";
   block?: GridBlock;
   item?: CalendarUnscheduledActualDto;
   planItem?:UnscheduledPlan;
@@ -122,9 +128,9 @@ type Gesture = {
 
 export function TimeGrid(props: TimeGridProps) {
   const { days, blocks, colorMode, phases, projects, interactionMode, onCreateRequest, onBlockClick,
-    onBlockTimeChange, stateBlocksByDate, showWeekStateStrip = false, maxHeightVh = 68,
+    onBlockTimeChange, maxHeightVh = 68,
     scrollContainerRef, onScroll, selectedId, draft, appearance, conflictBlocks = blocks,
-    attendanceContext = [], workRecords = [], workingRanges = [], onInvalidDrop, onStateCreate, onStateClick } = props;
+    attendanceContext = [], workRecords = [], workingRanges = [], onInvalidDrop } = props;
   const now=props.now;
   const overview=props.overview ?? false;
   const [scale,setScale]=useState(props.minuteScale ?? (overview ? .55 : 1));
@@ -139,7 +145,6 @@ export function TimeGrid(props: TimeGridProps) {
   const gestureRef = useRef<Gesture | null>(null);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [error, setError] = useState<string|null>(null);
-  const inset=overview && days.length > 1 ? 7 : ACTIVITY_INSET;
   const minWidth=overview || days.length === 1 ? undefined : 692;
   const template = `${overview ? 34 : 48}px repeat(${days.length}, minmax(${overview || days.length === 1 ? 0 : 92}px, 1fr))`;
   const publish = (next: Gesture | null) => { gestureRef.current = next; setGesture(next); };
@@ -212,7 +217,7 @@ export function TimeGrid(props: TimeGridProps) {
   function begin(e: ReactPointerEvent, dayIndex: number, mode: Gesture["mode"], block?: GridBlock) {
     e.stopPropagation();
     if(mode === "create" && props.groupCreateMode)mode="group-create";
-    if (props.readOnly || e.button !== 0 || (mode === "create" && !onCreateRequest) || (mode === "state" && !onStateCreate)) return;
+    if (props.readOnly || e.button !== 0 || (mode === "create" && !onCreateRequest)) return;
     if(block && (e.ctrlKey || e.metaKey || e.shiftKey)){e.preventDefault();(e.currentTarget as HTMLElement).focus();onBlockClick(block,!e.shiftKey,e.shiftKey);return;}
     if(block?.running){onBlockClick(block);return;}
     if(block)(e.currentTarget as HTMLElement).focus();
@@ -258,7 +263,7 @@ export function TimeGrid(props: TimeGridProps) {
   function invalidMessage(g:Gesture):string|null {
     if(g.planItem && !g.dropDate && g.end>1439)return "계획이 같은 날짜에 들어가도록 시작 시각을 선택하세요.";
     if(g.planItem || (g.block && !g.block.sourceType))return null;
-    if(g.dropDate || g.mode === "state" || g.mode === "group" || g.mode === "group-create" || (interactionMode !== "actual" && !g.block?.sourceType && !g.item))return null;
+    if(g.dropDate || g.mode === "group" || g.mode === "group-create" || (interactionMode !== "actual" && !g.block?.sourceType && !g.item))return null;
     if(g.end >= TOTAL_MIN || (g.item && !scheduledPlacement(g.item,g.start)))return "Actual은 같은 날짜 안의 유효한 시간에 배치하세요.";
     // Empty drafts have no business fields yet: a geometry-only veto would
     // prevent creating an intentional identical block. Save validates on server.
@@ -284,8 +289,7 @@ export function TimeGrid(props: TimeGridProps) {
     if(g.planItem){props.onPlanPlacement?.(g.planItem,toDateKey(days[g.dayIndex]),g.start,g.end);return;}
     if(g.item){props.onScheduleActual?.(g.item,at(days[g.dayIndex],g.start),at(days[g.dayIndex],g.end));return;}
     if(g.mode === "group-create"){props.onGroupCreate?.(days[g.dayIndex],g.start,g.end);return;}
-    if (g.mode === "state") onStateCreate?.(days[g.dayIndex], g.start, g.end);
-    else if (g.block) onBlockTimeChange(g.block, at(days[g.dayIndex], g.start), at(days[g.dayIndex], Math.min(g.end,1439)));
+    if (g.block) onBlockTimeChange(g.block, at(days[g.dayIndex], g.start), at(days[g.dayIndex], Math.min(g.end,1439)));
     else onCreateRequest?.(days[g.dayIndex], g.start, g.end);
   }
   const byDay = useMemo(() => days.map(date => layoutDayLanes(blocks.filter(b => toDateKey(parseLocalDateTime(b.startAt)) === toDateKey(date)))), [days, blocks]);
@@ -313,8 +317,7 @@ export function TimeGrid(props: TimeGridProps) {
       onKeyDown={e => { if (!props.readOnly && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onBlockClick(block,e.ctrlKey || e.metaKey); } }}
       onPointerDown={e => begin(e, dayIndex, "move", block)}
       className={`absolute select-none ${(end-start)*scale < 16 && selected ? "overflow-visible" : "overflow-hidden"} rounded border text-[11px] leading-tight cursor-grab ${isPlan ? "border-dashed" : "border-solid"} ${!colors ? `${fallback.bg} ${fallback.border} ${fallback.text}` : "text-zinc-900"} ${selected ? "ring-2 ring-sky-500 shadow-md z-20" : "hover:brightness-95 z-10"} ${preview && invalid ? "ring-2 ring-red-500" : ""}`}
-      style={{ top: start*scale, height: Math.max((end - start)*scale, overview ? 2 : 5), left: `calc(${inset}px + ${laneIndex} * (100% - ${inset + 4}px) / ${laneCount})`,
-        width: `calc((100% - ${inset + 4}px) / ${laneCount} - 2px)`, touchAction: "none",
+      style={{ top: start*scale, height: Math.max((end - start)*scale, overview ? 2 : 5), ...laneBounds(laneIndex, laneCount), touchAction: "none",
         opacity: ghost ? .22 : isDraft ? .65 : 1, pointerEvents: preview || isDraft ? "none" : undefined,
         backgroundColor: preview && invalid ? "#fee2e2" : colors ? `color-mix(in srgb, ${colors.body} ${isPlan ? 0 : 48}%, white)` : undefined,
         borderColor: colors?.parent }}>
@@ -348,7 +351,6 @@ export function TimeGrid(props: TimeGridProps) {
         {days.map((date, index) => {
           const key = toDateKey(date);
           const range = workingRanges.find(r => r.date === key);
-          const states = stateBlocksByDate?.get(key) ?? [];
           const active = gesture?.dayIndex === index && !gesture.dropDate ? gesture : null;
           return <div key={key} ref={el => { columns.current[index] = el; }} data-calendar-date={key}
             className="relative min-w-0 border-l border-zinc-200" style={{ height: TOTAL_MIN*scale }} onPointerDown={e => begin(e, index, "create")}>
@@ -356,16 +358,12 @@ export function TimeGrid(props: TimeGridProps) {
               style={{ top: clamp(minute(range.startAt,date),0,TOTAL_MIN)*scale, height: Math.max(0,clamp(minute(range.endAt,date),0,TOTAL_MIN)-clamp(minute(range.startAt,date),0,TOTAL_MIN))*scale }} />}
             {key === today && <div data-current-time={key} className="pointer-events-none absolute inset-x-0 z-20 border-t border-red-500/75" style={{top:nowMinute*scale}} />}
             {Array.from({ length: 48 }, (_, half) => <div key={half} className={`pointer-events-none absolute inset-x-0 border-t ${half % 2 ? "border-dotted border-zinc-100" : "border-zinc-200/60"}`} style={{ top: half * 30*scale }} />)}
-            {showWeekStateStrip && <div data-state-rail className="absolute inset-y-0 left-0 z-20 cursor-crosshair bg-violet-50/60" style={{width:inset-2}} title="드래그하여 상태 추가" onPointerDown={e => begin(e, index, "state")}>
-              {states.map(s => <button key={s.id} className={`absolute left-px rounded-sm ${STATE_COLORS[s.stateGroup].dot}`} style={{width:inset-4, top: minute(s.startAt, date)*scale, height: Math.max((minute(s.endAt, date) - minute(s.startAt, date))*scale, 2) }}
-                title={`${STATE_LABELS[s.stateGroup]}${s.label ? ` · ${s.label}` : ""} · ${s.startAt.slice(11, 16)}–${s.endAt.slice(11, 16)}`} aria-label={`상태 ${STATE_LABELS[s.stateGroup]}${s.label ? ` · ${s.label}` : ""}`} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onStateClick?.(s); }} />)}
-            </div>}
             {byDay[index].map(({ block, laneIndex, laneCount }) => blockNode(block, index, laneIndex, laneCount))}
             {draft && toDateKey(parseLocalDateTime(draft.startAt)) === key && blockNode(draft, index)}
             {active?.block && active.moved && blockNode(active.block, index, 0, 1, true)}
             {active && !active.block && active.mode !== "group" && <div className={`pointer-events-none absolute z-20 rounded border border-dashed px-1 text-[10px] ${invalid ? "border-red-500 bg-red-100/70 text-red-700" : "border-sky-500 bg-sky-100/60 text-sky-700"}`}
-              style={{ top: active.start*scale, height: (active.end - active.start)*scale, left: active.mode === "state" ? 0 : ACTIVITY_INSET, right: active.mode === "state" ? "calc(100% - 12px)" : 4 }}>
-              {active.mode !== "state" && `${toDateKey(days[index])} · ${time(active.start)}–${time(active.end)} · ${formatDuration(active.end-active.start)}`}
+              style={{ top: active.start*scale, height: (active.end - active.start)*scale, ...laneBounds() }}>
+              {`${toDateKey(days[index])} · ${time(active.start)}–${time(active.end)} · ${formatDuration(active.end-active.start)}`}
             </div>}
           </div>;
         })}

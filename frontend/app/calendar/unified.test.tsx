@@ -21,12 +21,12 @@ test("first selected block anchors copy; unscheduled keeps its relative date and
  assert.equal(result[2].kind==="PLAN" && result[2].plan.date,"2026-09-21");assert.equal(result[2].kind==="PLAN" && result[2].plan.startAt,null);
  assert.equal(pasteOverlapCount([earlier,earlier],[]),2);assert.equal(pasteOverlapCount([earlier],[plan]),1);
 });
-test("observed seconds survive content edits and object copy; future State and 23:59 are valid",()=>{
+test("observed seconds survive content edits and object copy; future Actual and 23:59 are valid",()=>{
  const actual={...plan,sourceType:"LIFE_TIME_ENTRY" as const,startAt:"2026-09-14T09:17:13",endAt:"2026-09-14T09:17:51"};
  const editor={...blockEditor(actual),title:"Changed"};assert.equal(validateEditor(editor),null);assert.equal(actualInput(editor).startTime,"09:17:13");assert.equal(actualInput(editor).endTime,"09:17:51");
  const pasted=pasteCandidates(copyCalendarItems([{kind:"ACTUAL",sourceType:"LIFE_TIME_ENTRY",actual:{...actualInput(editor)}}]),{date:"2026-09-20",minute:600})[0];
  assert.equal(pasted.kind==="ACTUAL" && pasted.actual.startTime,"10:00");assert.equal(pasted.kind==="ACTUAL" && pasted.actual.endTime,"10:00:38");
- assert.equal(validateEditor(newEditor("state","2099-01-01",1430,1439)),null);assert.equal(formatDuration(125),"2시간 5분");
+ assert.equal(validateEditor({...newEditor("actual","2099-01-01",1430,1439),domainType:"LIFE",title:"Future Actual"}),null);assert.equal(formatDuration(125),"2시간 5분");
 });
 test("title suggestions return titles only; preset metadata reuse is explicit and excludes memo",()=>{
  const history=[{title:"Frequent",count:4,last:1},{title:"Recent",count:1,last:100}];assert.deepEqual(titleSuggestions(history,""),["Frequent","Recent"]);

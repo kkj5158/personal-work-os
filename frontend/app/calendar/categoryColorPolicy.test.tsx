@@ -42,7 +42,7 @@ test("uncategorized and unknown rows resolve to fixed colors, never a UUID hash"
 test("rail swatch and Calendar block derive from the same persisted color", () => {
   const categories:CalendarCategory[] = server({root:"root",child:"child"}).map(c => c.id === "child" ? {...c,color:"#aabbcc"} : c);
   const router = {push:()=>{}} as unknown as React.ContextType<typeof AppRouterContext>;
-  const rail = renderToStaticMarkup(<AppRouterContext.Provider value={router}><CalendarRail date={new Date(2026,8,9)} week categories={categories} prefs={EMPTY_PREFERENCES} onPreferences={()=>{}} onCategoryColor={()=>{}} onDate={()=>{}} stateVisible onState={()=>{}} onNavigate={()=>{}}/></AppRouterContext.Provider>);
+  const rail = renderToStaticMarkup(<AppRouterContext.Provider value={router}><CalendarRail date={new Date(2026,8,9)} week categories={categories} prefs={EMPTY_PREFERENCES} onPreferences={()=>{}} onCategoryColor={()=>{}} onDate={()=>{}} onNavigate={()=>{}}/></AppRouterContext.Provider>);
   const block:GridBlock = {id:"b",domainType:"WORK",title:"Work",startAt:"2026-09-09T10:00:00",endAt:"2026-09-09T11:00:00",activityCategoryId:"child",lifeCategoryId:null,phaseId:null,memo:null,sourceType:"WORK_TIME_ENTRY"};
   const grid = renderToStaticMarkup(<TimeGrid days={[new Date(2026,8,9)]} blocks={[block]} colorMode="ACTIVITY" projects={[]} phases={[]} interactionMode="actual" onBlockClick={()=>{}} onBlockTimeChange={()=>{}} appearance={b => categoryAppearance(b.domainType,b.activityCategoryId,categories)}/>);
   assert.match(rail, /background-color:#aabbcc/);

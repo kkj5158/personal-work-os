@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import type { CalendarStateBlockDto } from "@/lib/api/types";
 import type { ColorMode } from "@/lib/calendarColor";
 import { TimeGrid } from "./TimeGrid";
 import type { GridBlock } from "./gridTypes";
@@ -10,7 +9,6 @@ interface WeekCompareViewProps {
   days: Date[];
   planBlocks: GridBlock[];
   actualBlocks: GridBlock[];
-  stateBlocksByDate: Map<string, CalendarStateBlockDto[]>;
   colorMode: ColorMode;
   phases: { id: string; projectId: string }[];
   projects: { id: string; colorToken: string }[];
@@ -30,7 +28,6 @@ export function WeekCompareView({
   days,
   planBlocks,
   actualBlocks,
-  stateBlocksByDate,
   colorMode,
   phases,
   projects,
@@ -111,8 +108,6 @@ export function WeekCompareView({
         interactionMode="actual"
         onBlockClick={onActualBlockClick}
         onBlockTimeChange={onActualTimeChange}
-        stateBlocksByDate={stateBlocksByDate}
-        showWeekStateStrip
         maxHeightVh={Math.max(MIN_VH, 76 - planVh)}
         scrollContainerRef={actualScrollRef}
         onScroll={handleActualScroll}

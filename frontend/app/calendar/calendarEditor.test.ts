@@ -222,15 +222,6 @@ test("deleting an Actual with unfinished time keeps existing source identity and
   await act(()=>h.editor.change({end:""}));await act(async()=>{await h.editor.remove();});
   assert.deepEqual(paths,["/api/calendar/clipboard/delete"]);assert.equal(h.editor.value,null);
 });
-test("State autosaves default selection and future date edits with optional description",async t=>{
- const paths:string[]=[];t.mock.method(apiClient,"post",async(path:string)=>{paths.push(path);return {id:"state"};});t.mock.method(apiClient,"put",async(path:string)=>{paths.push(path);return {id:"state"};});
- const h=await mountEditor();t.after(h.close);
- await act(async()=>h.editor.select(newEditor("state","2099-01-01",600,635)));
- assert.equal(paths.length,1);assert.equal(h.editor.value?.id,"state");
- await act(()=>h.editor.change({date:"2099-01-02",stateGroup:"LOW"}));
- await act(async()=>{assert.equal(await h.editor.save(),true);});assert.equal(paths.length,2);assert.equal(h.editor.value?.dirty,false);
-});
-
 const categories: CalendarCategory[] = [
   {id:"parent",domain:"WORK",name:"Parent",parentId:null,isActive:true,sortOrder:0},
   {id:"child",domain:"WORK",name:"Child",parentId:"parent",isActive:true,sortOrder:1},
@@ -262,7 +253,7 @@ test("category tree child, parent and system toggles propagate and expose indete
   let prefs:CalendarPreferences={...EMPTY_PREFERENCES,hidden:{},colors:{}};
   const router={push:()=>{}} as unknown as React.ContextType<typeof AppRouterContext>;
   const render = () => root.render(React.createElement(AppRouterContext.Provider,{value:router},React.createElement(CalendarRail,{date:new Date(2026,8,9),week:true,categories,prefs,
-    onPreferences:next=>{prefs=next;render();},onCategoryColor:()=>{},onDate:()=>{},stateVisible:true,onState:()=>{},onNavigate:()=>{}})));
+    onPreferences:next=>{prefs=next;render();},onCategoryColor:()=>{},onDate:()=>{},onNavigate:()=>{}})));
   await act(render);
   const checkbox=(label:string) => [...dom.window.document.querySelectorAll("label")].find(node=>node.textContent===label)!.querySelector("input")!;
   try {

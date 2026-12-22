@@ -16,12 +16,11 @@ export interface CalendarPreferences {
    * once via legacyColorImports (server keeps owner-chosen colors), then cleared. */
   colors: Record<string, string>;
   showInactive: boolean;
-  stateVisible?: boolean;
   groupVisibility?: Partial<Record<"all"|"actual"|"plan"|"compare"|"review",boolean>>;
   mode?: "all" | "actual" | "plan" | "compare" | "review";
   recentColors?: string[];
 }
-export const EMPTY_PREFERENCES: CalendarPreferences = { hidden: {}, colors: {}, showInactive: false, stateVisible:true, mode:"all", recentColors:[] };
+export const EMPTY_PREFERENCES: CalendarPreferences = { hidden: {}, colors: {}, showInactive: false, mode:"all", recentColors:[] };
 export const PREFERENCE_KEY = "calendar.appearance.v1";
 export const groupsVisible = (prefs:CalendarPreferences,mode:"all"|"actual"|"plan"|"compare"|"review") => prefs.groupVisibility?.[mode] ?? mode !== "compare";
 export const categoryKey = (domain: string, id: string | null) => `${domain}:${id ?? "uncategorized"}`;
@@ -39,7 +38,7 @@ export function readPreferences(raw:string|null):CalendarPreferences {
     if (!value || typeof value !== "object") return {...EMPTY_PREFERENCES};
     const colors = Object.fromEntries(Object.entries(value.colors ?? {}).filter(([,v]) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v))) as Record<string,string>;
     const groupVisibility=Object.fromEntries(Object.entries(value.groupVisibility ?? {}).filter(([key,v])=>["all","actual","plan","compare","review"].includes(key) && typeof v === "boolean"));
-    return {...EMPTY_PREFERENCES,groupVisibility,hidden:value.hidden && typeof value.hidden === "object" ? value.hidden : {},colors,showInactive:value.showInactive === true,stateVisible:value.stateVisible !== false,mode:["all","actual","plan","compare","review"].includes(value.mode) ? value.mode : "all",recentColors:Array.isArray(value.recentColors) ? [...new Set<string>(value.recentColors.filter((v:unknown) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v)).map((v:string)=>v.toLowerCase()))].slice(0,8) : []};
+    return {...EMPTY_PREFERENCES,groupVisibility,hidden:value.hidden && typeof value.hidden === "object" ? value.hidden : {},colors,showInactive:value.showInactive === true,mode:["all","actual","plan","compare","review"].includes(value.mode) ? value.mode : "all",recentColors:Array.isArray(value.recentColors) ? [...new Set<string>(value.recentColors.filter((v:unknown) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v)).map((v:string)=>v.toLowerCase()))].slice(0,8) : []};
   } catch { return {...EMPTY_PREFERENCES}; }
 }
 /** Only for keys without a category row ("WORK:uncategorized"/"LIFE:uncategorized"):

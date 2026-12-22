@@ -37,18 +37,20 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TimeGrid } from "./TimeGrid";
 Object.assign(globalThis, { React });
-test("State visibility and event count preserve date geometry and activity inset", () => {
+test("overlapping lanes and full-width drafts use the same column gutters", () => {
   const base = { days: [new Date(2026, 8, 9)], blocks: [block("a", "09:00", "10:00")], colorMode: "ACTIVITY" as const,
     phases: [], projects: [], interactionMode: "plan" as const, onBlockClick: () => {}, onBlockTimeChange: () => {} };
-  const off = renderToStaticMarkup(React.createElement(TimeGrid, base));
-  const on = renderToStaticMarkup(React.createElement(TimeGrid, { ...base, showWeekStateStrip: true,
-    blocks: [...base.blocks, block("b", "13:00", "14:00")], selectedId: "a", draft: block("draft", "16:00", "16:30") }));
-  assert.ok(off.includes("48px repeat(1, minmax(0px, 1fr))"));
-  assert.ok(on.includes("48px repeat(1, minmax(0px, 1fr))"));
-  assert.ok(off.includes("left:calc(14px + 0 * (100% - 18px) / 1)"));
-  assert.ok(on.includes("left:calc(14px + 0 * (100% - 18px) / 1)"));
-  assert.ok(on.includes('data-calendar-block="draft"'));
-  assert.ok(on.includes('data-selected="true"'));
+  const single = renderToStaticMarkup(React.createElement(TimeGrid, base));
+  const overlap = renderToStaticMarkup(React.createElement(TimeGrid, { ...base,
+    blocks: [...base.blocks, block("b", "09:30", "10:30")], selectedId: "a", draft: block("draft", "16:00", "16:30") }));
+  assert.ok(single.includes("48px repeat(1, minmax(0px, 1fr))"));
+  assert.ok(overlap.includes("48px repeat(1, minmax(0px, 1fr))"));
+  assert.ok(single.includes("left:2px;right:2px"));
+  assert.ok(overlap.includes("left:calc(2px + 0 * (100% - 2px) / 2)"));
+  assert.ok(overlap.includes("left:calc(2px + 1 * (100% - 2px) / 2)"));
+  assert.ok(overlap.includes("width:calc((100% - 2px) / 2 - 2px)"));
+  assert.match(overlap, /data-calendar-block="draft"[^>]*left:2px;right:2px/);
+  assert.ok(overlap.includes('data-selected="true"'));
 });
 
 import { JSDOM } from "jsdom";
