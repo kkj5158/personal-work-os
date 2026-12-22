@@ -713,10 +713,11 @@ class WorkRecordServiceTest {
 
     @Test
     void clockOutComputesDurationFromExistingClockIn() {
+        var clockIn = java.time.OffsetDateTime.now(com.kafka.backend.common.AppTimeZone.ZONE).minusHours(2);
         WorkRecord existing = new WorkRecord(USER_ID, TODAY);
         existing.applyChanges(
                 WorkAttendanceStatus.WORK,
-                com.kafka.backend.common.AppTimeZone.toStored(TODAY.atTime(9, 0)),
+                clockIn,
                 null, null, null, null, null,
                 UUID.randomUUID(), "오전 출근", LocalTime.of(9, 0), 0, false, null
         );
@@ -728,7 +729,26 @@ class WorkRecordServiceTest {
         WorkRecord result = newService().clockOut(TODAY, new WorkRecordActionRequest(null));
 
         assertThat(result.getClockOutAt()).isNotNull();
-        assertThat(result.getBasicWorkMinutes()).isNotNull();
+        assertThat(result.getBasicWorkMinutes()).isEqualTo(
+                (int) java.time.Duration.between(clockIn, result.getClockOutAt()).toMinutes());
+    }
+
+    @Test
+    void clockOutRejectsWhenTheExistingClockInIsStillInTheFuture() {
+        WorkRecord existing = new WorkRecord(USER_ID, TODAY);
+        existing.applyChanges(
+                WorkAttendanceStatus.WORK,
+                java.time.OffsetDateTime.now(com.kafka.backend.common.AppTimeZone.ZONE).plusHours(1),
+                null, null, null, null, null,
+                UUID.randomUUID(), "오전 출근", LocalTime.of(9, 0), 0, false, null
+        );
+        when(currentUserProvider.getCurrentUserId()).thenReturn(USER_ID);
+        when(repository.findByUserIdAndWorkDate(USER_ID, TODAY)).thenReturn(Optional.of(existing));
+
+        assertThatThrownBy(() -> newService().clockOut(TODAY, new WorkRecordActionRequest(null)))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("cannot precede");
+        verify(repository, never()).save(any());
     }
 
     @Test
