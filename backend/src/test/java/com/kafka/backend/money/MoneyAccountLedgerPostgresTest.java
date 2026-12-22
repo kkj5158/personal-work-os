@@ -79,7 +79,9 @@ class MoneyAccountLedgerPostgresTest {
   var expenses=workspace.contributions(day,day,"E","uncategorized",scope,null,50,0);
   assertThat(expenses.filteredAmount()).isEqualByComparingTo("50");
   assertThat(expenses.items()).extracting(row->row.get("id")).containsExactly(refund.id(),expense.id());
-  assertThat(expenses.items().getFirst()).containsEntry("direction","IN").containsEntry("categoryEligible",false);
+  assertThat(expenses.items().getFirst()).containsEntry("direction","IN").containsEntry("type","REFUND")
+      .containsEntry("refund_of",expense.id());
+  assertThat((BigDecimal)expenses.items().getFirst().get("contributionAmount")).isEqualByComparingTo("-25");
   var current=ledger.row(rawTitleMissing.id());
   var command=new Category(UUID.randomUUID(),((Number)current.get("version")).longValue(),
       current.get("fingerprint").toString(),salary.id(),((Number)current.get("classificationVersion")).longValue(),true);
