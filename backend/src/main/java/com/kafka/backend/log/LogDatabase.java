@@ -5,20 +5,22 @@ import java.util.List;
 import java.util.regex.Pattern;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-/** Content and selection are scoped to each LOG surface. Profile metadata is shared. */
+/** Keep compatibility preferences and drafts scoped while the activated journal is shared. */
 final class LogDatabase {
-  private static final Pattern TABLE = Pattern.compile(
+  private static final Pattern LEGACY_TABLES = Pattern.compile(
       "(?<![.])\\blog_(workspaces|images|posts|post_images|replies|drafts|draft_images)\\b");
+  private static final Pattern PREFERENCE_TABLES = Pattern.compile(
+      "(?<![.])\\blog_(workspaces|drafts|draft_images)\\b");
   private final JdbcTemplate jdbc;
-  private final boolean diet;
+  private final Pattern scopedTables;
 
-  LogDatabase(JdbcTemplate jdbc, boolean diet) {
+  LogDatabase(JdbcTemplate jdbc, boolean diet, boolean sharedJournal) {
     this.jdbc = jdbc;
-    this.diet = diet;
+    this.scopedTables = !diet ? null : sharedJournal ? PREFERENCE_TABLES : LEGACY_TABLES;
   }
 
   private String sql(String statement) {
-    return diet ? TABLE.matcher(statement).replaceAll("diet_log.$0") : statement;
+    return scopedTables == null ? statement : scopedTables.matcher(statement).replaceAll("diet_log.$0");
   }
 
   int update(String statement, Object... args) {

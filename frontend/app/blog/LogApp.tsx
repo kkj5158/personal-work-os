@@ -11,14 +11,19 @@ import {
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useShellNavigationGuard } from "@/components/GlobalTabs";
 import {
+  activateWebLogProfile,
   errorText,
   loadState,
   logRequest,
+  notifyLogFeed,
   notifyProfileChange,
   profilePath,
+  rememberWebLogSelection,
   selectedProfile,
+  subscribeLogFeed,
   subscribeProfiles,
   type LogScope,
+  webLogSelection,
   publishDraft,
   type Draft,
   type Feed,
@@ -49,6 +54,8 @@ import {
 import { LogSymbols } from "./LogSymbols";
 import { LogPost, ReplyCard, age } from "./LogPost";
 import { ProfileManager } from "./LogProfiles";
+import { LogProfileShortcuts } from "./LogProfileShortcuts";
+import { LogThreadComposer } from "./LogThreadComposer";
 import "./log.css";
 
 type Guard = (() => Promise<boolean>) | null;
@@ -79,6 +86,8 @@ function Timeline({
   profile,
   register,
   manage,
+  activate,
+  switching,
   settings,
   notify,
 }: {
@@ -86,10 +95,13 @@ function Timeline({
   profile: Profile;
   register: (fn: Guard) => void;
   manage: (edit?: boolean) => Promise<void>;
+  activate: (id: string) => void;
+  switching: boolean;
   settings: () => Promise<void>;
   notify: (message: string) => void;
 }) {
   const scope = useLogScope();
+  const privateJournal = scope === "blog" || state.sharedJournal;
   const threads = useDietThreads();
   const [crossPost, setCrossPost] = useState(false);
   const owner = state.ownerId,
@@ -108,6 +120,15 @@ function Timeline({
     [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(
       null,
     );
+  const [threadPost, setThreadPost] = useState<Post | null>(null);
+  const threadTrigger = useRef<HTMLElement | null>(null);
+  const tabs = [
+    ["threads", "스레드"],
+    ["replies", "답글"],
+    ["media", "미디어"],
+    ...(privateJournal ? [] : [["reposts", "리포스트"]]),
+  ];
+  const profileTab = tabs.some(([id]) => id === tab) ? tab : "threads";
   const draftRef = useRef(draft),
     dirty = useRef(false),
     sequence = useRef(0),
@@ -132,7 +153,7 @@ function Timeline({
   }, []);
   const filter =
     view === "profile"
-      ? tab
+      ? profileTab
       : ["saved", "liked", "archive"].includes(view)
         ? view
         : "threads";
@@ -194,6 +215,14 @@ function Timeline({
     refreshRef.current = refresh;
   }, [refresh]);
   useEffect(() => {
+    if (!state.sharedJournal) return;
+    return subscribeLogFeed(owner, pid, () => void refreshRef.current());
+  }, [owner, pid, state.sharedJournal]);
+  const refreshAfterMutation = () => {
+    if (state.sharedJournal) notifyLogFeed(owner, pid);
+    else void refreshRef.current();
+  };
+  useEffect(() => {
     const timer = setTimeout(
       () => {
         setLoading(true);
@@ -203,7 +232,7 @@ function Timeline({
       view === "search" ? 180 : 0,
     );
     return () => clearTimeout(timer);
-  }, [view, tab, query]);
+  }, [view, filter, query, state.sharedJournal]);
   useEffect(() => {
     let live = true;
     logRequest<Draft>(owner, `${base}/draft`)
@@ -299,19 +328,19 @@ function Timeline({
     return () => clearTimeout(timer);
   }, [draft.text, draft.images, saveDraft]);
   const guard = useCallback(async () => {
-    if (uploading || publishing) return false;
+    if (uploading || publishing || threadPost) return false;
     for (const save of editorGuards.current.values())
       if (!(await save())) return false;
     const ok = await saveDraft();
     return ok && !dirty.current;
-  }, [saveDraft, uploading, publishing]);
+  }, [saveDraft, uploading, publishing, threadPost]);
   useEffect(() => {
     register(guard);
     return () => register(null);
   }, [register, guard]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (dirty.current || editorGuards.current.size || uploading) {
+      if (dirty.current || editorGuards.current.size || uploading || threadPost) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -327,7 +356,7 @@ function Timeline({
       document.removeEventListener("visibilitychange", hide);
       if (dirty.current) void saveDraft();
     };
-  }, [saveDraft, uploading]);
+  }, [saveDraft, uploading, threadPost]);
   useEffect(() => {
     const sync = async () => {
       if (
@@ -367,6 +396,8 @@ function Timeline({
       notify("저장이 끝나거나 오류를 해결한 뒤 이동해주세요.");
       return;
     }
+    const validTab = nextTab && tabs.some(([id]) => id === nextTab) ? nextTab : "threads";
+    if (next === view && (!nextTab || validTab === profileTab)) return;
     setError("");
     requestSequence.current++;
     setFeed(emptyFeed);
@@ -377,7 +408,7 @@ function Timeline({
       setComposer(true);
     } else {
       setView(next);
-      if (nextTab) setTab(nextTab);
+      if (nextTab) setTab(validTab);
     }
   }
   async function jumpToPost(id: string) {
@@ -423,7 +454,7 @@ function Timeline({
         ...old,
         posts: [post, ...old.posts.filter((x) => x.id !== post.id)],
       }));
-      void refreshRef.current();
+      refreshAfterMutation();
       notify("내 기록에 게시했습니다.");
       return post;
     } catch (e) {
@@ -453,8 +484,27 @@ function Timeline({
     }));
   const remove = (id: string) => {
     setFeed((old) => ({ ...old, posts: old.posts.filter((x) => x.id !== id) }));
-    void refreshRef.current();
+    refreshAfterMutation();
   };
+  async function openThread(post: Post, trigger: HTMLElement) {
+    if (switching || !(await guard())) return;
+    threadTrigger.current = trigger;
+    setThreadPost(post);
+  }
+  function closeThread() {
+    setThreadPost(null);
+    const trigger = threadTrigger.current;
+    requestAnimationFrame(() => {
+      if (trigger?.isConnected) trigger.focus();
+    });
+  }
+  const libraryLinks = (
+    <div className="edit-photo-actions">
+      <button onClick={() => void navigate("saved")}>저장된 글</button>
+      <button onClick={() => void navigate("liked")}>좋아요한 글</button>
+      <button onClick={() => void navigate("archive")}>보관함</button>
+    </div>
+  );
   const postCards = feed.posts.map((p) => (
     <LogPost
       key={p.id}
@@ -463,14 +513,15 @@ function Timeline({
       post={p}
       update={update}
       remove={remove}
-      refresh={() => void refreshRef.current()}
+      refresh={refreshAfterMutation}
       notify={notify}
       openImage={openImage}
       setGuard={setEditorGuard}
       beforeChange={guard}
+      continueThread={privateJournal ? (post, trigger) => void openThread(post, trigger) : undefined}
       maxImages={state.maxImagesPerPost}
       maxImageBytes={state.maxImageBytes}
-      repliesOnly={view === "profile" && tab === "replies"}
+      repliesOnly={view === "profile" && profileTab === "replies"}
     />
   ));
   return (
@@ -509,13 +560,12 @@ function Timeline({
         </div>
       </aside>
       <header className="mobile-header">
-        <button
-          className="icon-btn mobile-profile-trigger"
-          aria-label="프로필 전환"
-          onClick={() => void manage()}
-        >
-          <Avatar owner={owner} profile={profile} size="avatar-sm" />
-        </button>
+        {!privateJournal && (
+          <button className="icon-btn mobile-profile-trigger" aria-label="프로필 전환"
+            onClick={() => void manage()}>
+            <Avatar owner={owner} profile={profile} size="avatar-sm" />
+          </button>
+        )}
         <button
           className="icon-btn"
           aria-label="검색"
@@ -539,26 +589,33 @@ function Timeline({
         </button>
       </header>
       <main className="center-shell">
-        <div className="page-header">
-          <h1>
+        <div className={privateJournal ? "page-header blog-header" : "page-header"}>
+          <h1 title={profile.handle}>
             {view === "profile"
               ? profile.handle
               : view === "search"
                 ? "검색"
-                : view === "insights"
+                : !privateJournal && view === "insights"
                   ? "인사이트"
                   : "내 기록"}
           </h1>
           <div className="header-actions">
-            <button
-              className="profile-switch-small"
-              aria-label="프로필 전환 및 관리"
-              onClick={() => void manage()}
-            >
-              <Avatar owner={owner} profile={profile} size="avatar-sm" />
-              <span>{profile.handle}</span>
-              <Icon name="chevron" />
-            </button>
+            {privateJournal ? (
+              <LogProfileShortcuts
+                owner={owner}
+                profiles={state.profiles}
+                active={profile}
+                activate={activate}
+                manage={() => void manage()}
+              />
+            ) : (
+              <button className="profile-switch-small" aria-label="프로필 전환 및 관리"
+                onClick={() => void manage()}>
+                <Avatar owner={owner} profile={profile} size="avatar-sm" />
+                <span>{profile.handle}</span>
+                <Icon name="chevron" />
+              </button>
+            )}
             <button
               className="icon-btn"
               title="내 기록 검색"
@@ -575,7 +632,7 @@ function Timeline({
             </button>
           </div>
         </div>
-        <div className="profile-frame">
+        <div className="profile-frame" inert={privateJournal && switching} aria-busy={switching}>
           {error && (
             <div className="error-banner" role="alert">
               {error}
@@ -622,44 +679,38 @@ function Timeline({
                     프로필 전환 <Icon name="chevron" />
                   </button>
                 </div>
-                <div className="profile-cta">
+                <div className={privateJournal ? "profile-cta profile-cta-single" : "profile-cta"}>
                   <button
                     className="btn-outline"
                     onClick={() => void manage(true)}
                   >
                     프로필 편집
                   </button>
-                  <button
-                    className="btn-outline"
-                    onClick={() => void navigate("insights")}
-                  >
-                    인사이트 보기
-                  </button>
+                  {!privateJournal && (
+                    <button className="btn-outline" onClick={() => void navigate("insights")}>
+                      인사이트 보기
+                    </button>
+                  )}
                 </div>
               </section>
               <div
-                className="profile-tabs"
+                className={privateJournal ? "profile-tabs profile-tabs-three" : "profile-tabs"}
                 role="tablist"
                 aria-label="내 기록 보기"
               >
-                {[
-                  ["threads", "스레드"],
-                  ["replies", "답글"],
-                  ["media", "미디어"],
-                  ["reposts", "리포스트"],
-                ].map(([id, label]) => (
+                {tabs.map(([id, label]) => (
                   <button
                     key={id}
                     role="tab"
-                    aria-selected={tab === id}
-                    className={`profile-tab ${tab === id ? "selected" : ""}`}
+                    aria-selected={profileTab === id}
+                    className={`profile-tab ${profileTab === id ? "selected" : ""}`}
                     onClick={() => void navigate("profile", id)}
                   >
                     {label}
                   </button>
                 ))}
               </div>
-              {tab === "threads" && (
+              {profileTab === "threads" && (
                 <section
                   className={`compose-area ${composer ? "expanded" : ""} ${dropping.active ? "file-drop-active" : ""}`}
                   {...dropping.handlers}
@@ -828,6 +879,7 @@ function Timeline({
                   ? `검색 결과 ${feed.total}개`
                   : "전체 기록을 검색할 수 있습니다."}
               </div>
+              {privateJournal && libraryLinks}
             </section>
           )}
           {["saved", "liked", "archive"].includes(view) && (
@@ -849,7 +901,7 @@ function Timeline({
               </button>
             </section>
           )}
-          {view === "insights" ? (
+          {!privateJournal && view === "insights" ? (
             <section className="stat-sheet">
               <h2>내 기록 인사이트</h2>
               <p>소셜 인사이트 대신 오직 내가 쌓은 기록만 집계합니다.</p>
@@ -903,15 +955,7 @@ function Timeline({
               >
                 내 피드로 돌아가기
               </button>
-              <div className="edit-photo-actions">
-                <button onClick={() => void navigate("saved")}>
-                  저장된 글
-                </button>
-                <button onClick={() => void navigate("liked")}>
-                  좋아요한 글
-                </button>
-                <button onClick={() => void navigate("archive")}>보관함</button>
-              </div>
+              {libraryLinks}
             </section>
           ) : (
             <section className="feed" aria-label="LOG 기록">
@@ -923,7 +967,7 @@ function Timeline({
               {!loading && !feed.posts.length && !feed.replyEntries?.length && (
                 <Empty />
               )}
-              {view === "profile" && tab === "media"
+              {view === "profile" && profileTab === "media"
                 ? feed.posts.map((p) => (
                     <article key={p.id} className="media-album">
                       <div className="media-album-header">
@@ -946,14 +990,14 @@ function Timeline({
                       />
                     </article>
                   ))
-                : view === "profile" && tab === "replies"
+                : view === "profile" && profileTab === "replies"
                   ? (feed.replyEntries ?? []).map((entry) => (
                       <ReplyCard
                         key={`${entry.reply.id}:${entry.reply.revision}`}
                         owner={owner}
                         profile={profile}
                         {...entry}
-                        refresh={() => void refreshRef.current()}
+                        refresh={refreshAfterMutation}
                         setGuard={setEditorGuard}
                         jump={() => void jumpToPost(entry.post.id)}
                       />
@@ -988,6 +1032,20 @@ function Timeline({
           <Icon name="search" />
         </button>
       </nav>
+      {threadPost && (
+        <LogThreadComposer
+          key={threadPost.id}
+          owner={owner}
+          profile={profile}
+          postId={threadPost.id}
+          close={closeThread}
+          saved={() => {
+            closeThread();
+            notify("스레드에 글을 추가했습니다.");
+            refreshAfterMutation();
+          }}
+        />
+      )}
       {viewer && (
         <ImageViewer
           owner={owner}
@@ -1201,11 +1259,18 @@ function LogSurface() {
     [manager, setManager] = useState<{ edit?: string } | null>(null),
     [settings, setSettings] = useState(false),
     [toast, setToast] = useState(""),
-    [epoch, setEpoch] = useState(0);
+    [epoch, setEpoch] = useState(0),
+    [switching, setSwitching] = useState(false);
   const guard = useRef<Guard>(null),
     owner = useRef<string | null>(null),
     generation = useRef(0);
   const visibleProfile = useRef<string | undefined>(undefined);
+  const visibleSharedJournal = useRef(false);
+  const deepLinkRead = useRef(false);
+  const switchQueue = useRef<Promise<void> | null>(null);
+  const switchGroup = useRef<symbol | null>(null);
+  const confirmed = useRef<State | null>(null);
+  const switchIntent = useRef(0);
   const register = useCallback((fn: Guard) => {
     guard.current = fn;
   }, []);
@@ -1216,13 +1281,18 @@ function LogSurface() {
     return () => clearTimeout(timer);
   }, [toast]);
   const refresh = useCallback(async () => {
+    if (switchQueue.current) return;
     const seq = ++generation.current;
     try {
-      const result = await loadState(scope);
+      const raw = await loadState(scope);
       if (seq !== generation.current) return;
+      const deepLink = raw.sharedJournal && !deepLinkRead.current
+        ? new URLSearchParams(window.location.search).get("profileId")
+        : null;
+      const result = webLogSelection(raw, deepLink);
       const nextProfile = selectedProfile(result)?.id;
-      if (owner.current === result.ownerId && visibleProfile.current !== nextProfile &&
-          nextProfile && guard.current && !(await guard.current())) {
+      const changing = visibleProfile.current !== nextProfile || visibleSharedJournal.current !== !!result.sharedJournal;
+      if (owner.current === result.ownerId && changing && guard.current && !(await guard.current())) {
         notify("입력을 저장한 뒤 다시 시도해주세요.");
         return;
       }
@@ -1233,8 +1303,11 @@ function LogSurface() {
         setSettings(false);
         guard.current = null;
       }
+      if (raw.sharedJournal) deepLinkRead.current = true;
+      rememberWebLogSelection(result);
       owner.current = result.ownerId;
       visibleProfile.current = nextProfile;
+      visibleSharedJournal.current = !!result.sharedJournal;
       setState(result);
       setError("");
     } catch (e) {
@@ -1251,6 +1324,10 @@ function LogSurface() {
       if (owner.current && session?.user.id !== owner.current) {
         generation.current++;
         owner.current = null;
+        deepLinkRead.current = false;
+        switchQueue.current = null;
+        switchGroup.current = null;
+        setSwitching(false);
         setState(null);
         setManager(null);
         setSettings(false);
@@ -1274,6 +1351,7 @@ function LogSurface() {
     return true;
   }
   useShellNavigationGuard(async (proceed) => {
+    if (switchQueue.current) return;
     if (manager || settings) {
       notify("대화상자를 닫은 뒤 이동해주세요.");
       return;
@@ -1281,26 +1359,70 @@ function LogSurface() {
     if (await ready()) proceed();
   });
   async function activate(id: string) {
-    if (!state || !(await ready())) return;
-    const next = await logRequest<State>(
-      state.ownerId,
-      `${profilePath(id, scope)}/active`,
-      "PUT",
-    );
+    if (!state || (!switchQueue.current && visibleProfile.current === id)) return;
+    const ownerId = state.ownerId;
+    const group = switchGroup.current ?? Symbol();
+    if (!switchQueue.current) confirmed.current = state;
+    switchGroup.current = group;
+    const intent = ++switchIntent.current;
     generation.current++;
-    visibleProfile.current = selectedProfile(next)?.id;
-    setState(next);
-    setEpoch((x) => x + 1);
-    notifyProfileChange(scope);
+    setSwitching(true);
+    const current = () => switchGroup.current === group && owner.current === ownerId;
+    const latest = () => current() && intent === switchIntent.current;
+    const show = (next: State) => {
+      const nextProfile = selectedProfile(next)?.id;
+      if (visibleProfile.current !== nextProfile) setEpoch((x) => x + 1);
+      visibleProfile.current = nextProfile;
+      rememberWebLogSelection(next);
+      setState(next);
+      setError("");
+    };
+    // The active selection is a server preference. Serialize writes and only show
+    // the latest intent so an older request cannot win in the UI or on reload.
+    const job = (switchQueue.current ?? Promise.resolve()).then(async () => {
+      if (!latest()) return;
+      if (!(await ready())) throw new Error("입력을 저장한 뒤 다시 시도해주세요.");
+      if (!latest()) return;
+      try {
+        const next = await activateWebLogProfile(state, id, scope);
+        if (!current()) return;
+        confirmed.current = next;
+        if (latest()) show(next);
+        notifyProfileChange(next.sharedJournal ? undefined : scope);
+      } catch (failure) {
+        if (!latest()) return;
+        // A failed response might follow a successful write. Read back the
+        // server preference, or retain the last acknowledged state offline.
+        try {
+          const next = await loadState(scope);
+          if (current() && next.ownerId === ownerId) confirmed.current = webLogSelection(next);
+        } catch {
+          // The next foreground refresh reconciles with the server.
+        }
+        if (!latest()) return;
+        if (confirmed.current) show(confirmed.current);
+        throw failure;
+      }
+    });
+    switchQueue.current = job.catch(() => {});
+    try {
+      await job;
+    } finally {
+      if (latest()) {
+        switchQueue.current = null;
+        switchGroup.current = null;
+        setSwitching(false);
+      }
+    }
   }
   async function manage(edit = false) {
-    if (!(await ready())) return;
+    if (switchQueue.current || !(await ready())) return;
     setManager({
       edit: edit ? (state?.activeProfileId ?? undefined) : undefined,
     });
   }
   async function openSettings() {
-    if (!(await ready())) return;
+    if (switchQueue.current || !(await ready())) return;
     if (scope === "diet") { setManager({ edit: state?.activeProfileId ?? undefined }); return; }
     setSettings(true);
   }
@@ -1323,11 +1445,13 @@ function LogSurface() {
       )}
       {state && profile ? (
         <Timeline
-          key={`${state.ownerId}:${profile.id}:${epoch}`}
+          key={`${state.ownerId}:${profile.id}:${epoch}:${Boolean(state.sharedJournal)}`}
           state={state}
           profile={profile}
           register={register}
           manage={manage}
+          activate={(id) => void activate(id).catch((failure) => notify(errorText(failure)))}
+          switching={switching}
           settings={openSettings}
           notify={notify}
         />
@@ -1389,7 +1513,9 @@ function LogSurface() {
           state={state}
           initialEdit={manager.edit}
           close={() => setManager(null)}
-          change={(next) => {
+          change={(result) => {
+            const next = webLogSelection(result);
+            rememberWebLogSelection(next);
             const changed = selectedProfile(next)?.id !== visibleProfile.current;
             visibleProfile.current = selectedProfile(next)?.id;
             generation.current++;

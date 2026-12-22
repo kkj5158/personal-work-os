@@ -1,6 +1,6 @@
 # LOG V4
 
-LOG is the authenticated `/blog` feature, independently opened by the existing upper-right Blog entry. It has two visible navigation destinations (`내 피드`, `검색`), a 602px centered feed, profile tabs, inline post editing and the approved original-aspect carousel. The attached V4 HTML is retained under `docs/log-v4/reference.html`; it is a design oracle, not a deployed page or data seed.
+LOG is the authenticated `/blog` feature, independently opened by the existing upper-right Blog entry. It has two visible navigation destinations (`내 피드`, `검색`), a 602px centered feed, profile tabs and the original-aspect carousel. A post body opens the private thread composer. The post menu opens the inline editor. The first five profiles in the manager's creation-time and ID order appear next to search. All profiles remain available from the manager. Search also provides access to saved, liked and archived records.
 
 ## Identity and persistence
 
@@ -23,6 +23,8 @@ All routes are under `/api/log`, require the existing POS authentication, and re
 |`POST /profiles/{p}/delete`|Expected revision and explicit confirmation; final profile cannot be deleted|
 |`GET /profiles/{p}/posts`|Bounded offset pagination (`limit` 1–50, default 30), filter, profile-local post/reply search|
 |`GET /profiles/{p}/posts/{id}`|One owned record, images and bounded reply preview|
+|`GET /profiles/{p}/posts/{id}/thread`|LOG Web thread identity and ordered entries, resolved from any surviving part|
+|`POST /profiles/{p}/posts/{id}/thread`|Append 1–20 nonblank text entries in one transaction using a client `requestId` UUID and ordered `parts` array. Success and an identical replay both return 204.|
 |`POST /profiles/{p}/posts`|Create; optional expected draft revision; validated legacy envelope supports atomic import|
 |`PUT /profiles/{p}/posts/{id}`|Inline text/image ordering update with expected revision|
 |`PATCH /profiles/{p}/posts/{id}`|Set liked/saved/pinned/archived/reposted state with expected revision|
@@ -41,6 +43,14 @@ Limits: 30 profiles; 50,000 characters per post/draft; 3,000 per reply; 5,000 re
 
 V114 widens only the post/draft image-position checks to 0–99, preserving all existing rows and V108 checksums. The service applies the configured total attachment cap independently of the carousel's three-visible-image viewport. A legacy text-only edit that omits `images` preserves the existing attachments. An identical edit retried at the immediately prior revision acknowledges the persisted result; a differing stale edit remains a 409.
 
+V144 adds nullable continuation metadata to public LOG posts and an owner/profile-scoped append receipt table. A standalone post has implicit position zero. Appends use the existing workspace lock, so concurrent batches stay contiguous. A reused request ID with a different payload returns 409. Deleting one entry leaves the other entries linked, and the append receipt prevents replay from restoring a deleted entry. Both v1 endpoint families continue to require private POS authentication. Existing filters, flags, and aggregate fields remain available for older clients.
+
+V145 installs the LOG-005 transition without activating it. Run the read-only `qa/log-cutover-preflight.sql` against the verified target, then take or verify a current recoverable database snapshot. Serve the bridge API and retire the previous API process before invoking `diet_log.activate_shared_journal()` in a bounded transaction. The transition keeps stable IDs and media keys, records DIET provenance, stops on unresolved UUID or legacy-key collisions, and fences writes to the retained DIET journal tables. A second activation returns false and does not copy data again.
+
+After activation `/state` returns `sharedJournal: true` through both APIs. Both paths serve the same posts, replies, threads and media. Their established native draft revisions and server-side active preferences remain independent for installed clients. The two web entry points reuse the last authorized profile in the browser session, with valid explicit `profileId` links taking precedence on entry. Existing explicit Threads actions stay limited to eligible DIET-origin posts. Continuations and BLOG-origin entries stay private.
+
+Keep the bridge API serving when reverting the Web revision after activation. New posts, replies, media references and thread metadata live in the canonical journal and remain accessible through both old client URLs. Do not reactivate the retired writer or restore old database contents over newer records. Capture a fresh recoverable snapshot before any affected API repair and preserve the canonical tables and origin map.
+
 ## Private storage and lifecycle
 
 LOG reuses the approved existing S3 provider configuration, with isolated `log/{dev|prod}/{owner}/staging|final/{uuid}` keys. Existing `shared-desk` and `study` namespaces/defaults are preserved. `LOG_STORAGE_ENABLED` can override the inherited `SHARED_DESK_STORAGE_ENABLED`; no new credentials or bucket/CORS changes are required. The existing `SHARED_DESK_STORAGE_*` settings must identify the same environment as `app.db-environment`.
@@ -58,6 +68,8 @@ The existing top-right LOG settings menu provides JSON export/import and a separ
 Supported inputs: V1 `profile/posts/photos/comments` and string drafts; V2 single-profile drafts; V3/V4 multi-profile exports; native `POS_LOG_SERVER` version 4 JSON with embedded private media. Stable owner/profile/source identifiers make repeats idempotent; duplicate source IDs and oversized/invalid records fail preview instead of being silently truncated. Legacy formats without profile IDs use a separate name/handle-derived import identity. Import can resume completed records after interruption and never replaces existing server content by default.
 
 JSON backups include all live profiles, archived posts, complete replies, drafts, flags and embedded image bytes. The browser exporter bounds embedded media to 100 MiB and the importer bounds a file to 140 MiB / 20,000 combined records; exceeding a limit shows an explicit error. Original local backups remain the recovery source if import stops. Server media and database backups continue to use existing infrastructure operations.
+
+The V4 JSON backup represents each continuation as an independent post. Restoring it recreates the entries as standalone posts. Database backups preserve the thread relation and append receipts.
 
 ## Release and rollback
 

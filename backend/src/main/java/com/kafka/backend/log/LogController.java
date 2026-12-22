@@ -63,6 +63,18 @@ public class LogController {
     return service().getPost(p, id);
   }
 
+  @GetMapping("/profiles/{p}/posts/{id}/thread")
+  public Map<String, Object> thread(@PathVariable UUID p, @PathVariable UUID id) {
+    return service().thread(p, id);
+  }
+
+  @PostMapping("/profiles/{p}/posts/{id}/thread")
+  public ResponseEntity<Void> appendThread(
+      @PathVariable UUID p, @PathVariable UUID id, @RequestBody Map<String, Object> body) {
+    service().appendThread(p, id, body);
+    return ResponseEntity.noContent().build();
+  }
+
   @PostMapping("/profiles/{p}/posts")
   public Map<String, Object> post(@PathVariable UUID p, @RequestBody Map<String, Object> b) {
     return service().createPost(p, b);

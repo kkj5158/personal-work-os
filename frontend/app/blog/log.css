@@ -339,6 +339,12 @@
   gap: 9px;
   margin: 0 0 15px;
 }
+.pos-log .profile-cta.profile-cta-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pos-log .profile-tabs.profile-tabs-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .pos-log .btn-outline {
   border: 1px solid #dbdbdb;
   background: #fff;
@@ -1418,6 +1424,167 @@
   max-width: 175px;
   color: #444;
   font-size: 12px;
+}
+.pos-log .blog-header h1 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pos-log .blog-header .header-actions {
+  flex-shrink: 0;
+}
+.pos-log .profile-shortcuts,
+.pos-log .profile-shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.pos-log .profile-shortcut,
+.pos-log .profile-shortcut-manager {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 1px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: #555;
+}
+.pos-log .profile-shortcut[aria-pressed="true"],
+.pos-log .profile-shortcut-manager:has(.avatar) {
+  border-color: #333;
+  background: #f2f2f2;
+}
+.pos-log .profile-shortcut:hover,
+.pos-log .profile-shortcut-manager:hover {
+  background: #ebebeb;
+}
+.pos-log .profile-shortcut .avatar,
+.pos-log .profile-shortcut-manager .avatar {
+  width: 25px;
+  height: 25px;
+  font-size: 13px;
+}
+.pos-log .profile-shortcut-manager svg {
+  width: 15px;
+  height: 15px;
+}
+.pos-log .profile-shortcut:focus-visible,
+.pos-log .profile-shortcut-manager:focus-visible,
+.pos-log .thread-trigger:focus-visible {
+  outline: 2px solid #215a9d;
+  outline-offset: 2px;
+}
+.pos-log .thread-trigger {
+  cursor: pointer;
+}
+.pos-log .thread-trigger:hover {
+  background: #f7f7f7;
+}
+.pos-log .thread-composer {
+  width: 570px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+}
+.pos-log .thread-composer::backdrop {
+  background: #0009;
+}
+.pos-log .thread-composer form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 26px);
+}
+.pos-log .thread-composer h2,
+.pos-log .thread-composer p[role="status"] {
+  padding: 14px 17px;
+  margin: 0;
+}
+.pos-log .thread-parts {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 12px 17px;
+  list-style: none;
+}
+.pos-log .thread-part {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 16px;
+}
+.pos-log .thread-part:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 32px;
+  bottom: 3px;
+  border-left: 1px solid #ddd;
+}
+.pos-log .thread-part:last-child {
+  padding-bottom: 0;
+}
+.pos-log .thread-part-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 7px;
+  color: #606060;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.pos-log .thread-part-meta b {
+  color: #171717;
+}
+.pos-log .thread-part-meta span {
+  margin-left: auto;
+}
+.pos-log .thread-part textarea {
+  width: 100%;
+  min-height: 62px;
+  max-height: 35dvh;
+  margin-top: 5px;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  font: inherit;
+}
+.pos-log .thread-footer {
+  border-top: 1px solid var(--line);
+  padding: 10px 17px;
+}
+.pos-log .thread-footer-actions,
+.pos-log .thread-save-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pos-log .thread-save-actions {
+  margin-left: auto;
+}
+@media (max-width: 620px) {
+  .pos-log .blog-header {
+    display: flex;
+    align-items: center;
+    height: 45px;
+    gap: 4px;
+    padding: 0 9px;
+  }
+  .pos-log .blog-header .header-actions {
+    align-items: center;
+    gap: 3px;
+    margin: 0;
+  }
+  .pos-log .blog-header .icon-btn,
+  .pos-log .profile-shortcut,
+  .pos-log .profile-shortcut-manager {
+    width: 30px;
+    height: 30px;
+  }
 }
 .pos-log .profile-switch-small:hover {
   background: #f6f6f6;
