@@ -42,7 +42,9 @@ class MoneyStatementReconciliationPostgresTest {
   var money=new MoneyService(f.db,()->f.owner,f.json);
   var service=new MoneyObservedDirectionService(f.db,()->f.owner,money,f.commands);
   var entry=service.inventory().getFirst();
-  assertThat(entry.disposition()).isEqualTo("REGISTER_OBSERVED_DIRECTION");
+  assertThat(entry.disposition()).isEqualTo("ALREADY_REGISTERED");
+  assertThat(f.db.queryForMap("select observed_direction,meaning_state from money_transactions where id=?",entry.id()))
+      .containsEntry("observed_direction","EXPENSE").containsEntry("meaning_state","UNRESOLVED");
   assertThat(entry.direction()).isEqualTo("EXPENSE");
   f.db.update("update money_transactions set amount=amount+1 where id=?",entry.id());
   assertThat(service.inventory().getFirst().disposition()).isEqualTo("SOURCE_CONFLICT");

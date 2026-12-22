@@ -54,7 +54,6 @@ public class MoneyObservedDirectionService {
         String status; Object source=null;
         if (!"UNRESOLVED".equals(t.meaningState()) || t.excluded() || t.mergedInto()!=null) status="OUTSIDE_SCOPE";
         else if (row.get("declaredFinancialType")!=null || MoneyFinancialEvidence.ownerProtected(db,owner,t.id())) status="KEEP_OWNER_DECISION";
-        else if (row.get("observed_direction")!=null) status="ALREADY_REGISTERED";
         else if (direction==null || t.manual() || t.refundOf()!=null || t.transferDestinationStatus()!=null || row.get("loan_id")!=null) status="REVIEW_RELATION";
         else {
             var statements=statementEvidence(db,owner,t);
@@ -71,6 +70,7 @@ public class MoneyObservedDirectionService {
             boolean conflict=!statements.isEmpty() && !bankVerified;
             if(bankVerified && !t.sources().stream().allMatch(evidence -> linkedMatches(evidence,t,direction))) conflict=true;
             if(conflict) status="SOURCE_CONFLICT";
+            else if(row.get("observed_direction")!=null) status="ALREADY_REGISTERED";
             else status=bankVerified || pushVerified?"REGISTER_OBSERVED_DIRECTION":"SOURCE_NOT_VERIFIED";
             source=Arrays.asList(statements,t.sources().stream().map(TransactionSource::parseAttemptId).sorted(Comparator.nullsFirst(Comparator.naturalOrder())).toList(),notification==null?null:notification.id());
         }
