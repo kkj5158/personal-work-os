@@ -72,12 +72,15 @@ async function request<T>(path: string, init?: RequestInit, expectedOwner?: stri
   return (conditional ? {data, etag: response.headers.get('ETag')} : data) as T;
 }
 
+async function scopedBlob(path: string, owner?: string, signal?: AbortSignal) {
+  const response = await fetch(`${API_BASE_URL}${path}`, {headers: await authHeader(owner), signal, cache: "no-store", redirect: "error"});
+  if (!response.ok) throw new ApiError(response.status, "이미지를 불러오지 못했습니다.");
+  return response.blob();
+}
+
 export const apiClient = {
-  blob: async (path: string) => {
-    const response = await fetch(`${API_BASE_URL}${path}`, {headers: await authHeader(), cache: "no-store", redirect: "error"});
-    if (!response.ok) throw new ApiError(response.status, "이미지를 불러오지 못했습니다.");
-    return response.blob();
-  },
+  blob: (path: string) => scopedBlob(path),
+  scopedBlob,
   scoped: <T>(owner: string, path: string, method = "GET", body?: unknown, signal?: AbortSignal) => request<T>(path, { method, signal, body: body === undefined ? undefined : JSON.stringify(body) }, owner),
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: "GET", signal }),
   conditional: <T>(path: string, etag?: string) => request<{data:T|null;etag:string|null}>(path, {method:'GET', headers:etag?{'If-None-Match':etag}:{}}, undefined, true),

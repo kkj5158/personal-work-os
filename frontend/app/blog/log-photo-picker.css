@@ -1,0 +1,233 @@
+.log-photo-picker {
+  background: #fff;
+  color: #17181a;
+  border: none;
+  border-radius: 22px;
+  padding: 0;
+  width: min(660px, calc(100vw - 20px));
+  height: min(770px, 92dvh);
+  max-height: 94dvh;
+  box-shadow: 0 18px 65px #0002;
+  font:
+    14px/1.45 Pretendard,
+    system-ui,
+    sans-serif;
+  margin: auto;
+  color-scheme: light;
+}
+.log-photo-picker::backdrop {
+  background: #161a215c;
+}
+.log-photo-picker * {
+  box-sizing: border-box;
+}
+.log-photo-picker [hidden] {
+  display: none;
+}
+.log-photo-picker :is(.lp-layout, .lp-preview):not([hidden]) {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.log-photo-picker
+  :is(header, footer, .lp-tabs, .lp-heading, .lp-date, .lp-strip) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 10px 20px;
+}
+.log-photo-picker header {
+  font-size: 17px;
+  justify-content: space-between;
+  padding-bottom: 4px;
+}
+.log-photo-picker button {
+  color: inherit;
+  border: 0;
+  background: transparent;
+  border-radius: 12px;
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  font: inherit;
+}
+.log-photo-picker button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.log-photo-picker button:hover:enabled {
+  background-color: #f1f2f4;
+}
+.log-photo-picker button:focus-visible {
+  outline: 3px solid #4774df;
+  outline-offset: -3px;
+}
+.log-photo-picker :is(.lp-tabs, footer, .lp-strip) button {
+  background: #f4f5f7;
+  font-weight: 550;
+}
+.log-photo-picker
+  :is(.lp-tabs button[aria-pressed="true"], footer button:last-child) {
+  background: #161719;
+  color: white;
+}
+.log-photo-picker .lp-tabs button:last-of-type,
+.log-photo-picker footer span {
+  margin-left: auto;
+}
+.log-photo-picker footer span {
+  margin: 0 auto 0 0;
+  color: #65676d;
+}
+.log-photo-picker .lp-date {
+  padding-block: 0 8px;
+  color: #64666b;
+  border-bottom: 1px solid #eee;
+}
+.log-photo-picker input[type="date"] {
+  font: inherit;
+  color: inherit;
+  border: 1px solid #ddd;
+  border-radius: 9px;
+  background: white;
+  padding: 6px;
+  min-width: 0;
+}
+.log-photo-picker .lp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 20px 20px;
+}
+.log-photo-picker .lp-heading {
+  justify-content: space-between;
+  padding: 10px 0 6px;
+}
+.log-photo-picker .lp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.log-photo-picker .lp-cell {
+  aspect-ratio: 1;
+  position: relative;
+}
+.log-photo-picker .lp-cell button:first-child {
+  padding: 0;
+  overflow: hidden;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.log-photo-picker .lp-cell button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 3px solid #101114;
+  border-radius: inherit;
+  background: #0001;
+}
+.log-photo-picker .lp-source {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  width: 100%;
+  background: #f0f1f4;
+  color: #727477;
+  overflow: hidden;
+}
+.log-photo-picker .lp-source img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+}
+.log-photo-picker .lp-preview .lp-source {
+  position: relative;
+  min-height: 0;
+  background: #111;
+}
+.log-photo-picker .lp-preview img {
+  object-fit: contain;
+}
+.log-photo-picker :is(.lp-check, .lp-time, .lp-cell button:last-child) {
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  height: 24px;
+  padding: 0 6px;
+  position: absolute;
+  background: #141619ab;
+  color: white;
+  line-height: 1;
+  border-radius: 8px;
+}
+.log-photo-picker .lp-check {
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  border: 1.5px solid white;
+  border-radius: 50%;
+}
+.log-photo-picker .lp-check:not(:empty) {
+  color: black;
+  background: white;
+  font-weight: bold;
+}
+.log-photo-picker .lp-time {
+  bottom: 7px;
+  left: 7px;
+}
+.log-photo-picker .lp-cell button:last-child {
+  left: 7px;
+  top: 7px;
+  font-size: 18px;
+  height: 30px;
+  width: 30px;
+}
+.log-photo-picker .lp-cell button:last-child:hover {
+  background: #161616;
+}
+.log-photo-picker .lp-strip {
+  overflow-x: auto;
+  border-top: 1px solid #eee;
+}
+.log-photo-picker .lp-strip button {
+  font-size: 12px;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+}
+.log-photo-picker footer {
+  border-top: 1px solid #eee;
+  padding-block: 14px;
+}
+.log-photo-picker [role="alert"] {
+  padding: 9px 18px;
+  font-size: 13px;
+  color: #9d3029;
+}
+@media (max-width: 540px) {
+  .log-photo-picker {
+    font-size: 13px;
+  }
+  .log-photo-picker
+    :is(header, footer, .lp-scroll, .lp-tabs, .lp-date, .lp-strip) {
+    padding-inline: 10px;
+    gap: 4px;
+  }
+  .log-photo-picker button {
+    padding: 8px;
+  }
+  .log-photo-picker .lp-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .log-photo-picker .lp-time {
+    font-size: 10px;
+  }
+}

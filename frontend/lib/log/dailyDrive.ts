@@ -1,0 +1,207 @@
+// Server only. Do not export the service token, file parents or thumbnail URLs to the browser.
+import { sign } from "node:crypto";
+import type { LibraryItem } from "./photoLibrary";
+
+type Entry = {
+  id: string;
+  name: string;
+  mimeType: string;
+  parents?: string[];
+  size?: string;
+  trashed?: boolean;
+  thumbnailLink?: string;
+};
+const folder = "application/vnd.google-apps.folder";
+const endpoint = "https://www.googleapis.com/drive/v3/files";
+const tokenEndpoint = "https://oauth2.googleapis.com/token";
+const validId = (id: string) => /^[\w-]{1,160}$/.test(id);
+const year = /^20\d\d$/;
+const week = /^20\d\d-W(?:0[1-9]|[1-4]\d|5[0-3])(?:\s*\(.*\))?$/;
+const encode = (data: unknown) =>
+  Buffer.from(JSON.stringify(data)).toString("base64url");
+let cache: { email: string; access: string; until: number } | undefined;
+async function accessToken(credentials: string) {
+  const { client_email: email, private_key: key } = JSON.parse(credentials);
+  if (!email || !key) throw Error("Missing Drive identity");
+  const now = Math.floor(Date.now() / 1000);
+  if (cache && cache.email === email && cache.until > now + 90)
+    return cache.access;
+  const claim =
+    encode({ alg: "RS256", typ: "JWT" }) +
+    "." +
+    encode({
+      iss: email,
+      scope: "https://www.googleapis.com/auth/drive.readonly",
+      aud: tokenEndpoint,
+      iat: now,
+      exp: now + 3600,
+    });
+  const assertion =
+    claim +
+    "." +
+    sign("RSA-SHA256", Buffer.from(claim), key).toString("base64url");
+  const response = await fetch(tokenEndpoint, {
+    method: "POST",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }),
+  });
+  if (!response.ok) throw Error("Drive authorization failed");
+  const { access_token: access, expires_in: lifetime } = await response.json();
+  if (!access) throw Error("Drive session missing");
+  cache = { email, access, until: now + Number(lifetime) };
+  return access as string;
+}
+
+export function fromDailyFile(file: Entry): LibraryItem | null {
+  const m =
+    /^(20\d{2})(\d{2})(\d{2})_([01]\d|2[0-3])([0-5]\d)([0-5]\d)_[a-f0-9-]{8,36}\.jpe?g$/i.exec(
+      file.name,
+    );
+  if (!m || file.trashed || file.mimeType !== "image/jpeg" || !validId(file.id))
+    return null;
+  const date = m[1] + "-" + m[2] + "-" + m[3],
+    time = m[4] + ":" + m[5] + ":" + m[6];
+  const stamp = new Date(date + "T" + time + "Z");
+  if (
+    !Number.isFinite(stamp.getTime()) ||
+    stamp.toISOString().slice(0, 10) !== date
+  )
+    return null;
+  return { source: "daily", id: file.id, date, time };
+}
+
+export async function openDailyDrive(
+  root: string,
+  credentials: string,
+  signal: AbortSignal,
+) {
+  if (!validId(root)) throw Error("Invalid folder");
+  const access = await accessToken(credentials);
+  async function read(url: string) {
+    const res = await fetch(url, {
+      headers: { Authorization: "Bearer " + access },
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    });
+    if (!res.ok) {
+      if (res.status === 401) cache = undefined;
+      throw Error("Drive unavailable");
+    }
+    return res;
+  }
+  async function children(parents: string[], mime: string): Promise<Entry[]> {
+    const results: Entry[] = [];
+    for (let i = 0; i < parents.length; i += 16) {
+      const ids = parents.slice(i, i + 16);
+      if (!ids.every(validId)) throw Error("Invalid folder");
+      const query =
+        "trashed=false and mimeType='" +
+        mime +
+        "' and (" +
+        ids.map((id) => "'" + id + "' in parents").join(" or ") +
+        ")";
+      const params = new URLSearchParams({
+        q: query,
+        pageSize: "1000",
+        fields:
+          "nextPageToken,incompleteSearch,files(id,name,mimeType,trashed)",
+      });
+      for (;;) {
+        const page = await (await read(endpoint + "?" + params)).json();
+        if (page.incompleteSearch) throw Error("Incomplete Drive results");
+        results.push(...page.files);
+        if (!page.nextPageToken) break;
+        params.set("pageToken", page.nextPageToken);
+      }
+    }
+    return results;
+  }
+  async function details(id: string): Promise<Entry> {
+    if (!validId(id)) throw Error("Invalid id");
+    return (
+      await read(
+        endpoint +
+          "/" +
+          id +
+          "?fields=id,name,mimeType,parents,size,trashed,thumbnailLink",
+      )
+    ).json();
+  }
+  return {
+    async list() {
+      const base = await details(root);
+      if (base.trashed || base.mimeType !== folder)
+        throw Error("Folder missing");
+      const years = (await children([root], folder)).filter((f) =>
+        year.test(f.name),
+      );
+      const weeks = (
+        await children(
+          years.map((f) => f.id),
+          folder,
+        )
+      ).filter((f) => week.test(f.name));
+      const photos = await children(
+        weeks.map((f) => f.id),
+        "image/jpeg",
+      );
+      return photos
+        .map(fromDailyFile)
+        .filter((item): item is LibraryItem => !!item);
+    },
+    async image(id: string, small: boolean) {
+      // Check membership on every file request, including when the user supplied an arbitrary ID.
+      if (!validId(id)) return null;
+      const file = await details(id);
+      if (!fromDailyFile(file) || !file.parents?.[0]) return null;
+      const w = await details(file.parents[0]);
+      if (
+        w.trashed ||
+        w.mimeType !== folder ||
+        !week.test(w.name) ||
+        !w.parents?.[0]
+      )
+        return null;
+      const y = await details(w.parents[0]);
+      if (
+        y.trashed ||
+        y.mimeType !== folder ||
+        !year.test(y.name) ||
+        y.parents?.[0] !== root
+      )
+        return null;
+      const base = await details(root);
+      if (base.trashed || base.mimeType !== folder) return null;
+      let url = endpoint + "/" + id + "?alt=media";
+      if (small) {
+        if (!file.thumbnailLink) return null;
+        const thumb = new URL(file.thumbnailLink);
+        if (
+          thumb.protocol !== "https:" ||
+          !/^lh\d+\.googleusercontent\.com$/.test(thumb.host) ||
+          thumb.username ||
+          thumb.password
+        )
+          return null;
+        url = thumb.href;
+      } else if (!file.size || !(Number(file.size) <= 18 * 1024 * 1024))
+        return null;
+      const res = await read(url);
+      const type = res.headers.get("content-type")?.split(";")[0];
+      if (
+        !type ||
+        !(
+          small ? ["image/jpeg", "image/png", "image/webp"] : ["image/jpeg"]
+        ).includes(type)
+      )
+        throw Error("Unexpected media");
+      return { type, body: res.body };
+    },
+  };
+}

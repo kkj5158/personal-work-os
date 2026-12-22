@@ -1,4 +1,5 @@
 "use client";
+import { LogPhotoPicker } from "./LogPhotoPicker";
 import { useLogScope } from "@/lib/log/scope";
 import { ThreadsPostControl } from "../diet/DietThreads";
 import {
@@ -396,7 +397,7 @@ export function LogPost({
     [reply, setReply] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const file = useRef<HTMLInputElement>(null),
+  const [pickerOpen, setPickerOpen] = useState(false),
     editor = useRef<HTMLDivElement>(null),
     saving = useRef<Promise<boolean> | null>(null),
     version = useRef(p.revision),
@@ -422,14 +423,6 @@ export function LogPost({
     return () => {
       alive.current = false;
     };
-  }, []);
-  useEffect(() => {
-    const el = file.current;
-    const cancel = () => {
-      picking.current = false;
-    };
-    el?.addEventListener("cancel", cancel);
-    return () => el?.removeEventListener("cancel", cancel);
   }, []);
   const loadReplies = useCallback(
     async (offset = 0) => {
@@ -729,7 +722,7 @@ export function LogPost({
                   }
                   onClick={() => {
                     picking.current = true;
-                    file.current?.click();
+                    setPickerOpen(true);
                   }}
                 >
                   ＋ 사진 추가
@@ -788,18 +781,17 @@ export function LogPost({
               />
             </>
           )}
-          <input
-            ref={file}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            multiple
-            hidden
-            onChange={(e) => {
-              picking.current = false;
-              attachments.add(Array.from(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
+          {editing && pickerOpen && (
+            <LogPhotoPicker
+              key={owner + profile.id + p.id}
+              owner={owner}
+              queue={attachments}
+              onClose={() => {
+                picking.current = false;
+                setPickerOpen(false);
+              }}
+            />
+          )}
           {uploading && (
             <p className="busy-banner" role="status">
               사진 전송 중…
