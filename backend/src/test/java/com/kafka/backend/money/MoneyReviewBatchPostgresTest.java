@@ -133,7 +133,8 @@ class MoneyReviewBatchPostgresTest {
   LocalDate day=fact.occurredAt().atZone(ZoneId.of("Asia/Seoul")).toLocalDate();
   var ledger=new MoneyAccountLedgerService(fixture.db,()->fixture.owner,fixture.json,fixture.money,
           null,fixture.web,fixture.commands,fixture.manager);
-  var workspace=new MoneyBookkeepingWorkspace(fixture.db,()->fixture.owner,ledger,null,fixture.money);
+  var workspace=new MoneyBookkeepingWorkspace(fixture.db,()->fixture.owner,ledger,null,fixture.money,
+      new MoneyV4ReadService(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(fixture.db),()->fixture.owner));
   var filter=new MoneyBookkeepingWorkspace.Filter(day.withDayOfMonth(1),day,null,null,null,
           null,false,"KRW",null,null,50,0,false);
   assertThat(items(workspace.bookkeeping(filter))).singleElement().satisfies(r->assertThat(r)

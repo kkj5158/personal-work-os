@@ -30,10 +30,12 @@ public class MoneyBookkeepingWorkspace {
     private final MoneyAccountLedgerService ledger;
     private final MoneyFinancialEngineService engine;
     private final MoneyService money;
+    private final MoneyV4ReadService charts;
 
     public MoneyBookkeepingWorkspace(JdbcTemplate db, CurrentUserProvider users, MoneyAccountLedgerService ledger,
-            MoneyFinancialEngineService engine, MoneyService money) {
+            MoneyFinancialEngineService engine, MoneyService money, MoneyV4ReadService charts) {
         this.db=db; this.users=users; this.ledger=ledger; this.engine=engine; this.money=money;
+        this.charts=charts;
     }
 
     public Map<String,Object> confirmed(Filter f) {
@@ -42,6 +44,29 @@ public class MoneyBookkeepingWorkspace {
 
     public Map<String,Object> bookkeeping(Filter f) {
         return list(f,true);
+    }
+
+    public MoneyV4ReadService.Page contributions(LocalDate from, LocalDate to, String bucket, String category,
+            String accounts, String search, int limit, int offset) {
+        require(Set.of("I","E","FAMILY_SUPPORT").contains(bucket) && category!=null && !category.isBlank(),
+                "구성 분류를 확인하세요.");
+        var slice=charts.items(from,to,"KRW",bucket,accounts,category,null,search,limit,offset);
+        if(slice.items().isEmpty()) return slice;
+
+        // Keep the chart's membership, total and ordering. Load the same owner-scoped
+        // ledger fields used by the full table for this page, within one read snapshot.
+        var contributionById=new HashMap<UUID,Map<String,Object>>();
+        for(var item:slice.items()) contributionById.put((UUID)item.get("id"),item);
+        var rows=db.queryForList("select t.*,"+MoneyOwnerFinancialDecision.FIELDS+ACTIVE
+                +" and t.id=any(?) order by t.occurred_at desc,t.id",
+                users.getCurrentUserId(),contributionById.keySet().toArray(UUID[]::new));
+        enrichRows(rows);
+        for(var row:rows) {
+            var contribution=contributionById.get(row.get("id"));
+            row.put("contributionAmount",contribution.get("amount"));
+            row.put("contributionCategoryId",contribution.get("categoryId"));
+        }
+        return new MoneyV4ReadService.Page(slice.total(),slice.filteredAmount(),rows);
     }
 
     private Map<String,Object> list(Filter f,boolean includeObserved) {
@@ -144,12 +169,16 @@ public class MoneyBookkeepingWorkspace {
         args.add(limit); args.add(offset);
         var items=db.queryForList(cte+"select t.*,"+MoneyOwnerFinancialDecision.FIELDS+where
                 +" order by t.occurred_at desc,t.id limit ? offset ?",args.toArray());
+        enrichRows(items);
+        return new Page(items,total);
+    }
+
+    private void enrichRows(List<Map<String,Object>> items) {
         for(var row:items) {
             row.remove("user_id");
             row.replaceAll((key,value)->value instanceof Timestamp t?t.toInstant():value);
         }
         ledger.enrich(items,null);
-        return new Page(items,total);
     }
 
     private static void validatePage(int limit,int offset) {

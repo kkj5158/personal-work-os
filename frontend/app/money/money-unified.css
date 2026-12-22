@@ -1,4 +1,20 @@
 .money-unified-action {display:inline-block;position:relative;max-width:100%}
+.money-revision .money-book-ledger.money-book-canonical { min-width: 1120px; }
+.money-revision .money-book-canonical thead th[scope="col"] { width: auto; }
+.money-book-canonical .book-date { width: 110px; }
+.money-book-canonical .book-party { width: 128px; }
+.money-book-canonical .book-amount { width: 156px; }
+.money-book-canonical .book-memo { width: 137px; }
+.money-book-canonical .book-type { width: 117px; }
+.money-book-canonical .book-category { width: 160px; }
+.money-book-canonical .book-actions { width: 152px; }
+.money-book-canonical time { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.money-book-canonical .book-amount-cell > strong { display: block; white-space: nowrap; }
+.money-book-canonical .book-account-path,
+.money-book-canonical .book-row-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+.money-book-canonical .book-account-path { margin-top: 5px; }
+.money-book-canonical .book-row-actions summary { cursor: pointer; padding: 4px 6px; }
+.money-table-wrap:has(> .money-book-canonical):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .money-unified-action>button{font-size:12px;padding:4px 7px}
 .money-unified-fields{border:0;padding:0;display:grid;gap:10px;min-width:280px;max-width:100%}
 .money-unified-fields label{display:grid;gap:4px;font-size:12px}
