@@ -3,13 +3,24 @@ import { test } from "node:test";
 import { closeTab, closeOtherTabs, closeTabsToRight, duplicateTab, selectTab, toggleTabPin, EMPTY_TABS, personalOsTitle, reorderTabs, restoreTabs, TAB_STORAGE_KEY, tabTarget, visitTab } from "./globalTabs";
 
 test("STUDY menu routes restore in both personal and sample modes", () => {
-  const menus = ["today", "workbooks", "history", "materials", "coach"];
+  const menus = ["today", "workbooks", "history", "log", "materials", "coach"];
   const routes = menus.flatMap(tab => [`/study?tab=${tab}`, `/study?demo=1&tab=${tab}`]);
   const state = routes.reduce((tabs, route) => visitTab(tabs, route, true), EMPTY_TABS);
   assert.deepEqual(restoreTabs(JSON.stringify(state)), state);
   assert.deepEqual(state.tabs.map(tab => tab.route), routes);
   assert.ok(state.tabs.every(tab => tab.system === "STUDY"));
   assert.equal(tabTarget("/study?tab=unknown")?.route, "/study");
+  assert.equal(tabTarget("/study?demo=1&tab=log")?.title, "STUDY · 스터디 LOG");
+});
+
+test("learning history preserves a validated day without using the solve date", () => {
+  const route = "/study?historyDate=2026-12-22&tab=history";
+  const state = visitTab(EMPTY_TABS, "/study?tab=history&historyDate=2026-12-22");
+  assert.equal(restoreTabs(JSON.stringify(state)).tabs[0].route, route);
+  assert.equal(tabTarget("/study?tab=history&historyDate=2026-02-30")?.route, "/study?tab=history");
+  assert.equal(tabTarget("/study?tab=log&historyDate=2026-12-22")?.route, "/study?tab=log");
+  assert.equal(tabTarget("/study?tab=history&date=2026-12-21&mode=solve&historyDate=2026-12-22")?.route,
+    "/study?date=2026-12-21&mode=solve&tab=history");
 });
 
 test("opening sample materials leaves the original study tab and detail context available", () => {

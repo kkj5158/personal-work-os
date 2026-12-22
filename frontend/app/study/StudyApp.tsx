@@ -2,13 +2,15 @@
 import "./study.css";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { BookOpen, CalendarDays, Clock3, FileText, MessageSquare, ArrowUpRight, CheckCircle2, Layers } from "lucide-react";
+import { BookOpen, CalendarDays, Clock3, FileText, MessageSquare, ArrowUpRight, CheckCircle2, Layers, NotebookPen } from "lucide-react";
 import { SharedSidebar } from "@/components/Sidebar";
 import { useGlobalTabs } from "@/components/GlobalTabs";
 import { useRouteState } from "@/components/RouteState";
 import { createServerStudyPort } from "@/lib/study/serverPort";
 import { LearningChart, LearningDay, useLearningHistory } from "./LearningHistory";
 import { duration } from "@/lib/study/learning";
+import { validHistoryDate } from "@/lib/study/studyLog";
+import { StudyLog } from "./StudyLog";
 import { EngineTools } from "./EngineTools";
 import { StudyBoundary } from "./StudyBoundary";
 import { WeeklyWorkbench } from "./WeeklyWorkbench";
@@ -23,6 +25,7 @@ const tabs = [
   { id: "today", label: "오늘의 학습", Icon: BookOpen },
   { id: "workbooks", label: "문제집", Icon: Layers },
   { id: "history", label: "학습 기록", Icon: CalendarDays },
+  { id: "log", label: "스터디 LOG", Icon: NotebookPen },
   { id: "materials", label: "학습 자료", Icon: FileText },
   { id: "coach", label: "학습 코치", Icon: MessageSquare },
 ] as const;
@@ -52,8 +55,13 @@ function DemoWorkbooks({ snapshot, port, open }: { snapshot: StudySnapshot; port
   return <><EngineTools port={port} area="workbooks"/><ManualWorkbookAdmin port={port}/><div className="study-toolbar"><label>주간 문제집<select aria-label="문제집 주차" value={batch.start} onChange={e => setSelected(e.target.value)}>{[...snapshot.batches].reverse().map(b => <option key={b.id} value={b.start}>{b.start} ~ {b.end} · {b.start < weekStart() ? "보관함" : b.start === weekStart() ? "이번 주" : "다음 주 미리보기"}</option>)}</select></label><span className="study-badge">월요일–일요일 · KST</span><button onClick={() => port.retryPreview(batch.id)}>{port.mode==="server"?"엔진 연결 상태 확인":"생성 오류 상태 미리보기"}</button></div><div className="study-notice">{snapshot.ownerId?"동일 버전의 문제·해설 PDF 쌍을 검증한 문제집만 발행됩니다.":"모든 본문은 샘플 미리보기입니다. 실제 PDF 쌍이 없어 게시된 문제집으로 표시하지 않습니다."} 다음 주 준비 정책: 일요일 저녁, 월요일 KST 전환. 실제 실행 상태는 생성 작업에서 확인하세요.</div>{batch.status === "error" && <div className="study-error" role="alert"><strong>생성 미연결</strong><p>{batch.message}</p><button onClick={() => port.retryPreview(batch.id)}>연결 상태 다시 확인 (샘플)</button></div>}
     <div className="study-week-list">{packages.map(pkg => <article className="study-panel study-day-row" key={`${pkg.id}-${pkg.version}`}><div className="study-date-tile"><span>{["월", "화", "수", "목", "금", "토", "일"][(new Date(`${pkg.date}T00:00:00Z`).getUTCDay()+6)%7]}</span><strong>{Number(pkg.date.slice(-2))}</strong></div><div className="study-day-info"><div className="study-row"><h3>{pkg.topic}</h3><span className="study-badge">{pkg.status==="published"?"발행됨":"미리보기"} v{pkg.version}</span></div><p>{pkg.date} · 정책 v{pkg.policyVersion} · 필수 {pkg.required.length}문항 / 확장 {pkg.extension.length}문항</p><small>문제·해설: {validDocumentPair(pkg)?"비공개 PDF 쌍 검증됨":"PDF 쌍 발행 대기"}</small><div className="study-actions">{(["required", "extension"] as const).map(part => <span className="study-action-pair" key={part}><b>{partLabel(part)}</b><button onClick={() => open(pkg,part,"solve")}>화면에서 풀기</button><button onClick={() => open(pkg,part,"handwritten")}>수기 답안 제출</button></span>)}<button onClick={() => open(pkg,"required","document","question")}>문제·해설 보기 <ArrowUpRight size={14} /></button></div></div></article>)}</div></>;
 }
-function History({ snapshot, port, open }: { snapshot: StudySnapshot; port: StudyDataPort; open: Open }) {
-  const [month, setMonth] = useRouteState("study-history-month",kstDate().slice(0,7)), [selected, setSelected] = useRouteState("study-history-date",kstDate());
+function History({ snapshot, port, open, initialDate }: { snapshot: StudySnapshot; port: StudyDataPort; open: Open; initialDate?: string }) {
+  const savedMonth = useRouteState("study-history-month",kstDate().slice(0,7));
+  const savedDate = useRouteState("study-history-date",kstDate());
+  const linkedMonth = useState(initialDate?.slice(0,7) ?? "");
+  const linkedDate = useState(initialDate ?? "");
+  const [month, setMonth] = initialDate ? linkedMonth : savedMonth;
+  const [selected, setSelected] = initialDate ? linkedDate : savedDate;
   const history=useLearningHistory(port.mode==="server"?snapshot.ownerId:undefined,month);
   const first = `${month}-01`, days = new Date(`${month}-01T00:00:00Z`); days.setUTCMonth(days.getUTCMonth()+1); days.setUTCDate(0);
   const count = days.getUTCDate(), offset = (new Date(`${first}T00:00:00Z`).getUTCDay()+6)%7;
@@ -99,7 +107,9 @@ export default function StudyApp() {
   const requestedVersion=Number(params.get("version"));
   const pkg=snapshot.packages.find(p => p.date===params.get("date") && p.version===requestedVersion);
   const part:StudyPart=params.get("part")==="extension"?"extension":"required";
-  const mode=params.get("mode"), workspace= ["solve","handwritten","document"].includes(mode??"");
+  const mode=params.get("mode"), workspace= tab !== "log" && ["solve","handwritten","document"].includes(mode??"");
+  const linkedDate = params.get("historyDate");
+  const initialDate = tab === "history" && !workspace && validHistoryDate(linkedDate) && linkedDate <= kstDate() ? linkedDate : undefined;
   const workspaceProps:WorkspaceProps|undefined=pkg?{pkg,part,snapshot,port,back:() => changeTab(tab),open:(next,doc) => open(pkg,part,next,doc)}:undefined;
   const learnItems = tabs.map(({ id, label, Icon }) => ({
     label,
@@ -109,7 +119,7 @@ export default function StudyApp() {
     destination: studyHref(tabQuery(id, demo)),
   }));
   return <div className="study-shell"><SharedSidebar system="STUDY" groups={[{section:"LEARN",items:learnItems},{section:"CONNECTION",items:[],content:({compact}) => !compact && <p className="study-sidebar-status">학습 엔진<br/>{demo?"공개 샘플 체험 중":"개인 학습 저장소"}</p>}]} />
-    <div className="study-main">{!demo&&snapshot.connection?.state!=="ready"&&<div className={"study-server-status "+(snapshot.connection?.state==="error"||snapshot.connection?.state==="unauthorized"?"study-error":"study-notice")} role="status">{snapshot.connection?.state==="loading"?"학습 데이터를 불러오는 중…":snapshot.connection?.state==="saving"?"서버에 저장 중…":snapshot.connection?.state==="error"||snapshot.connection?.state==="unauthorized"?snapshot.connection.message:"개인 학습 데이터 · 서버 저장 · 생성·색인·예약 상태는 각 화면에서 확인"}{(snapshot.connection?.state==="error"||snapshot.connection?.state==="unauthorized")&&<button onClick={()=>void port.retry?.()}>연결·저장 재시도</button>}</div>}{!workspace && <header className="study-header"><div><p className="study-eyebrow">PERSONAL OS / LEARNING</p><h1>{title}</h1><p>배우고, 풀고, 나의 언어로 정리하기</p></div><span className="study-badge">{demo?"공개 샘플 · 메모리 전용":"개인 학습 · 서버 저장"}</span></header>}
-      {port.mode==="disconnected" ? <section className="study-content"><div className="study-notice">STUDY 화면 구현 완료 · 실제 학습 데이터와 서버 연결은 아직 준비 중입니다.</div><Empty text={`${title} · 학습 엔진 연결 대기`} /><div className="study-panel"><h2>공개 샘플로 화면 살펴보기</h2><p>직접 작성한 샘플 문제로 풀이, 수기 파일 미리보기와 정책 변경을 체험할 수 있습니다. 개인정보를 입력하지 마세요. 모든 변경은 현재 브라우저 메모리에만 유지되며 새로고침하면 초기화됩니다.</p><button className="study-primary" onClick={() => navigate(tabQuery(tab, true))}>공개 샘플 체험 시작</button></div></section> : workspace ? (workspaceProps ? mode==="solve" ? <Solver key={`${pkg!.id}-${pkg!.version}-${part}`} {...workspaceProps}/> : mode==="handwritten" ? <Handwritten key={`${pkg!.id}-${pkg!.version}-${part}`} {...workspaceProps}/> : <DocumentViewer key={`${pkg!.id}-${pkg!.version}-${part}-${params.get("doc")}`} {...workspaceProps} doc={params.get("doc")??"question"}/> : <section className="study-content"><button onClick={() => changeTab(tab)}>← 돌아가기</button><div className="study-error" role="alert">요청한 문제집 날짜·버전을 찾을 수 없습니다. 현재 세션의 문제집에서 다시 열어주세요.</div></section>) : <section className="study-content"><div className="study-demo-strip"><span>{demo?"공개 샘플 체험 · 메모리 전용":"개인 학습 · 제출 후 미채점"}</span><button onClick={()=>navigate(tabQuery(tab, !demo))}>{demo?"체험 닫기":"공개 샘플 체험 시작"}</button></div>{tab==="today"?<Today {...{snapshot,open}}/>:tab==="workbooks"?(port.engine?<StudyBoundary><WeeklyWorkbench key={snapshot.ownerId??"loading"} port={port} snapshot={snapshot} onOpen={pkg=>open(pkg,"required","document","question")} onMaterials={()=>changeTab("materials")}/></StudyBoundary>:<DemoWorkbooks {...{snapshot,port,open}}/>):tab==="history"?<History key={snapshot.ownerId??port.mode} {...{snapshot,port,open}}/>:tab==="materials"?(port.mode==="server"?<StudyBoundary><MaterialsExperience {...{snapshot,port}}/></StudyBoundary>:<DemoMaterials {...{snapshot,port}}/>):<Coach {...{snapshot,port,open}}/>}</section>}
+    <div className="study-main">{!demo&&snapshot.connection?.state!=="ready"&&<div className={"study-server-status "+(snapshot.connection?.state==="error"||snapshot.connection?.state==="unauthorized"?"study-error":"study-notice")} role="status">{snapshot.connection?.state==="loading"?"학습 데이터를 불러오는 중…":snapshot.connection?.state==="saving"?"서버에 저장 중…":snapshot.connection?.state==="error"||snapshot.connection?.state==="unauthorized"?snapshot.connection.message:"개인 학습 데이터 · 서버 저장 · 생성·색인·예약 상태는 각 화면에서 확인"}{(snapshot.connection?.state==="error"||snapshot.connection?.state==="unauthorized")&&<button onClick={()=>void port.retry?.()}>연결·저장 재시도</button>}</div>}{!workspace && (tab === "log" ? <header className="study-header study-log-header"><h1>{title}</h1></header> : <header className="study-header"><div><p className="study-eyebrow">PERSONAL OS / LEARNING</p><h1>{title}</h1><p>배우고, 풀고, 나의 언어로 정리하기</p></div><span className="study-badge">{demo?"공개 샘플 · 메모리 전용":"개인 학습 · 서버 저장"}</span></header>)}
+      {port.mode==="disconnected" ? <section className="study-content"><div className="study-notice">STUDY 화면 구현 완료 · 실제 학습 데이터와 서버 연결은 아직 준비 중입니다.</div><Empty text={`${title} · 학습 엔진 연결 대기`} /><div className="study-panel"><h2>공개 샘플로 화면 살펴보기</h2><p>직접 작성한 샘플 문제로 풀이, 수기 파일 미리보기와 정책 변경을 체험할 수 있습니다. 개인정보를 입력하지 마세요. 모든 변경은 현재 브라우저 메모리에만 유지되며 새로고침하면 초기화됩니다.</p><button className="study-primary" onClick={() => navigate(tabQuery(tab, true))}>공개 샘플 체험 시작</button></div></section> : workspace ? (workspaceProps ? mode==="solve" ? <Solver key={`${pkg!.id}-${pkg!.version}-${part}`} {...workspaceProps}/> : mode==="handwritten" ? <Handwritten key={`${pkg!.id}-${pkg!.version}-${part}`} {...workspaceProps}/> : <DocumentViewer key={`${pkg!.id}-${pkg!.version}-${part}-${params.get("doc")}`} {...workspaceProps} doc={params.get("doc")??"question"}/> : <section className="study-content"><button onClick={() => changeTab(tab)}>← 돌아가기</button><div className="study-error" role="alert">요청한 문제집 날짜·버전을 찾을 수 없습니다. 현재 세션의 문제집에서 다시 열어주세요.</div></section>) : <section className="study-content"><div className="study-demo-strip">{tab !== "log" && <span>{demo?"공개 샘플 체험 · 메모리 전용":"개인 학습 · 제출 후 미채점"}</span>}<button onClick={()=>navigate(tabQuery(tab, !demo))}>{demo?"체험 닫기":"공개 샘플 체험 시작"}</button></div>{tab==="today"?<Today {...{snapshot,open}}/>:tab==="workbooks"?(port.engine?<StudyBoundary><WeeklyWorkbench key={snapshot.ownerId??"loading"} port={port} snapshot={snapshot} onOpen={pkg=>open(pkg,"required","document","question")} onMaterials={()=>changeTab("materials")}/></StudyBoundary>:<DemoWorkbooks {...{snapshot,port,open}}/>):tab==="history"?<History key={`${snapshot.ownerId??port.mode}:${initialDate??""}`} {...{snapshot,port,open,initialDate}}/>:tab==="log"?<StudyLog owner={snapshot.ownerId} demo={demo}/>:tab==="materials"?(port.mode==="server"?<StudyBoundary><MaterialsExperience {...{snapshot,port}}/></StudyBoundary>:<DemoMaterials {...{snapshot,port}}/>):<Coach {...{snapshot,port,open}}/>}</section>}
     </div></div>;
 }

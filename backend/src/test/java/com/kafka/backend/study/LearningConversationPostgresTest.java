@@ -112,6 +112,50 @@ class LearningConversationPostgresTest {
         assertThat(done.at("/original/idleSeconds").asInt()).isEqualTo(10);
         assertThat(done.at("/original/unobservedSeconds").asInt()).isEqualTo(140);
     }
+    @Test void topicsAreOptInOwnerScopedAndPageSlicesMatchStatistics(){
+        var from=LocalDate.parse("2025-12-31");
+        var next=from.plusDays(1);
+        var to=next.plusDays(1);
+        var night=manual("2025-12-31T14:59:30Z","2025-12-31T15:00:30Z","A",from,30,next,30);
+        var morning=manual("2025-12-31T16:00:00Z","2025-12-31T16:01:00Z","B",next,60,null,0);
+        start();
+        user.set(OTHER);
+        manual("2025-12-31T17:00:00Z","2025-12-31T17:01:00Z","PRIVATE",next,60,null,0);
+        user.set(OWNER);
+        var legacy=read.list(next,to,"",20,false,false);
+        assertThat(legacy.at("/items/0/topics").isMissingNode()).isTrue();
+        assertThat(legacy.path("items").size()).isEqualTo(2);
+        var first=read.list(next,to,"",1,false,true);
+        assertThat(first.at("/items/0/sessionId").asString()).isEqualTo(morning);
+        assertThat(first.at("/items/0/topics/0").asString()).isEqualTo("B");
+        assertThat(first.at("/items/0/sliceSeconds").asLong()).isEqualTo(60);
+        var last=read.list(next,to,first.path("nextCursor").asString(),1,false,true);
+        assertThat(last.at("/items/0/sessionId").asString()).isEqualTo(night);
+        assertThat(last.at("/items/0/topics/0").asString()).isEqualTo("A");
+        assertThat(last.at("/items/0/sliceSeconds").asLong()).isEqualTo(30);
+        assertThat(last.has("nextCursor")).isFalse();
+        assertThat(read.statistics(from,to).at("/daily/0/effectiveSeconds").asLong()).isEqualTo(30);
+        assertThat(read.statistics(from,to).at("/daily/1/effectiveSeconds").asLong()).isEqualTo(90);
+        commands.execute("delete",UUID.fromString(morning),cmd(1).put("reason","삭제"),false);
+        assertThat(read.statistics(next,to).path("totalSeconds").asLong()).isEqualTo(30);
+        assertThat(read.list(next,to,"",20,false,true).path("items").size()).isEqualTo(1);
+        commands.execute("restore",UUID.fromString(morning),cmd(2).put("reason","복원"),false);
+        assertThat(read.statistics(next,to).path("totalSeconds").asLong()).isEqualTo(90);
+        user.set(OTHER);
+        assertThatThrownBy(()->read.detail(UUID.fromString(morning))).isInstanceOf(StudyException.class);
+    }
+
+    private String manual(String start,String end,String topic,LocalDate day,long seconds,LocalDate next,long nextSeconds){
+        var request=op().put("reason","합성 기록").put("effectiveStart",start).put("effectiveEnd",end);
+        var summary=summary();
+        summary.withArray("topics").add(topic);
+        request.set("summary",summary);
+        var dates=request.putArray("allocations");
+        dates.addObject().put("date",day.toString()).put("effectiveSeconds",seconds);
+        if(next!=null)dates.addObject().put("date",next.toString()).put("effectiveSeconds",nextSeconds);
+        return commands.execute("manual",null,request,false).path("sessionId").asString();
+    }
+
     @Test void correctionsPreserveOriginalAndRejectOverlapOnRestore(){
         UUID id=start();time.set(T+40);var done=commands.execute("complete",id,finish(1),true);
         var correction=cmd(2).put("reason","확인된 날짜별 정정");
@@ -125,6 +169,6 @@ class LearningConversationPostgresTest {
         assertThatThrownBy(()->commands.execute("restore",id,cmd(4).put("reason","복원"),false)).isInstanceOf(StudyException.class);
         commands.execute("delete",UUID.fromString(other.path("sessionId").asString()),cmd(1).put("reason","합성 삭제"),false);
         commands.execute("restore",id,cmd(4).put("reason","복원"),false);
-        var day=LocalDate.parse("2026-10-31");assertThat(read.list(day,day.plusDays(1),"",20,false).at("/items/0/sliceSeconds").asInt()).isEqualTo(18);
+        var day=LocalDate.parse("2026-10-31");assertThat(read.list(day,day.plusDays(1),"",20,false,false).at("/items/0/sliceSeconds").asInt()).isEqualTo(18);
     }
 }
