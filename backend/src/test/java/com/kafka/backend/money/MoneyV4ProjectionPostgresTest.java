@@ -15,6 +15,49 @@ import static org.assertj.core.api.Assertions.*;
 class MoneyV4ProjectionPostgresTest {
     private final MoneyUnifiedBookkeepingPostgresTest fixture=new MoneyUnifiedBookkeepingPostgresTest();
 
+    @Test void consumptionDaysUsesTheCanonicalSignedProjectionAndTracksCoverage() {
+        fixture.check(e -> {
+            var owner = MoneyPostgresIntegrationTest.OWNER;
+            var db = e.db();
+            var debit = fixture.account(e, AccountRole.SPENDING);
+            var credit = fixture.account(e, AccountRole.SPENDING);
+            var tracking = new MoneyMeaningService(db, () -> owner, JsonMapper.builder().build());
+            long version = ((Number) tracking.tracking().get("version")).longValue();
+            tracking.saveTracking(new MoneyMeaningService.TrackingInput(List.of(debit.id()), List.of(), version));
+            var date = LocalDate.parse("2026-09-26");
+            var start = date.atStartOfDay(java.time.ZoneId.of("Asia/Seoul")).toInstant();
+            db.update("update money_tracking_selections set effective_at=? where user_id=? and kind='EXPENSE'",
+                Timestamp.from(start), owner);
+            var spend = e.product().save(null, new MoneyProductService.Entry(TransactionType.EXPENSE,
+                debit.id(), null, new BigDecimal("18400"), start, "합성 소비", null, null, false, null, null));
+            e.product().save(null, new MoneyProductService.Entry(TransactionType.REFUND,
+                null, credit.id(), new BigDecimal("7200"), start.plusSeconds(86400), "합성 환불", null, null, false, spend.id(), null));
+            e.product().save(null, new MoneyProductService.Entry(TransactionType.TRANSFER,
+                debit.id(), credit.id(), new BigDecimal("80000"), start.plusSeconds(5), "합성 이체", null, null, false, null, null));
+            e.product().save(null, new MoneyProductService.Entry(TransactionType.EXPENSE,
+                debit.id(), null, new BigDecimal("62000"), start.plusSeconds(6), "합성 제외", null, null, true, null, null));
+
+            var reads = new MoneyV4ReadService(new NamedParameterJdbcTemplate(db), () -> owner);
+            var range = reads.consumptionDays(date.minusDays(1), date.plusDays(2));
+            assertThat(range.currency()).isEqualTo("KRW");
+            assertThat(range.days()).extracting(MoneyV4ReadService.ConsumptionDay::coverage)
+                .containsExactly(MoneyV4ReadService.Coverage.UNKNOWN, MoneyV4ReadService.Coverage.AVAILABLE,
+                    MoneyV4ReadService.Coverage.AVAILABLE, MoneyV4ReadService.Coverage.AVAILABLE);
+            assertThat(range.days().get(1).categories()).singleElement().satisfies(slice -> {
+                assertThat(slice.amount()).isEqualByComparingTo("18400");
+                assertThat(slice.categoryId()).isNull();
+            });
+            assertThat(range.days().get(2).categories()).singleElement().satisfies(slice ->
+                assertThat(slice.amount()).isEqualByComparingTo("-7200"));
+            assertThat(range.days().get(3).categories()).isEmpty();
+            var net = range.days().stream().flatMap(day -> day.categories().stream())
+                .map(MoneyV4ReadService.Slice::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+            assertThat(net).isEqualByComparingTo(reads.summary(date.minusDays(1), date.plusDays(2), "KRW", null).consumption());
+            assertThatThrownBy(() -> reads.consumptionDays(date, date.plusDays(14)))
+                .isInstanceOf(com.kafka.backend.common.InvalidRequestException.class);
+        });
+    }
+
     @Test void historicalPreviewIsReversibleAndApprovalBindsTheReviewedValues(){
         fixture.check(e->{
             var db=e.db();var owner=MoneyPostgresIntegrationTest.OWNER;var mapper=JsonMapper.builder().build();

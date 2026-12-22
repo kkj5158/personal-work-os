@@ -91,6 +91,7 @@ function Empty({
 function Timeline({
   state,
   profile,
+  embedded,
   register,
   manage,
   activate,
@@ -100,6 +101,7 @@ function Timeline({
 }: {
   state: State;
   profile: Profile;
+  embedded?: boolean;
   register: (fn: Guard) => void;
   manage: (edit?: boolean) => Promise<void>;
   activate: (id: string) => void;
@@ -108,6 +110,7 @@ function Timeline({
   notify: (message: string) => void;
 }) {
   const scope = useLogScope();
+  const Content = embedded ? "div" : "main";
   const privateJournal = scope === "blog" || state.sharedJournal;
   const threads = useDietThreads();
   const [crossPost, setCrossPost] = useState(false);
@@ -729,7 +732,7 @@ function Timeline({
           <Icon name="plus" />
         </button>
       </header>
-      <main className="center-shell">
+      <Content className="center-shell">
         <div className={privateJournal ? "page-header blog-header" : "page-header"}>
           <h1 title={profile.handle}>
             {view === "profile"
@@ -1196,7 +1199,7 @@ function Timeline({
             </section>
           )}
         </div>
-      </main>
+      </Content>
       <nav className="mobile-nav" aria-label="모바일 탐색">
         <button
           aria-label="내 피드"
@@ -1428,13 +1431,17 @@ function Settings({
   );
 }
 
-export default function LogApp({ scope = "blog" }: { scope?: LogScope }) {
+type LogPresentation = { embedded?: boolean; requireSharedJournal?: boolean };
+
+export default function LogApp({ scope = "blog", embedded = scope === "diet", requireSharedJournal = false }:
+  LogPresentation & { scope?: LogScope }) {
+  const surface = <LogSurface key={scope} embedded={embedded} requireSharedJournal={requireSharedJournal}/>;
   return <LogScopeContext.Provider value={scope}>
-    {scope === "diet" ? <DietThreadsProvider><LogSurface key={scope}/></DietThreadsProvider> : <LogSurface key={scope}/>}
+    {scope === "diet" ? <DietThreadsProvider>{surface}</DietThreadsProvider> : surface}
   </LogScopeContext.Provider>;
 }
 
-function LogSurface() {
+function LogSurface({ embedded, requireSharedJournal }: LogPresentation) {
   const scope = useLogScope();
   const [state, setState] = useState<State | null>(null),
     [error, setError] = useState(""),
@@ -1470,6 +1477,16 @@ function LogSurface() {
       const raw = await loadState(scope);
       if (seq !== generation.current || (owner.current === raw.ownerId &&
         (raw.profileOrderRevision ?? 0) < visibleOrderRevision.current)) return;
+      if (requireSharedJournal && raw.sharedJournal !== true) {
+        setState(null);
+        setSettings(false);
+        setManager(null);
+        guard.current = null;
+        visibleProfile.current = undefined;
+        visibleSharedJournal.current = false;
+        setError("공용 LOG가 활성화되지 않아 이 화면에서 기록을 열 수 없습니다.");
+        return;
+      }
       const deepLink = raw.sharedJournal && !deepLinkRead.current
         ? new URLSearchParams(window.location.search).get("profileId")
         : null;
@@ -1498,7 +1515,7 @@ function LogSurface() {
     } catch (e) {
       if (seq === generation.current) setError(errorText(e));
     }
-  }, [notify, scope]);
+  }, [notify, scope, requireSharedJournal]);
   useEffect(() => {
     const timer = setTimeout(() => void refresh(), 0);
     const sync = () => void refresh();
@@ -1580,7 +1597,8 @@ function LogSurface() {
         // server preference, or retain the last acknowledged state offline.
         try {
           const next = await loadState(scope);
-          if (current() && next.ownerId === ownerId) confirmed.current = webLogSelection(next);
+          if (current() && next.ownerId === ownerId && (!requireSharedJournal || next.sharedJournal))
+            confirmed.current = webLogSelection(next);
         } catch {
           // The next foreground refresh reconciles with the server.
         }
@@ -1612,8 +1630,9 @@ function LogSurface() {
     setSettings(true);
   }
   const profile = selectedProfile(state);
+  const Content = embedded ? "div" : "main";
   return (
-    <div className={scope === "diet" ? "pos-log page pos-log-embedded" : "pos-log page"}>
+    <div className={embedded ? "pos-log page pos-log-embedded" : "pos-log page"}>
       <LogSymbols />
       {error && (
         <div className="error-banner" role="alert">
@@ -1633,6 +1652,7 @@ function LogSurface() {
           key={`${state.ownerId}:${profile.id}:${epoch}:${Boolean(state.sharedJournal)}`}
           state={state}
           profile={profile}
+          embedded={embedded}
           register={register}
           manage={manage}
           activate={(id) => void activate(id).catch((failure) => notify(errorText(failure)))}
@@ -1666,7 +1686,7 @@ function LogSurface() {
                 <Icon name="plus" />
               </button>
             </header>
-            <main className="center-shell">
+            <Content className="center-shell">
               <div className="page-header">
                 <h1>LOG</h1>
                 <button
@@ -1689,7 +1709,7 @@ function LogSurface() {
                   ＋ 새 프로필 추가
                 </button>
               </div>
-            </main>
+            </Content>
           </>
         )
       )}
