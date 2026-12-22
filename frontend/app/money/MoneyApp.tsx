@@ -1,4 +1,5 @@
 "use client";
+import {UNIFIED,type ReviewCounts} from "@/lib/money/unified";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -159,9 +160,7 @@ export default function MoneyApp() {
     }
   };
   const reviewWithoutPanel = section === "review" && query.get("ai") !== "transfers";
-  const [inboxCount, setInboxCount] = useState<number | undefined>(undefined);
-  const bridgeStatus = useMoneyData<{reviewCount: number}>(reviewWithoutPanel ? null : '/connection-status', {autoRefresh:false});
-  const reviewCount = reviewWithoutPanel ? inboxCount : bridgeStatus.data?.reviewCount;
+  const reviewCount = useMoneyData<ReviewCounts>(UNIFIED+"/review/counts").data?.total;
   // Bookkeeping and the dedicated transfer workflow retain their existing detail panels.
   const workbench = ["bookkeeping","workbench"].includes(section) || section === "review" && !reviewWithoutPanel;
   const [classificationTab] = useMoneyViewState("classification-tab",()=>"categories");
@@ -365,7 +364,7 @@ export default function MoneyApp() {
               {section === "bookkeeping" && <BookkeepingView {...props}/>}{" "}
               {section === "workbench" && <BookkeepingView {...props} mode="workbench" />}
               {section === "analysis" && <section className="money-card money-analysis-boundary"><h2>통계 / AI 분석</h2><p>기간 비교 · 장기 추이 · 소비 패턴 · AI 인사이트</p><p className="money-muted">월간 가계부는 해당 월의 거래 관리에 집중합니다. 장기 통계와 AI 분석의 상세 기능은 후속 기획에서 제공합니다.</p><button onClick={()=>navigate('/money/bookkeeping')}>월간 가계부로 이동</button></section>}
-              {section === "review" && <ReviewView {...props} onPendingCount={setInboxCount} />}{" "}
+              {section === "review" && <ReviewView {...props} />}{" "}
               {section === "classification" && <Classification {...props} />}
               {section === "settings" && <SettingsView />}
             </>

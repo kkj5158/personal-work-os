@@ -8,7 +8,7 @@ import {moneyAmount} from '@/lib/money/accounts';
 import {UNIFIED} from '@/lib/money/unified';
 import {ACCOUNT_LEDGER,categoryEligible,ledgerDisplayType,ledgerTypes,type LedgerRow,type LedgerOperation} from '@/lib/money/accountLedger';
 import {baseDirection,type BaseDirection} from '@/lib/money/categorySemantics';
-import type {BookCategoryFilter,LoanFilter} from '@/lib/money/monthly';
+import type {BookCategoryFilter,LoanFilter,ProvisionalFilter} from '@/lib/money/monthly';
 import {reviewLedgerHref} from '@/lib/money/reviewWorkflow';
 import {processingPath} from '@/lib/money/processing';
 import {resourceKey} from '@/lib/money/cache';
@@ -41,6 +41,7 @@ type TablePage = {
 };
 type LedgerProps = Props & {
  slice:Slice|null;
+ provisional?:ProvisionalFilter|null;
  repayment:LoanFilter|null;
  accountIds:string[]|null;
  onAccounts:(ids:string[]|null)=>void;
@@ -137,7 +138,7 @@ function RowMemo({row,book}:{row:TableRow;book:BookRow}) {
 }
 
 export function UnifiedLedger(p:LedgerProps) {
- const {slice,repayment,accountIds}=p;
+ const {slice,provisional,repayment,accountIds}=p;
  const categories=useLedgerCategories(true),decisions=useFinancialDecisions(),cache=useMoneyCache(),coordinator=useMoneyRows();
  const incoming=useSearchParams(),deepLink=incoming.get('transactionId');
  const [search,setSearch]=useMoneyViewState('unified-search-false',()=>incoming.get('search')??'');
@@ -175,13 +176,17 @@ export function UnifiedLedger(p:LedgerProps) {
  const scopeKey=slice?slice.kind+':'+slice.categoryId:'';
  const [sliceDirection,setSliceDirection]=useState<{key:string;value:Direction}>({key:'',value:'ALL'});
  const activeDirection=repayment?'ALL':slice?(sliceDirection.key===scopeKey?sliceDirection.value:'ALL'):direction;
- const query=new URLSearchParams({from:p.period.from,to:p.period.to,search,limit:String(pageSize)});
+ const query=new URLSearchParams({from:p.period.from,to:p.period.to,limit:String(pageSize)});
+ if(!provisional)query.set('search',search);
  if(accountIds!==null)query.set('accountIds',[...accountIds].sort().join(',')||'none');
  if(repayment){
   query.set('type','LOAN_PAYMENT');
   query.set('bookkeepingScope','true');
   if(repayment.part)query.set('repaymentPart',repayment.part);
   else query.set('repaymentGroup',repayment.loanId??'unlinked');
+ }else if(provisional){
+  query.set('bucket',provisional.bucket);
+  query.set('currency','KRW');
  }else{
   if(slice){
    query.set('bucket',slice.kind==='INCOME'?'I':slice.kind==='EXPENSE'?'E':slice.kind);
@@ -213,7 +218,7 @@ export function UnifiedLedger(p:LedgerProps) {
  },[offset,pageKey,result.data,result.loading]);
  const detail=drawer??(deepLink&&dismissed!==deepLink?{id:deepLink,advanced:false}:null);
  const rows=result.data?.items??[], total=result.data?.total;
- const activeLabel=repayment?.label??slice?.label;
+ const activeLabel=repayment?.label??provisional?.label??slice?.label;
  function reset(){
   if(activeLabel)p.onClear();
   setDirection('ALL');setCategoryIds(null);setUncategorized(false);setAmountRange({min:'',max:''});setSearch('');setOffset(0);
@@ -224,11 +229,11 @@ export function UnifiedLedger(p:LedgerProps) {
   setDrawer(null);setDismissed(id);p.select({kind:'transaction',value:transaction});
  }
  function open(id:string,advanced=false){if(p.changeContext?.()!==false)setDrawer({id,advanced});}
- return <section className="money-unified-ledger" data-scope={repayment?'repayment':slice?'slice':'all'} aria-label={repayment?'대출상환 거래':'통합 거래표'} tabIndex={-1} ref={heading}>
+ return <section className="money-unified-ledger" data-scope={repayment?'repayment':provisional?'provisional':slice?'slice':'all'} aria-label={repayment?'대출상환 거래':'통합 거래표'} tabIndex={-1} ref={heading}>
   <header className="money-unified-toolbar">
    <h2>통합 거래표 {total!=null&&<small>{total.toLocaleString('ko-KR')}건</small>}</h2>
    <div className="money-unified-actions">
-    <label className="money-unified-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label={repayment?'대출상환 거래 검색':'거래 검색'} placeholder="거래 검색" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    {!provisional&&<label className="money-unified-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label={repayment?'대출상환 거래 검색':'거래 검색'} placeholder="거래 검색" value={search} onChange={e=>setSearch(e.target.value)}/></label>}
     <button type="button" aria-label="거래 필터" aria-expanded={filterOpen} onClick={()=>setFilterOpen(!filterOpen)}><SlidersHorizontal size={15} aria-hidden="true"/> 필터</button>
     {!repayment&&<button type="button" className="money-primary" onClick={()=>p.select({kind:'transaction',value:null})}><Plus size={16} aria-hidden="true"/> 거래 추가</button>}
     {!repayment&&<details className="money-unified-overflow"><summary aria-label="통합 거래표 더보기"><Ellipsis size={18}/></summary><div>
@@ -240,7 +245,7 @@ export function UnifiedLedger(p:LedgerProps) {
   {filterOpen&&<div className="money-unified-filters">
    <fieldset className="money-unified-account-filter"><legend>{repayment?'상환 조회 계좌':'기간 집계 및 거래표 계좌'}</legend>
     <GroupedAccountFilter accounts={p.accounts} value={accountIds} onChange={p.onAccounts}/></fieldset>
-   {!repayment&&<div className="money-filter-rows">{!slice&&<CategoryFilters categories={p.categories} value={categoryIds} onChange={setCategoryIds}/>}
+   {!repayment&&!provisional&&<div className="money-filter-rows">{!slice&&<CategoryFilters categories={p.categories} value={categoryIds} onChange={setCategoryIds}/>}
     <label>최소 금액<input type="number" min="0" value={amountRange.min} onChange={e=>setAmountRange({...amountRange,min:e.target.value})}/></label>
     <label>최대 금액<input type="number" min="0" value={amountRange.max} onChange={e=>setAmountRange({...amountRange,max:e.target.value})}/></label>
    </div>}
@@ -253,7 +258,7 @@ export function UnifiedLedger(p:LedgerProps) {
   <LoadState loading={result.loading} error={result.error||error} hideLastChecked/>
   {result.error&&path&&<button type="button" onClick={()=>cache.expire(resourceKey(path))}>다시 조회</button>}
   <div className="money-unified-surface">
-   {!repayment&&<div className="money-unified-tabs"><div role="group" aria-label={slice?'현재 구성 범위별 건수':'금융 유형별 거래'}>
+   {!repayment&&!provisional&&<div className="money-unified-tabs"><div role="group" aria-label={slice?'현재 구성 범위별 건수':'금융 유형별 거래'}>
     {directions.map(([key,label])=><button key={key} type="button" aria-pressed={key===activeDirection} onClick={()=>slice?setSliceDirection({key:scopeKey,value:key}):setDirection(key)}>{label}
      {result.data?.directionCounts&&<small>{result.data.directionCounts[key].toLocaleString('ko-KR')}</small>}</button>)}
    </div><label><input type="checkbox" role="switch" checked={slice?slice.categoryId==='uncategorized':uncategorized}

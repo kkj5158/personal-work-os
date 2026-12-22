@@ -87,7 +87,7 @@ export function Bookkeeping(p: Props & { mode?: "monthly" | "workbench" }) {
       <LoadState error={tracking.error} loading={tracking.loading} hideLastChecked/>
       {mode==="monthly"&&monthFilter?.kind==="STOCK"?<StockLedger key={monthFilter.accountId+monthFilter.asOf} {...p} filter={monthFilter}/>:
        mode==="monthly"&&installmentFilter?<InstallmentLedger key={JSON.stringify([installmentFilter,p.period,accountScope])} {...p} scope={accountScope} filter={installmentFilter}/>:
-       mode==="monthly"?<UnifiedLedger {...p} slice={slice} repayment={loanFilter} scroll={ledgerScroll}
+       mode==="monthly"?<UnifiedLedger {...p} slice={slice} provisional={monthFilter?.kind==="PROVISIONAL"?monthFilter:null} repayment={loanFilter} scroll={ledgerScroll}
         accountIds={loanFilter?loanAccounts:accountScope} onAccounts={ids=>loanFilter?setDrilldownAccounts({ids}):setUnifiedAccounts(ids)} onClear={()=>selectMonthFilter(null)}/>:
        tab==="cancelled"?<CancellationHistory accounts={p.accounts} categories={p.categories}/>:<BookkeepingList
         key={`${mode}:${kind}:${p.period.from}:${p.period.to}`}

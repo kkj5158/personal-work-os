@@ -34,6 +34,11 @@ public class MoneyBookkeepingWorkspaceController {
         return workspace.contributions(from,to,bucket,category,accountIds,search,limit,offset);
     }
 
+    @GetMapping("/api/money/bookkeeping/unified/review/counts")
+    public Map<String,Object> reviewCounts() {
+        return workspace.reviewCounts();
+    }
+
     @GetMapping("/api/money/bookkeeping/unified/review")
     public Map<String,Object> review(@RequestParam Lane lane,@RequestParam(defaultValue="25") int limit,
             @RequestParam(defaultValue="0") int offset) {

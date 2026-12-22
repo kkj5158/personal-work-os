@@ -433,9 +433,9 @@ public class MoneyService {
     /** Canonical statement admission; caller holds the owner lock and exact approved row snapshot.
      * No synthetic notification, balance checkpoint, owner title/category or loan allocation is created.
      */
-    UUID recordStatementCash(UUID rowId) { return recordStatementCash(rowId,false); }
-    UUID recordHistoricalStatementCash(UUID rowId) { return recordStatementCash(rowId,true); }
-    private UUID recordStatementCash(UUID rowId,boolean historical) {
+    UUID recordStatementCash(UUID rowId) { return recordStatementCash(rowId,false,true); }
+    UUID recordHistoricalStatementCash(UUID rowId) { return recordStatementCash(rowId,true,true); }
+    private UUID recordStatementCash(UUID rowId,boolean historical,boolean standalone) {
         var row=found(db.queryForList("select r.*,s.currency from money_statement_rows r join money_bank_statements s on s.user_id=r.user_id and s.id=r.statement_id where r.user_id=? and r.id=? for update of r",owner(),rowId));
         UUID account=(UUID)row.get("account_id");require(!account(account).archived(),"Statement account is archived");
         require(!Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from money_statement_effects where user_id=? and account_id=? and cash_key=?)",Boolean.class,owner(),account,row.get("cash_key"))),"Statement cash movement is already represented");
@@ -444,6 +444,12 @@ public class MoneyService {
         if(historical&&"DAY".equals(row.get("time_precision")))db.update("update money_transactions set occurrence_precision='DAY',occurred_at=? where user_id=? and id=?",Timestamp.from(MoneyOccurrencePrecision.endOfDay(((Timestamp)row.get("occurred_at")).toInstant())),owner(),id);
         protectUnresolvedJobs(id);
         db.update("insert into money_statement_effects(user_id,account_id,cash_key,transaction_id,row_id) values(?,?,?,?,?)",owner(),account,row.get("cash_key"),id,rowId);
+        if(standalone){
+            var fact=transaction(id);
+            var direction=MoneyFinancialEvidence.simpleDirection(fact);
+            if(direction!=null && MoneyObservedDirectionService.statementVerified(db,owner(),fact,direction))
+                MoneyObservedDirectionService.publishNew(db,owner(),fact);
+        }
         db.update("insert into money_meaning_audit(id,user_id,subject_id,action,previous_value,next_value) values(gen_random_uuid(),?,?,'STATEMENT_CASH_ADMITTED','{}'::jsonb,cast(? as jsonb))",owner(),id,json.writeValueAsString(Map.of("rowId",rowId,"cashKey",row.get("cash_key"),"confidence","BANK_CONFIRMED_CASH","meaning","UNRESOLVED")));
         return id;
     }
@@ -453,7 +459,7 @@ public class MoneyService {
         require(!a.get("account_id").equals(b.get("account_id"))&&!a.get("direction").equals(b.get("direction"))&&((BigDecimal)a.get("amount")).compareTo((BigDecimal)b.get("amount"))==0,"OPPOSITE_OWNED_BANK_CASH_REQUIRED");
         // DAY uses a day-end ordering boundary, not an invented bank second.
         if("DAY".equals(b.get("time_precision"))){var swap=a;a=b;b=swap;}
-        UUID id=recordHistoricalStatementCash((UUID)a.get("id"));
+        UUID id=recordStatementCash((UUID)a.get("id"),true,false);
         require(!account((UUID)b.get("account_id")).archived(),"Statement account is archived");
         var debit="OUT".equals(a.get("direction"))?a:b;var credit=debit==a?b:a;
         db.update("update money_transactions set type='TRANSFER',meaning_state='CONFIRMED',from_account_id=?,to_account_id=? where user_id=? and id=?",debit.get("account_id"),credit.get("account_id"),owner(),id);
@@ -468,6 +474,20 @@ public class MoneyService {
             if(!MoneyApprovedRuleGuard.current(db,json,owner(),ruleId,version,id))continue;
             db.update("update money_transactions t set category_id=r.category_id,title=coalesce(t.title,r.title_default),memo=coalesce(t.memo,r.memo_default) from money_category_rules r where t.user_id=? and t.id=? and t.category_id is null and r.user_id=t.user_id and r.id=? and r.version=?",owner(),id,ruleId,version);break;
         }
+    }
+    void applyConfirmedBookkeepingRules(UUID id) {
+        var facts=db.queryForList("""
+            select t.type from money_transactions t
+            where t.user_id=? and t.id=? and t.meaning_state='CONFIRMED'
+              and t.type in ('INCOME','EXPENSE') and not t.excluded and t.merged_into is null and t.category_id is null
+              and not exists(select 1 from money_classification_state c where c.user_id=t.user_id
+                  and c.transaction_id=t.id and c.direct_protected)
+              and not exists(select 1 from money_bookkeeping_overrides b where b.user_id=t.user_id
+                  and b.transaction_id=t.id and b.slot=0 and jsonb_exists(b.overrides,'categoryId'))
+            """,String.class,owner(),id);
+        if(facts.isEmpty())return;
+        if("EXPENSE".equals(facts.getFirst()))applyCategoryRule(id);
+        applyMeaningRules(id);
     }
     void applyMeaningRules(UUID id) { new MoneyMeaningService(db,users,json).applyFuture(id); }
     private List<TransactionSource> sources(UUID id) {

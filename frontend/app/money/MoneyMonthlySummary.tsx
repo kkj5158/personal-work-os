@@ -3,7 +3,7 @@ import {categoryChartColor} from "@/lib/money/categoryChartColor";
 import { useRef,useState } from "react";
 import {ArrowDownLeft,ArrowUpRight,Landmark,PiggyBank,Coins,ChevronLeft,ChevronRight,SlidersHorizontal} from "lucide-react";
 import { categoryTotals } from "@/lib/money/categories";
-import { donutSectors,v4Path,type V4Summary,loanRepaymentPath,repaymentWon,type LoanRepaymentSummary,type RepaymentPart,type MonthlyFilter } from "@/lib/money/monthly";
+import { donutSectors,v4Path,type V4Summary,loanRepaymentPath,repaymentWon,type LoanRepaymentSummary,type RepaymentPart,type MonthlyFilter,type ProvisionalFilter } from "@/lib/money/monthly";
 import {balanceEvidenceLabels,stockAmount,stockCoverage,stockMemberEvidence,stockTotal,stockWon,compositionPath,compositionPreferencePath,type CompositionPreference,type IncomeComposition,type StatisticalBalances,type StatisticalGroup} from "@/lib/money/monthly";
 import type { ReactNode } from "react";
 import type { MeaningKind } from "@/lib/money/meaning";
@@ -99,19 +99,33 @@ export function MoneyMonthlySummary({from,to,categories,scope,loanAccounts,filte
   const total=group?stockTotal(group):null;
   return {formatted:total==null?(group?"확인 필요":"—"):stockWon(total),note:balanceNote(group)};
  }
+ const pendingLabels={
+  PROVISIONAL_IN:"확인 대기 입금",
+  PROVISIONAL_OUT:"확인 대기 출금",
+ };
+ const pendingBuckets:ProvisionalFilter["bucket"][]=["PROVISIONAL_IN","PROVISIONAL_OUT"];
  const kpis=[
-  {label:"실제 소득",icon:ArrowDownLeft,tone:"income",value:data?.actualIncome,provisional:data?.provisionalIncome,provisionalLabel:"확인 대기 입금"},
-  {label:"전체 지출",icon:ArrowUpRight,tone:"expense",value:data?.totalExpense,note:"일반 소비와 대출상환",provisional:data?.provisionalExpense,provisionalLabel:"확인 대기 출금"},
+  {label:"실제 소득",icon:ArrowDownLeft,tone:"income",value:data?.actualIncome},
+  {label:"전체 지출",icon:ArrowUpRight,tone:"expense",value:data?.totalExpense,note:"일반 소비와 대출상환"},
   {label:"대출상환",icon:Landmark,tone:"loan",formatted:loanTotal==null?"—":won(loanTotal),className:"money-month-loan",note:"추적 지출 계좌의 확정 상환액"},
   {label:"저축 잔액",icon:PiggyBank,tone:"saving",...stockKpi(balance.data?.savings)},
   {label:"적금 잔액",icon:Coins,tone:"installment",...stockKpi(balance.data?.installment)},
  ];
  function card(index:number,chart:ReactNode){
   const kpi=kpis[index],Icon=kpi.icon;
+  const bucket=pendingBuckets[index];
+  const pending=bucket?data?.composition.find(row=>row.bucket===bucket):undefined;
+  const label=bucket?pendingLabels[bucket]:undefined;
+  const selected=filter?.kind==="PROVISIONAL"&&filter.bucket===bucket;
   return <article key={kpi.label} className={"money-month-card"+(kpi.tone==="loan"?" money-month-loan":"")} data-tone={kpi.tone}>
     <div className="money-month-kpi"><h3><Icon size={17} aria-hidden="true"/>{kpi.label}</h3>
      <strong>{kpi.formatted??(kpi.value==null?"—":won(kpi.value))}</strong>
-     <small>{kpi.provisional? kpi.provisionalLabel+" "+won(kpi.provisional)+" 제외":kpi.note??"확정 수입 기준"}</small>
+     {bucket&&label&&data
+      ?<button type="button" className="money-month-pending" aria-pressed={selected} disabled={!pending?.count&&!selected}
+       onClick={()=>onFilter(selected?null:{kind:"PROVISIONAL",bucket,label})}>
+       {label} {pending?.count??0}건 · {won(pending?.amount??0)}
+      </button>
+      :<small>{kpi.note??"확정 수입 기준"}</small>}
     </div>
     {!compact&&chart}
   </article>;

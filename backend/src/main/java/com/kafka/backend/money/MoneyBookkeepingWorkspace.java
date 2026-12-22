@@ -22,7 +22,7 @@ public class MoneyBookkeepingWorkspace {
     public record Filter(LocalDate from, LocalDate to, String search, String accountIds, String categoryIds,
             String baseDirection, Boolean uncategorized, String currency, BigDecimal minAmount, BigDecimal maxAmount,
             Integer limit, Integer offset, Boolean allPeriods) {}
-    public enum SliceBucket { I, E, FAMILY_SUPPORT }
+    public enum SliceBucket { I, E, FAMILY_SUPPORT, PROVISIONAL_IN, PROVISIONAL_OUT }
     public record TablePage(List<Map<String,Object>> items, long total, BigDecimal filteredAmount,
             String currency, Map<String,Long> directionCounts) {}
     public enum Lane { UNRESOLVED, FOLLOWUP, FAILED }
@@ -147,7 +147,8 @@ public class MoneyBookkeepingWorkspace {
         require(!Boolean.TRUE.equals(f.allPeriods()) && f.from()!=null && f.to()!=null
                 && !f.to().isBefore(f.from()) && ChronoUnit.DAYS.between(f.from(),f.to())<=366,
                 "조회 기간은 1일부터 367일까지 선택하세요.");
-        require(bucket==null ? category==null : category!=null && !category.isBlank(), "구성 분류를 확인하세요.");
+        boolean provisional=bucket==SliceBucket.PROVISIONAL_IN || bucket==SliceBucket.PROVISIONAL_OUT;
+        require(bucket==null || provisional ? category==null : category!=null && !category.isBlank(), "구성 분류를 확인하세요.");
         if(f.baseDirection()!=null) require(Set.of("INCOME","EXPENSE","TRANSFER").contains(f.baseDirection()), "입금·출금·이체 중 선택하세요.");
         String currency=bucket!=null && f.currency()==null ? "KRW" : f.currency();
         require(currency==null || currency.matches("[A-Z]{3}"), "통화 코드를 확인하세요.");
@@ -166,8 +167,8 @@ public class MoneyBookkeepingWorkspace {
             sql=new StringBuilder(MoneyV4ReadService.facts).append("""
                     , members as (
                       select id, amount, assigned_category from contributions where bucket=:bucket
-                    """).append(MoneyV4ReadService.accountScope(f.accountIds(),params))
-                    .append(MoneyV4ReadService.categoryScope(category,params));
+                    """).append(MoneyV4ReadService.accountScope(f.accountIds(),params));
+            if(!provisional) sql.append(MoneyV4ReadService.categoryScope(category,params));
             if(bucket==SliceBucket.FAMILY_SUPPORT) {
                 sql.append(" and exists(select 1 from money_composition_preferences where user_id=:owner and include_family_support)");
             }
@@ -269,6 +270,20 @@ public class MoneyBookkeepingWorkspace {
             row.remove("user_id");
             row.replaceAll((key,value)->value instanceof Timestamp t?t.toInstant():value);
         }
+    }
+
+    public Map<String,Object> reviewCounts() {
+        UUID owner=users.getCurrentUserId();
+        var raw=MoneyGateZeroReview.counts(db,owner);
+        String relation="("+MoneyOwnerFinancialDecision.RELATION+")";
+        var fact=db.queryForMap("select count(*) filter(where "+relation+"='NONE' and t.meaning_state='UNRESOLVED') as unresolved,"
+                +" count(*) filter(where "+relation+"<>'NONE') as followup"+ACTIVE,owner);
+        long unresolved=number(fact,"unresolved"),followup=number(fact,"followup");
+        long pending=number(raw,"PENDING_NOTIFICATION"),failed=number(raw,"FAILED_NOTIFICATION");
+        // Linked notifications are absent from the Gate 0 counts. Financial lanes are mutually exclusive.
+        return Map.of("total",pending+failed+unresolved+followup,"lanes",Map.of(
+                "UNRESOLVED",unresolved,"FOLLOWUP",followup,"PENDING",pending,"FAILED",failed,
+                "DEFERRED",number(raw,"DEFERRED"),"COMPLETED",number(raw,"COMPLETED")));
     }
 
     public Map<String,Object> review(Lane lane,int limit,int offset) {

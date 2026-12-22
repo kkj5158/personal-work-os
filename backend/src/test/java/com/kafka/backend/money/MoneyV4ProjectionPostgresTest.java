@@ -58,6 +58,52 @@ class MoneyV4ProjectionPostgresTest {
         });
     }
 
+    @Test void pendingCardAndLedgerUseIdenticalScopeAndAmounts() {
+        fixture.check(e -> {
+            var db=e.db();
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var primary=fixture.account(e,AccountRole.SPENDING);
+            var secondary=fixture.account(e,AccountRole.SPENDING);
+            var first=fixture.tx(e,primary.id(),true,100,true);
+            var second=fixture.tx(e,primary.id(),true,200,true);
+            var outside=fixture.tx(e,secondary.id(),true,300,true);
+            fixture.tx(e,primary.id(),true,900,true); // An unresolved row without observed direction.
+            db.update("update money_transactions set observed_direction='EXPENSE' where id in (?,?,?)",
+                    first.id(),second.id(),outside.id());
+
+            var tracking=new MoneyMeaningService(db,()->owner,JsonMapper.builder().build());
+            tracking.saveTracking(new MoneyMeaningService.TrackingInput(List.of(primary.id(),secondary.id()),List.of(),0L));
+            MoneyWebPostgresTest.seedSeptemberTracking(db);
+
+            var date=LocalDate.parse("2026-09-26");
+            var reads=new MoneyV4ReadService(new NamedParameterJdbcTemplate(db),()->owner);
+            var mapper=JsonMapper.builder().build();
+            var manager=new org.springframework.jdbc.datasource.DataSourceTransactionManager(db.getDataSource());
+            var commands=new MoneyCommandService(db,mapper,manager);
+            var ledger=new MoneyAccountLedgerService(db,()->owner,mapper,e.money(),e.unified(),e.web(),commands,manager);
+            var workspace=new MoneyBookkeepingWorkspace(db,()->owner,ledger,null,e.money(),reads);
+            var bucket=MoneyBookkeepingWorkspace.SliceBucket.PROVISIONAL_OUT;
+            var scope=primary.id().toString();
+            var filter=new MoneyBookkeepingWorkspace.Filter(date,date,null,scope,null,null,false,"KRW",null,null,1,0,false);
+            var next=new MoneyBookkeepingWorkspace.Filter(date,date,null,scope,null,null,false,"KRW",null,null,1,1,false);
+            var metrics=reads.summary(date,date,"KRW",scope);
+            var page=workspace.table(filter,bucket,null);
+            var secondPage=workspace.table(next,bucket,null);
+            assertThat(page.total()).isEqualTo(2);
+            assertThat(page.filteredAmount()).isEqualByComparingTo(metrics.provisionalExpense());
+            assertThat(page.filteredAmount()).isEqualByComparingTo("300");
+            assertThat(List.of(page.items().getFirst().get("id"),secondPage.items().getFirst().get("id")))
+                    .containsExactlyInAnyOrder(first.id(),second.id());
+            assertThat(workspace.reviewCounts()).containsEntry("total",4L);
+
+            var changed=e.unified().edit(first.id(),fixture.edit(first,"TYPE","EXPENSE"));
+            assertThat(changed).containsEntry("status","APPLIED");
+            assertThat(workspace.table(filter,bucket,null).total()).isEqualTo(1);
+            assertThat(workspace.table(filter,bucket,null).filteredAmount()).isEqualByComparingTo("200");
+            assertThat(reads.summary(date,date,"KRW",scope).consumption()).isEqualByComparingTo("100");
+        });
+    }
+
     @Test void historicalPreviewIsReversibleAndApprovalBindsTheReviewedValues(){
         fixture.check(e->{
             var db=e.db();var owner=MoneyPostgresIntegrationTest.OWNER;var mapper=JsonMapper.builder().build();
