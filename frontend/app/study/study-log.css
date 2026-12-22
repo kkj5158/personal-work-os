@@ -209,4 +209,12 @@
 @container (max-width: 470px) {
   .study-log-flow .study-log-totals button { padding: 6px; font-size: 11px; min-height: 72px; }
   .study-log-tools { gap: 3px; }
+  .study-log-flow > .study-log-heading .study-log-tools {
+    display: grid;
+    grid-template-columns: auto minmax(0, 156px) auto auto;
+  }
+  .study-log-flow > .study-log-heading .study-log-tools input[type=date] {
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
 }
