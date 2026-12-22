@@ -341,6 +341,25 @@ public class MoneyService {
     UUID recordReviewTransactionId(TransactionInput input) {
         return recordTransactionId(input,true);
     }
+
+    static void requireArchivedSavingsRoute(MoneyAccount gateway, MoneyAccount savings) {
+        require(!gateway.archived() && gateway.role()==AccountRole.SAVINGS_GATEWAY
+                && "KAKAO".equals(gateway.provider()) && "KAKAO".equals(savings.provider())
+                && savings.archived() && !savings.includeInAssets()
+                && savings.role()==AccountRole.PURPOSE_SAVINGS && gateway.id().equals(savings.fundingAccountId()),
+                "ARCHIVED_KAKAO_SAVINGS_FUNDING_ROUTE_REQUIRED");
+    }
+
+    /** The statement reconciliation batch has already proved the route and original RAW. */
+    UUID recordArchivedSavingsStatementTransfer(TransactionInput input, UUID gatewayId, UUID savingsId) {
+        require(input.type()==TransactionType.TRANSFER && "KRW".equals(input.currency())
+                && input.sources().size()==1
+                && (gatewayId.equals(input.fromAccountId()) && savingsId.equals(input.toAccountId())
+                    || savingsId.equals(input.fromAccountId()) && gatewayId.equals(input.toAccountId())),
+                "EXACT_ARCHIVED_SAVINGS_TRANSFER_REQUIRED");
+        requireArchivedSavingsRoute(account(gatewayId),account(savingsId));
+        return recordTransactionId(input,true,savingsId);
+    }
     /** Cash admission and unresolved meaning must be committed together; no semantic rules run here. */
     UUID recordUnresolvedTransactionId(TransactionInput input) {
         UUID id=recordReviewTransactionId(input);
@@ -349,6 +368,10 @@ public class MoneyService {
         return id;
     }
     private UUID recordTransactionId(TransactionInput input,boolean admissionOnly) {
+        return recordTransactionId(input,admissionOnly,null);
+    }
+
+    private UUID recordTransactionId(TransactionInput input,boolean admissionOnly,UUID provedArchivedSavings) {
         require(input != null && input.type()!=null && input.occurredAt()!=null, "Type and occurredAt are required");
         if(admissionOnly)currencyAmount(input.amount(),input.currency());else amount(input.amount());
         require(input.currency()!=null && input.currency().matches("[A-Z]{3}"), "Currency must be a three-letter code");
@@ -375,7 +398,15 @@ public class MoneyService {
         var lockArgs=new ArrayList<Object>();Collections.addAll(lockArgs,owner(),from,owner(),to);lockArgs.addAll(sourceArgs);
         var locked=db.queryForList("select r.id,(select archived from money_accounts where user_id=? and id=?) as from_archived,(select archived from money_accounts where user_id=? and id=?) as to_archived from money_raw_notifications r where r.user_id=? and r.id in ("+sourceSlots+") order by r.id for update of r",lockArgs.toArray());
         if(locked.size()!=seen.size())throw new ResourceNotFoundException("Money record not found");
-        var accountStatus=locked.getFirst();for(var side:List.of("from","to"))if((side.equals("from")?from:to)!=null){if(accountStatus.get(side+"_archived")==null)throw new ResourceNotFoundException("Money record not found");require(!Boolean.TRUE.equals(accountStatus.get(side+"_archived")),side.equals("from")?"Source account is archived":"Destination account is archived");}
+        var accountStatus=locked.getFirst();
+        for (String side:List.of("from","to")) {
+            UUID endpoint=side.equals("from")?from:to;
+            if (endpoint==null) continue;
+            Object archived=accountStatus.get(side+"_archived");
+            if (archived==null) throw new ResourceNotFoundException("Money record not found");
+            require(!Boolean.TRUE.equals(archived) || endpoint.equals(provedArchivedSavings),
+                    side.equals("from")?"Source account is archived":"Destination account is archived");
+        }
         var sourceAttempts=db.query("select * from money_parse_attempts where user_id=? and raw_event_id in ("+sourceSlots+")",this::attemptRow,sourceArgs.toArray());
         for (var source: input.sources()) {
             if (source.parseAttemptId()!=null) {

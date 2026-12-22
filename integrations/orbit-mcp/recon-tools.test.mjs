@@ -35,6 +35,15 @@ test('native replay and atomic multi-account plans retain explicit source and ex
  assert.throws(()=>validateMoney('money_recon_intake_start',{accountId:id,provider:'KAKAO',format:'NATIVE_JSON',sha256:'c'.repeat(64),byteLength:1000,password:'private'}));
 });
 
+test('archived Kakao savings uses the existing closed reconciliation preview and execute contracts',()=>{
+ const item={rowId:id,action:'REGISTER_ARCHIVED_SAVINGS_TRANSFER',rawId:id,rawVersion:2,otherAccountId:id,
+  expectedVersion:2,reason:'Bank and archived pocket evidence'};
+ validateMoney('money_recon_batch_preview',{runId:id,items:[item]});
+ for(const extra of [{amount:9},{archived:false},{includeInAssets:true},{confirmed:true}]){
+  assert.throws(()=>validateMoney('money_recon_batch_preview',{runId:id,items:[{...item,...extra}]}));
+ }
+});
+
 test('bounded pre-opening closeout is a separate closed command and preserves ordinary 50-row cap',()=>{
  const operation={action:'HISTORY_CASH',rowId:id,reason:'original bank evidence'};
  validateMoney('money_recon_remaining_preview',{statementIds:[id],operations:Array(400).fill(operation)});

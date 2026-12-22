@@ -166,6 +166,165 @@ class MoneyStatementReconciliationPostgresTest {
 
  @Test void statementCashCannotBeRewrittenThroughExistingManualEdit(){UUID s=statement();var p=preview(s,item(row(s),"REGISTER_CASH",null,null));assertThat(execute(p,UUID.randomUUID())).containsEntry("status","APPLIED");UUID id=f.db.queryForObject("select id from money_transactions",UUID.class);var old=f.money.transaction(id);assertThatThrownBy(()->f.product.save(id,new MoneyProductService.Entry(old.type(),old.fromAccountId(),old.toAccountId(),old.amount().add(BigDecimal.ONE),old.occurredAt(),old.counterpartyText(),null,null,false,null,old.version(),null))).hasMessageContaining("STATEMENT_CASH_IDENTITY_IMMUTABLE");assertThat(f.money.transaction(id).amount()).isEqualByComparingTo("80000");assertThat(MoneyStatementProtection.sources(f.db,f.owner,id)).hasSize(1);}
 
+ private record ArchivedSavingsFixture(UUID statement, UUID savings, List<Item> items) {}
+
+ private ArchivedSavingsFixture archivedSavingsFixture() {
+  f.db.update("update money_accounts set provider='KAKAO',role='SAVINGS_GATEWAY',suffix='9910' where id=?",f.account);
+  var pocket=f.money.createAccount(new AccountInput("KAKAO","Synthetic pocket",AccountRole.PURPOSE_SAVINGS,
+      null,"1820",null,null,f.account,false,true));
+  var other=f.money.createAccount(new AccountInput("IBK","Synthetic other bank",AccountRole.SPENDING,null,"7021"));
+  var base=Instant.parse("2026-11-10T17:03:35Z");
+  f.product.checkpoint(f.account,new MoneyProductService.Checkpoint(new BigDecimal("15000"),
+      base.minusSeconds(60),"Synthetic Gateway opening",f.money.account(f.account).version()));
+  f.product.checkpoint(pocket.id(),new MoneyProductService.Checkpoint(BigDecimal.ZERO,
+      base.minusSeconds(60),"Synthetic pocket opening",pocket.version()));
+  var savings=f.money.archiveAccount(pocket.id(),new ArchiveAccount(f.money.account(pocket.id()).version(),true));
+
+  int[] signed={-15000,2500,-2500,5000,-5000,12500,-12500};
+  int[] after={0,2500,0,5000,0,12500,0};
+  var internal=Set.of(0,2,3,5);
+  var rawIds=new LinkedHashMap<Integer,UUID>();
+  var bankRows=new ArrayList<Map<String,Object>>();
+  UUID closingTransfer=null;
+  String pocketHint="합성적금(1820)",gatewayHint="입출금통장(9910)";
+  for(int i=0;i<signed.length;i++){
+   Instant at=base.plusSeconds(i*20);
+   int movement=signed[i];
+   bankRows.add(Map.of("rowHash",Integer.toString(i+1).repeat(64),"occurredAt",at.toString(),"precision","SECOND",
+      "outflow",Math.max(0,-movement),"inflow",Math.max(0,movement),"balanceAfter",after[i],
+      "sourceSheet",0,"sourceRow",i+1,"description",internal.contains(i)?pocketHint:"synthetic other bank"));
+   if(internal.contains(i)){
+    String route=movement<0?gatewayHint+" → "+pocketHint:pocketHint+" → "+gatewayHint;
+    var notification=VerifiedMoneyFixtures.raw("KAKAO",(movement<0?"출금 ":"입금 ")+Math.abs(movement)+"원",
+        route+" 잔액 "+after[i]+"원",at.plusSeconds(2));
+    var raw=f.money.ingest(VerifiedMoneyFixtures.payload(notification)).notification();
+    f.money.process(raw.id(),VerifiedMoneyFixtures.parser(notification));
+    f.money.finishProcessing(raw.id(),ProcessingState.REVIEW_REQUIRED,"OWNER_DECISION");
+    rawIds.put(i+1,raw.id());
+   }else if(i==signed.length-1){
+    var notification=VerifiedMoneyFixtures.raw("KAKAO","출금 "+Math.abs(movement)+"원",
+        gatewayHint+" → 합성외부 잔액 0원",at.plusSeconds(2));
+    var raw=f.money.ingest(VerifiedMoneyFixtures.payload(notification)).notification();
+    f.money.process(raw.id(),VerifiedMoneyFixtures.parser(notification));
+    var source=f.money.attempts(raw.id()).getLast();
+    closingTransfer=f.money.recordReviewTransactionId(new TransactionInput(TransactionType.TRANSFER,f.account,
+        other.id(),BigDecimal.valueOf(Math.abs(movement)),"KRW",at,"Synthetic other bank",
+        List.of(new TransactionSource(raw.id(),source.id(),SourceRelationship.PRIMARY,Map.of()))));
+   }else {
+    f.product.save(null,new MoneyProductService.Entry(TransactionType.TRANSFER,
+        movement<0?f.account:other.id(),movement<0?other.id():f.account,BigDecimal.valueOf(Math.abs(movement)),
+        at,"Synthetic outside transfer",null,null,false,null,null,null));
+   }
+  }
+  byte[] source=f.json.writeValueAsBytes(Map.of("formatVersion","BANK_NATIVE_REPLAY_V1","provider","KAKAO",
+      "sourceFileSha256","d".repeat(64),"accountSuffix","9910","openingBalance",15000,"closingBalance",0,
+      "rows",List.copyOf(bankRows.reversed())));
+  var upload=(Map<?,?>)service.intake(new Intake(f.account,"KAKAO","NATIVE_JSON",MoneyStatementParser.hash(source),source.length));
+  UUID uploadId=(UUID)upload.get("uploadId");
+  service.chunk(new Chunk(uploadId,0,Base64.getEncoder().encodeToString(source)));
+  UUID statement=(UUID)((Map<?,?>)((Map<?,?>)service.complete(new Complete(uploadId))).get("statement")).get("id");
+  var closingRow=f.db.queryForMap("select * from money_statement_rows where statement_id=? and native_source_row=?",
+      statement,signed.length);
+  MoneyStatementClock.link(f.db,f.json,f.owner,closingTransfer,closingRow,UUID.randomUUID());
+  var items=new ArrayList<Item>();
+  for(var entry:rawIds.entrySet()){
+   UUID row=f.db.queryForObject("select id from money_statement_rows where statement_id=? and native_source_row=?",
+       UUID.class,statement,entry.getKey());
+   UUID raw=entry.getValue();
+   items.add(new Item(row,MoneyArchivedSavingsReconciliation.ACTION,null,null,savings.version(),"Synthetic archived pocket route",
+       null,null,null,null,null,null,null,raw,null,savings.id(),f.money.notification(raw).processingVersion()));
+  }
+  return new ArchivedSavingsFixture(statement,savings.id(),items);
+ }
+
+ @Test void postsFourArchivedSavingsTransfersWithExactBankClocksAndCompensatesAsOneBatch() {
+  var fixture=archivedSavingsFixture();
+  var savings=f.money.account(fixture.savings());
+  UUID run=run(fixture.statement());
+  assertThatThrownBy(()->service.preview(new Preview(run,fixture.items(),false)))
+      .hasMessageContaining("EXACT_NATIVE_SOURCE_ATTESTATION_REQUIRED");
+  var plan=(Map<String,Object>)service.preview(new Preview(run,fixture.items(),true));
+  assertThat(facts()).isEqualTo(3);
+  assertThat(fixture.items()).allSatisfy(item ->
+      assertThat(f.money.notification(item.rawId()).state()).isEqualTo(ProcessingState.REVIEW_REQUIRED));
+  var cutoffs=(List<Map<String,Object>>)plan.get("archivedSavingsGatewayCutoffs");
+  assertThat(cutoffs.stream().map(row->((BigDecimal)row.get("ledgerBalance")).intValue()).toList())
+      .containsExactly(0,0,5000,12500);
+  var before=(Map<?,?>)plan.get("statisticsBefore");
+  var after=(Map<?,?>)plan.get("statisticsAfter");
+  for(String field:List.of("income","consumption","savings","assets")){
+   assertThat((BigDecimal)after.get(field)).isEqualByComparingTo((BigDecimal)before.get(field));
+  }
+  for(var balance:(List<Map<String,Object>>)plan.get("balances")){
+   assertThat((BigDecimal)balance.get("cashMovementDelta")).isEqualByComparingTo("0");
+   assertThat((BigDecimal)balance.get("delta")).isEqualByComparingTo("0");
+  }
+  UUID request=UUID.randomUUID();
+  var result=execute(plan,request);
+  assertThat(result).containsEntry("status","APPLIED");
+  assertThat(execute(plan,request)).isEqualTo(result);
+  assertThat(facts()).isEqualTo(7);
+  assertThat(f.money.account(fixture.savings())).isEqualTo(savings);
+  assertThat(savings.archived()).isTrue();
+  assertThat(savings.includeInAssets()).isFalse();
+  var receipts=(List<Map<String,Object>>)((Map<?,?>)result.get("result")).get("items");
+  var undo=new ArrayList<Item>();
+  for(int i=0;i<fixture.items().size();i++){
+   var item=fixture.items().get(i);
+   var receipt=receipts.get(i);
+   var transaction=f.money.transaction(UUID.fromString(receipt.get("transactionId").toString()));
+   assertThat(transaction.type()).isEqualTo(TransactionType.TRANSFER);
+   assertThat(transaction.meaningState()).isEqualTo("CONFIRMED");
+   assertThat(transaction.fromAccountId()).isEqualTo(i<2?f.account:fixture.savings());
+   assertThat(transaction.toAccountId()).isEqualTo(i<2?fixture.savings():f.account);
+   assertThat(transaction.occurredAt()).isEqualTo(cutoffs.get(i).get("bankOccurredAt"));
+   assertThat(transaction.sources()).extracting(TransactionSource::rawEventId).containsExactly(item.rawId());
+   assertThat(f.money.notification(item.rawId()).state()).isEqualTo(ProcessingState.PROCESSED);
+   assertThat((Map<String,Object>)service.details(item.rowId())).containsEntry("status","BOOKED_CONFIRMED");
+   UUID change=UUID.fromString(receipt.get("changeId").toString());
+   undo.add(item(item.rowId(),"UNDO_CHANGE",change,transaction.version()));
+  }
+  assertThatThrownBy(()->preview(fixture.statement(),fixture.items().toArray(Item[]::new)))
+      .hasMessageContaining("NEW_GATEWAY_CASH_AFTER_ANCHOR_REQUIRED");
+  assertThatThrownBy(()->preview(fixture.statement(),undo.getFirst()))
+      .hasMessageContaining("ARCHIVED_SAVINGS_UNDO_REQUIRES_COMPLETE_ORIGINAL_BATCH");
+  assertThat(execute(preview(fixture.statement(),undo.toArray(Item[]::new)),UUID.randomUUID()))
+      .containsEntry("status","APPLIED");
+  assertThat(f.db.queryForObject("select count(*) from money_transactions where not excluded",Long.class)).isEqualTo(3);
+  assertThat(f.db.queryForObject("select count(*) from money_statement_effects",Long.class)).isEqualTo(4);
+  assertThat(f.money.account(fixture.savings())).isEqualTo(savings);
+ }
+
+ @Test void archivedSavingsRejectsPartialBatchesUnrelatedRoutesAndHeldSources() {
+  var fixture=archivedSavingsFixture();
+  UUID run=run(fixture.statement());
+  assertThatThrownBy(()->service.preview(new Preview(run,fixture.items().subList(0,3),true)))
+      .hasMessageContaining("ARCHIVED_SAVINGS_BATCH_MUST_BE_CASH_NEUTRAL");
+  f.db.update("update money_accounts set suffix='1821' where id=?",fixture.savings());
+  assertThatThrownBy(()->service.preview(new Preview(run(fixture.statement()),fixture.items(),true)))
+      .hasMessageContaining("BANK_AND_RAW_ARCHIVED_SAVINGS_IDENTITY_REQUIRED");
+  f.db.update("update money_accounts set suffix='1820' where id=?",fixture.savings());
+  f.db.update("update money_raw_notifications set review_deferred=true where id=?",fixture.items().getFirst().rawId());
+  assertThatThrownBy(()->service.preview(new Preview(run(fixture.statement()),fixture.items(),true)))
+      .hasMessageContaining("NEW_GATEWAY_CASH_AFTER_ANCHOR_REQUIRED");
+  assertThat(facts()).isEqualTo(3);
+ }
+
+ @Test void archivedSavingsFailsClosedOnStaleOwnerStateAndUnexplainedBankBalance() {
+  var fixture=archivedSavingsFixture();
+  var plan=(Map<String,Object>)service.preview(new Preview(run(fixture.statement()),fixture.items(),true));
+  f.db.update("update money_accounts set include_in_assets=true,version=version+1 where id=?",fixture.savings());
+  var result=execute(plan,UUID.randomUUID());
+  assertThat(result).containsEntry("status","NOT_APPLIED");
+  assertThat(result.get("result").toString()).contains("PREVIEW_STALE");
+  f.db.update("update money_accounts set include_in_assets=false,version=version-1 where id=?",fixture.savings());
+  f.db.update("update money_balance_checkpoints set amount=amount+1 where account_id=?",f.account);
+  assertThatThrownBy(()->service.preview(new Preview(run(fixture.statement()),fixture.items(),true)))
+      .hasMessageContaining("ARCHIVED_SAVINGS_GATEWAY_ROW_BALANCE_MISMATCH");
+  assertThat(facts()).isEqualTo(3);
+  assertThat(f.db.queryForObject("select count(*) from money_statement_effects",Long.class)).isZero();
+ }
+
  @Test void canonicalTransferMergeKeepsStatementClaimOnSurvivingFact(){UUID s=statement();assertThat(execute(preview(s,item(row(s),"REGISTER_CASH",null,null)),UUID.randomUUID())).containsEntry("status","APPLIED");UUID original=f.db.queryForObject("select id from money_transactions",UUID.class);var other=f.money.createAccount(new AccountInput("KAKAO","Synthetic transfer receiving",AccountRole.SAVINGS_GATEWAY,null,null));var inbound=f.product.save(null,new MoneyProductService.Entry(TransactionType.INCOME,null,other.id(),new BigDecimal("80000"),Instant.parse("2026-11-10T17:03:35Z"),"synthetic transfer",null,null,false,null,null,null));var financial=new MoneyFinancialService(f.db,()->f.owner,f.money,f.product,f.web,f.json);var unified=new MoneyUnifiedBookkeepingService(f.db,()->f.owner,f.json,f.money,f.product,f.web,financial,f.commands);var merged=unified.edit(inbound.id(),new MoneyUnifiedBookkeepingService.Edit(UUID.randomUUID(),inbound.version(),"LINK_TRANSFER",null,original,0L,null,null,null,null,null,null,null,null,null,"Exact synthetic transfer pair",null));assertThat(merged).containsEntry("status","APPLIED");assertThat(f.db.queryForObject("select transaction_id from money_statement_effects",UUID.class)).isEqualTo(inbound.id());assertThat((Map<String,Object>)service.details(row(s))).containsEntry("status","BOOKED_CONFIRMED");assertThat(f.db.queryForObject("select count(*) from money_transactions where not excluded",Long.class)).isEqualTo(1);}
 
  @Test void postPeriodCashChangeInvalidatesCurrentBalancePreview(){UUID s=statement();var other=f.money.createAccount(new AccountInput("KAKAO","Synthetic post-period receiving",AccountRole.SAVINGS_GATEWAY,null,null));var p=preview(s,item(row(s),"REGISTER_CASH",null,null));f.product.save(null,new MoneyProductService.Entry(TransactionType.TRANSFER,f.account,other.id(),BigDecimal.TEN,Instant.now().minusSeconds(60),"outside statement period",null,null,false,null,null,null));assertThat(execute(p,UUID.randomUUID())).containsEntry("status","NOT_APPLIED");assertThat(f.db.queryForObject("select count(*) from money_statement_effects",Long.class)).isZero();}
