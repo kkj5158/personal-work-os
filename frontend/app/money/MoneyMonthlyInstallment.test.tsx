@@ -10,7 +10,8 @@ import type {Props} from './MoneyWebViews';
 const {registerHooks}=nodeModule as unknown as {registerHooks:(hooks:{load:(url:string,context:unknown,next:(url:string,context:unknown)=>unknown)=>unknown})=>unknown};
 registerHooks({load(url,context,next){if(url.endsWith('.css'))return {format:'module',source:'export {};',shortCircuit:true};return next(url,context);}});
 const accounts=['source','installment'].map(id=>({id,displayName:id,archived:false,version:0,provider:'CASH',role:'CASH'}) as Account);
-const props={accounts,categories:[],ready:true,period:{preset:'month',from:'2026-11-01',to:'2026-11-30'},select:()=>{},navigate:()=>{}} as Props;
+const incomeCategories=[{id:'earned',name:'근로소득',kind:'INCOME',parentId:null},{id:'salary',name:'급여',kind:'INCOME',parentId:'earned'}] as Props['categories'];
+const props={accounts,categories:incomeCategories,ready:true,period:{preset:'month',from:'2026-11-01',to:'2026-11-30'},select:()=>{},navigate:()=>{}} as Props;
 test('five V4 axes preserve tracked scope and drill into the loan and savings ledgers',async()=>{
  const dom=new JSDOM('<div id="root"></div>',{url:'https://test.example/money/bookkeeping'});
  Object.assign(globalThis,{React,self:dom.window,window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement,HTMLInputElement:dom.window.HTMLInputElement,Element:dom.window.Element,Node:dom.window.Node,IS_REACT_ACT_ENVIRONMENT:true});
@@ -67,7 +68,7 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
    const zero=q.get('from')==='2027-01-01'||q.get('accountIds')!=='source';
    if(q.get('from')==='2026-12-01'){await decemberRead;throw Error('월간 합계 테스트 실패');}
    if(q.get('from')==='2027-01-01')return {actualIncome:0,consumption:-50000,totalExpense:-50000,loanRepayment:0,composition:[{bucket:'E',categoryId:null,amount:-50000,count:2}]} as T;
-   return {actualIncome:100,consumption:100,provisionalIncome:11,provisionalExpense:17,totalExpense:zero?100:142100,loanRepayment:zero?0:142000,savingsIn:5100,savingsOut:900,savingsMovement:6000,savingsNet:4200,composition:[]} as T;
+   return {actualIncome:100,consumption:100,provisionalIncome:11,provisionalExpense:17,totalExpense:zero?100:142100,loanRepayment:zero?0:142000,savingsIn:5100,savingsOut:900,savingsMovement:6000,savingsNet:4200,composition:[{bucket:"I",categoryId:null,amount:40,count:1},{bucket:"I",categoryId:"salary",amount:60,count:1}]} as T;
   }
   if(path.startsWith('/v4/contributions?')){const matching=q.get('search')?rows.filter(r=>r.title.includes(q.get('search')!)):rows,offset=Number(q.get('offset'));return {items:matching.slice(offset,offset+50),total:matching.length,filteredAmount:matching.length*100,totals:{amount:5100,count:51,analyticsUnavailable:false,unknownHistoryCount:0,currencies:['KRW'],composition:[{accountId:'installment',label:'purpose installment',amount:5100,count:51}]}} as T;}
   if(path.includes('category-groups')||path==='/loans')return [] as T;
@@ -99,6 +100,14 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   assert.match(document.querySelector('.money-month-cards')!.textContent!,/확인 대기 출금 17원 제외/);
   assert.ok(paths.some(p=>p.startsWith('/v4/summary?')&&p.includes('accountIds=source')));
   assert.ok(paths.some(p=>p.includes('/loan-repayments?')&&p.includes('accountIds=source')));
+  const incomeLegend=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>('[data-tone="income"] .money-month-legend button')].find(button=>button.textContent?.startsWith(label))!;
+  await act(()=>incomeLegend("미분류").click());await tick();
+  assert.ok(incomeLegend("근로소득"),"미분류 선택 이후 소득 구성의 다른 분류를 선택할 수 있습니다.");
+  await act(()=>incomeLegend("근로소득").click());await tick();
+  assert.ok(incomeLegend("급여"),"실제 하위 분류가 있는 그룹만 탐색합니다.");
+  await act(()=>incomeLegend("급여").click());await tick();
+  await act(()=>document.querySelector<HTMLButtonElement>('.money-unified-chip button')!.click());await tick();
+  assert.ok(incomeLegend("미분류"),"구성 필터 해제 시 최상위 범례로 돌아갑니다.");
   const loan=[...document.querySelectorAll('.money-month-donut')].find(n=>n.querySelector('h3')?.textContent==='대출상환 구성')!;
   assert.equal(loan.querySelector('.money-month-center strong')?.textContent,'142,000원');
   assert.equal(loan.querySelector('[aria-label="대출상환 보기"] button')?.getAttribute('aria-pressed'),'true');

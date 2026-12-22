@@ -121,7 +121,7 @@ export function MoneyMonthlySummary({from,to,categories,scope,loanAccounts,filte
  {([["INCOME","I"],["EXPENSE","E"]] as const).map(([kind,bucket],index)=>{
   const contributions=data?.composition.filter(row=>row.bucket===bucket)??[];
   const groups=categoryTotals(categories.filter(c=>c.kind===kind),contributions);
-  const root=groups.find(g=>g.id===roots[kind]);
+  const root=filter?.kind===kind?groups.find(g=>g.id===roots[kind] && (g.id===filter.categoryId || g.children.some(child=>child.id===filter.categoryId))):undefined;
   const rows:Segment[]=(root?root.children:groups).map((row,index)=>({...row,color:row.id==="uncategorized"?"#eba339":categoryChartColor(row.id,categories,COLORS[index%COLORS.length])}));
   const support=kind==="INCOME"&&income.data?.includeFamilySupport;
   if(support&&!root)income.data?.composition.filter(row=>row.bucket==="FAMILY_SUPPORT"&&row.categoryId).forEach((row,index)=>{
@@ -139,7 +139,7 @@ export function MoneyMonthlySummary({from,to,categories,scope,loanAccounts,filte
    selected={filter?.kind===kind?filter.categoryId:filter?.kind==="FAMILY_SUPPORT"&&kind==="INCOME"?"family:"+filter.categoryId:undefined}
    onBack={root?()=>{if(onFilter(null))setRoots(old=>({...old,[kind]:undefined}));}:undefined} onSelect={row=>{
     if(row.id.startsWith("family:")){onFilter({kind:"FAMILY_SUPPORT",categoryId:row.id.slice(7),label:row.label});return;}
-    if(onFilter({kind,categoryId:row.id,label:row.label})&&!root&&groups.find(g=>g.id===row.id)?.children.some(c=>!c.id.startsWith("direct:")))setRoots(old=>({...old,[kind]:row.id}));
+    if(onFilter({kind,categoryId:row.id,label:row.label})&&!root&&groups.find(g=>g.id===row.id)?.children.some(c=>c.id!==row.id&&!c.id.startsWith("direct:")))setRoots(old=>({...old,[kind]:row.id}));
    }}/>);
  })}
  {card(2,<Donut title="대출상환 구성" caption="선택 계좌" total={loanCompositionTotal==null?undefined:Number(loanCompositionTotal)} totalLabel={loanCompositionTotal==null?undefined:repaymentWon(loanCompositionTotal)} rows={loanRows} loading={loan.loading} error={loan.error} empty="이 기간에 확정된 대출상환이 없습니다."
