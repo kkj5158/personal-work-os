@@ -54,6 +54,7 @@ type Props = {
   repliesOnly?: boolean;
   maxImages?: number;
   maxImageBytes?: number;
+  preserveInlineEditOn?: (target: EventTarget | null) => boolean;
 };
 
 export function ReplyCard({
@@ -382,6 +383,7 @@ export function LogPost({
   repliesOnly = false,
   maxImages,
   maxImageBytes,
+  preserveInlineEditOn,
 }: Props) {
   const scope = useLogScope();
   const [editing, setEditing] = useState(false),
@@ -511,7 +513,7 @@ export function LogPost({
   useEffect(() => {
     if (!editing) return;
     const outside = (event: PointerEvent) => {
-      if (event.button !== 0 || busy || picking.current || attachments.blocked)
+      if (event.button !== 0 || busy || picking.current || attachments.blocked || preserveInlineEditOn?.(event.target))
         return;
       if (editor.current && !editor.current.contains(event.target as Node))
         void currentSave.current();
@@ -520,7 +522,7 @@ export function LogPost({
     // the actual pointer target instead of treating internal focus loss as save.
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [editing, busy, attachments]);
+  }, [editing, busy, attachments, preserveInlineEditOn]);
   async function edit() {
     if (busy || editing || !(await beforeChange())) return;
     version.current = p.revision;
@@ -683,6 +685,7 @@ export function LogPost({
                 if (
                   e.relatedTarget !== null &&
                   !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                  !preserveInlineEditOn?.(e.relatedTarget) &&
                   !picking.current &&
                   !uploading &&
                   !busy
