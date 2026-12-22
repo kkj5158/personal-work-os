@@ -2,6 +2,26 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { closeTab, closeOtherTabs, closeTabsToRight, duplicateTab, selectTab, toggleTabPin, EMPTY_TABS, personalOsTitle, reorderTabs, restoreTabs, TAB_STORAGE_KEY, tabTarget, visitTab } from "./globalTabs";
 
+test("STUDY menu routes restore in both personal and sample modes", () => {
+  const menus = ["today", "workbooks", "history", "materials", "coach"];
+  const routes = menus.flatMap(tab => [`/study?tab=${tab}`, `/study?demo=1&tab=${tab}`]);
+  const state = routes.reduce((tabs, route) => visitTab(tabs, route, true), EMPTY_TABS);
+  assert.deepEqual(restoreTabs(JSON.stringify(state)), state);
+  assert.deepEqual(state.tabs.map(tab => tab.route), routes);
+  assert.ok(state.tabs.every(tab => tab.system === "STUDY"));
+  assert.equal(tabTarget("/study?tab=unknown")?.route, "/study");
+});
+
+test("opening sample materials leaves the original study tab and detail context available", () => {
+  const history = visitTab(EMPTY_TABS, "/study?tab=history&demo=1");
+  const materials = visitTab(history, "/study?tab=materials&demo=1", true);
+  const detail = visitTab(materials, "/study?tab=workbooks&demo=1&date=2026-12-23&version=2&part=required&mode=document&doc=answer");
+  const restored = restoreTabs(JSON.stringify(detail));
+  assert.equal(restored.tabs[0].route, "/study?demo=1&tab=history");
+  assert.equal(restored.tabs[1].route, "/study?date=2026-12-23&demo=1&doc=answer&mode=document&part=required&tab=workbooks&version=2");
+  assert.equal(visitTab(restored, "/study?tab=workbooks&demo=1").tabs[1].route, "/study?demo=1&tab=workbooks");
+});
+
 test("Calendar timetable deep links survive shell restoration without storing document content",()=>{
   const id="10000000-0000-4000-8000-000000000001";
   const state=visitTab(EMPTY_TABS,`/calendar?tab=timetable&timetable=${id}&view=week&mode=plan&content=private`);
