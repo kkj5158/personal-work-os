@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState, useEffect, type MouseEvent } from "react";
-import { BriefcaseBusiness, BookOpen, GraduationCap, Heart, Wallet, Utensils, Home, LayoutGrid, PanelsTopLeft, X, Settings2 } from "lucide-react";
+import { BriefcaseBusiness, BookOpen, GraduationCap, Heart, Wallet, Utensils, Home, LayoutGrid, X, Settings2 } from "lucide-react";
 import { INITIAL_SPACE_DEFAULTS, SPACES, SYSTEMS, resolveSpaceEntry, routeNavigation, systemDestination, type SpaceDefaults, type SpaceHistory } from "@/lib/spaceNavigation";
 import type { TabSystem } from "@/lib/globalTabs";
 import { useGlobalTabs } from "./GlobalTabs";
@@ -70,8 +70,8 @@ function SpaceDefaultsSettings({ onBack, onClose }: { onBack: () => void; onClos
   </div>;
 }
 
-export function SpaceNavigation({ pathname, history, tabsVisible, onToggleTabs }: {
-  pathname: string; history: SpaceHistory; tabsVisible: boolean; onToggleTabs: () => void;
+export function SpaceNavigation({ pathname, history }: {
+  pathname: string; history: SpaceHistory;
 }) {
   const shell = useGlobalTabs();
   const current = routeNavigation(pathname);
@@ -119,7 +119,6 @@ export function SpaceNavigation({ pathname, history, tabsVisible, onToggleTabs }
         </NavigationMenu> : <strong className="pos-single-system">{current.displayName}</strong>}
       </>}
       <div className="pos-header-actions">
-        {current?.spaceId !== "work" && <button type="button" className="pos-tabs-toggle" aria-label="저장된 전역 탭" aria-expanded={tabsVisible} onClick={onToggleTabs}><PanelsTopLeft size={17}/></button>}
         <NavigationMenu label="Space 전환" className="pos-space-select" options={spaceOptions} onNavigate={go}><LayoutGrid size={16}/><span>Space 전환</span></NavigationMenu>
       </div>
     </header>
