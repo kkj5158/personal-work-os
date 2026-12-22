@@ -64,9 +64,13 @@ public class MoneyWebService {
     jsonb_build_object('title',coalesce(t.title,coalesce(f.display_name,t.counterparty_text,'외부')||' → '||coalesce(d.display_name,t.counterparty_text,'외부')),
       'memo',t.memo,'categoryId',t.category_id,'amount',t.amount,'accountId',coalesce(t.from_account_id,t.to_account_id),
       'counterpartyText',t.counterparty_text,'occurredAt',t.occurred_at,'excluded',false)::text as source,
-    case when jsonb_exists(b.overrides,'title') then b.overrides->>'title' else coalesce(rp.defaults->>'title',t.title,coalesce(f.display_name,t.counterparty_text,'외부')||' → '||coalesce(d.display_name,t.counterparty_text,'외부')) end as title,
+    coalesce(nullif(btrim(b.overrides->>'title'),''),nullif(btrim(rp.defaults->>'title'),''),nullif(btrim(t.title),''),
+      coalesce(f.display_name,nullif(btrim(t.counterparty_text),''),'외부')||' → '||coalesce(d.display_name,nullif(btrim(t.counterparty_text),''),'외부')) as title,
     case when jsonb_exists(b.overrides,'memo') then b.overrides->>'memo' else coalesce(rp.defaults->>'memo',t.memo) end as memo,
     %s as "categoryId",
+    case when original.id is not null then case when jsonb_exists(ob.overrides,'categoryId')
+      then (ob.overrides->>'categoryId')::uuid else coalesce((op.defaults->>'categoryId')::uuid,original.category_id) end
+    end as "originalCategoryId",
     %s as amount,
     case when jsonb_exists(b.overrides,'accountId') then (b.overrides->>'accountId')::uuid else coalesce(t.from_account_id,t.to_account_id) end as "accountId",
     case when jsonb_exists(b.overrides,'counterpartyText') then b.overrides->>'counterpartyText' else t.counterparty_text end as "counterpartyText",
@@ -74,7 +78,7 @@ public class MoneyWebService {
     coalesce((b.overrides->>'excluded')::boolean,false) as excluded,t.refund_of as "refundOf"
    from money_transactions t
    left join money_transactions original on original.user_id=t.user_id and original.id=t.refund_of
-   left join money_bookkeeping_overrides ob on ob.user_id=t.user_id and ob.transaction_id=original.id
+   left join money_bookkeeping_overrides ob on ob.user_id=t.user_id and ob.transaction_id=original.id and ob.slot=0
    left join money_rule_projections op on op.user_id=t.user_id and op.transaction_id=original.id
    left join money_rule_projections rp on rp.user_id=t.user_id and rp.transaction_id=t.id
    left join money_classification_state cs on cs.user_id=t.user_id and cs.transaction_id=t.id
@@ -91,6 +95,8 @@ public class MoneyWebService {
  private static final String BOOK_PROJECTION=bookProjection(false,false);
  private static final String V4_METRIC_BOOK=bookProjection(true,true)+") ";
  static final String V4_BOOK=bookProjection(true,false)+") ";
+ static final String TABLE_BOOK = bookProjection(true,false).replace("with effective as", ", effective as")
+     .replace("t.user_id=?", "t.user_id=:owner and t.id in (select id from candidates)") + ") ";
  static final String BOOK_BASE=BOOK_PROJECTION+" and coalesce(f.include_in_statistics,true) and coalesce(d.include_in_statistics,true)) ";
  static final String ACCOUNT_LEDGER_BOOK_BASE=BOOK_PROJECTION+") ";
  static final String TRACKED_BOOK_ACCOUNT="""

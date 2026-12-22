@@ -9,6 +9,7 @@ import {moneyApi as api,type Category} from '@/lib/money/model';
 import {UNIFIED,type UnifiedOutcome} from '@/lib/money/unified';
 import {CategoryPicker} from './MoneyCategoryPicker';
 import {useMoneyCache,useMoneyViewState} from './MoneyDataProvider';
+import {useClassificationUndo} from './MoneyClassificationUndo';
 import {relationLabel} from './MoneyLedgerFinancialType';
 
 type CategoryCommand={
@@ -53,7 +54,8 @@ function remember(owner:string,id:string,command?:CategoryCommand){
 export function ledgerClassificationVersion(row:LedgerRow){return row.classificationVersion??row.book?.classificationVersion??0;}
 function savedCategory(row:LedgerRow){return row.semanticCategoryId??row.book?.categoryId??'';}
 
-export function useLedgerCategories(){
+export function useLedgerCategories(offerUndo=false){
+ const undo=useClassificationUndo();
  const cache=useMoneyCache(),owner=cache.preferenceOwner;
  const [entries,setEntries]=useMoneyViewState<Record<string,CategoryChange>>('ledger-inline-category-changes',()=>({}));
  const active=useRef(new Set<string>()),restored=useRef<string|null>(null);
@@ -96,7 +98,9 @@ export function useLedgerCategories(){
    const receipt=outcome.result?.row as LedgerRow|undefined;
    if(outcome.status!=='APPLIED'||receipt?.id!==id)throw Error('저장 결과를 아직 확인하지 못했습니다.');
    remember(owner,id);
-   put(id,{categoryId,phase:'saved',receipt,previousCategoryId});
+   const eventId=outcome.result?.classification?.eventId;
+   if(offerUndo&&eventId&&prepared.semanticPolicyVersion===undefined)undo.remember([eventId],'카테고리를 저장했습니다.',[id]);
+   put(id,{categoryId,phase:'saved',receipt,previousCategoryId:offerUndo&&eventId?undefined:previousCategoryId});
    refresh();
    return receipt;
   }catch(error){
@@ -133,9 +137,9 @@ export function useLedgerCategories(){
  return {entries,save,saveBook,retry};
 }
 
-export function LedgerCategory({row,categories,disabled,entry,save,retry,onDetails}:{
+export function LedgerCategory({row,categories,disabled,entry,save,retry,onDetails,compact=false}:{
  row:LedgerRow;categories:Category[];disabled:boolean;entry?:CategoryChange;
- save:(row:LedgerRow,category:Category)=>void;retry:(id:string)=>void;onDetails:()=>void;
+ save:(row:LedgerRow,category:Category)=>void;retry:(id:string)=>void;onDetails:()=>void;compact?:boolean;
 }){
  const direction=baseDirection(row);
  const available=categories.filter(category=>(category.kind??'EXPENSE')===direction);
@@ -160,6 +164,7 @@ export function LedgerCategory({row,categories,disabled,entry,save,retry,onDetai
  const previous=options.find(category=>category.id===entry?.previousCategoryId&&!category.semanticCode);
  return <div ref={focus} className="al-category-result">
   <CategoryPicker disabled={disabled} allowUncategorized={false} label={(row.title??'거래')+' 생활 카테고리'}
+   triggerLabel={savedCategory(row)?(compact?available.find(category=>category.id===savedCategory(row))?.name:undefined):'+ 미분류'} triggerClassName={savedCategory(row)?undefined:'money-uncategorized-trigger'}
    value={savedCategory(row)} categories={available} onChange={select}/>
   {entry?.phase==='saving'&&<small role="status">저장 중…</small>}
   {saved&&<small role="status">{entry.receipt?.meaningApplied===false?'카테고리 저장됨 · 금융 반영 대기':'저장됨'}</small>}

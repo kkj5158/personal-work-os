@@ -62,6 +62,7 @@ export type BookRow = BookFields & {
   overrides: Partial<BookFields>;
   source: BookFields;
   refundOf: string | null;
+  originalCategoryId?: string | null;
 };
 export type BookPage = {
   items: BookRow[];

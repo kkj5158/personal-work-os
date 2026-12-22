@@ -9,6 +9,8 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +22,9 @@ public class MoneyBookkeepingWorkspace {
     public record Filter(LocalDate from, LocalDate to, String search, String accountIds, String categoryIds,
             String baseDirection, Boolean uncategorized, String currency, BigDecimal minAmount, BigDecimal maxAmount,
             Integer limit, Integer offset, Boolean allPeriods) {}
+    public enum SliceBucket { I, E, FAMILY_SUPPORT }
+    public record TablePage(List<Map<String,Object>> items, long total, BigDecimal filteredAmount,
+            String currency, Map<String,Long> directionCounts) {}
     public enum Lane { UNRESOLVED, FOLLOWUP, FAILED }
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final String ACTIVE = " from money_transactions t" + MoneyOwnerFinancialDecision.JOIN
@@ -112,6 +117,135 @@ public class MoneyBookkeepingWorkspace {
         return page(cte,where.toString(),args,limit,offset).asMap();
     }
 
+    /** A chart slice supplies membership and contribution. The ledger supplies the edit fields. */
+    public TablePage table(Filter f, SliceBucket bucket, String category) {
+        require(!Boolean.TRUE.equals(f.allPeriods()) && f.from()!=null && f.to()!=null
+                && !f.to().isBefore(f.from()) && ChronoUnit.DAYS.between(f.from(),f.to())<=366,
+                "조회 기간은 1일부터 367일까지 선택하세요.");
+        require(bucket==null ? category==null : category!=null && !category.isBlank(), "구성 분류를 확인하세요.");
+        if(f.baseDirection()!=null) require(Set.of("INCOME","EXPENSE","TRANSFER").contains(f.baseDirection()), "입금·출금·이체 중 선택하세요.");
+        String currency=bucket!=null && f.currency()==null ? "KRW" : f.currency();
+        require(currency==null || currency.matches("[A-Z]{3}"), "통화 코드를 확인하세요.");
+        int limit=f.limit()==null?50:f.limit(), offset=f.offset()==null?0:f.offset();
+        validatePage(limit,offset);
+        MoneyService.text(f.search(),200,false,"검색");
+        MoneyWebRevisionService.amountRange(f.minAmount(),f.maxAmount());
+        var params=new MapSqlParameterSource("owner",users.getCurrentUserId())
+                .addValue("start",Timestamp.from(f.from().atStartOfDay(SEOUL).toInstant()))
+                .addValue("end",Timestamp.from(f.to().plusDays(1).atStartOfDay(SEOUL).toInstant()))
+                .addValue("limit",limit).addValue("offset",offset).addValue("currency",currency);
+        var sql=new StringBuilder("WITH ");
+        String membership="", contribution="null::numeric", chartCategory="null::uuid";
+        if(bucket!=null) {
+            params.addValue("bucket",bucket.name()).addValue("previewAdmission",false);
+            sql=new StringBuilder(MoneyV4ReadService.facts).append("""
+                    , members as (
+                      select id, amount, assigned_category from contributions where bucket=:bucket
+                    """).append(MoneyV4ReadService.accountScope(f.accountIds(),params))
+                    .append(MoneyV4ReadService.categoryScope(category,params));
+            if(bucket==SliceBucket.FAMILY_SUPPORT) {
+                sql.append(" and exists(select 1 from money_composition_preferences where user_id=:owner and include_family_support)");
+            }
+            sql.append("), ");
+            membership=" join members m on m.id=t.id ";
+            contribution="m.amount";
+            chartCategory="m.assigned_category";
+        }
+        // Keep the chart's historical tracking perspective, including the original leg of a refund.
+        sql.append("candidates as (select t.id,t.occurred_at,")
+            .append(MoneyOwnerFinancialDecision.CASH_DIRECTION).append(" as direction,")
+            .append(contribution).append(" as contribution,").append(chartCategory).append(" as chart_category")
+            .append(" from money_transactions t").append(MoneyOwnerFinancialDecision.JOIN).append(membership)
+            .append("""
+                    where t.user_id=:owner and not t.excluded and t.merged_into is null
+                      and t.type not in ('INITIAL_BALANCE','BALANCE_ADJUSTMENT')
+                      and t.occurred_at>=:start and t.occurred_at<:end
+                    """);
+        if(bucket==null) {
+            sql.append(" and (t.meaning_state='CONFIRMED' or (").append(MoneyOwnerFinancialDecision.PROVISIONAL).append("))");
+            if(f.accountIds()!=null) {
+                UUID[] accounts=ids(f.accountIds());
+                if(accounts.length==0) sql.append(" and false");
+                else {
+                    params.addValue("tableAccounts",Arrays.asList(accounts));
+                    sql.append(" and (t.from_account_id in (:tableAccounts) or t.to_account_id in (:tableAccounts))");
+                }
+            }
+        }
+        if(currency!=null) sql.append(" and t.currency=:currency");
+        if(f.minAmount()!=null) {sql.append(" and t.amount>=:minAmount");params.addValue("minAmount",f.minAmount());}
+        if(f.maxAmount()!=null) {sql.append(" and t.amount<=:maxAmount");params.addValue("maxAmount",f.maxAmount());}
+        sql.append(") ");
+
+        boolean searching=f.search()!=null&&!f.search().isBlank();
+        boolean categories=f.categoryIds()!=null||Boolean.TRUE.equals(f.uncategorized());
+        boolean effective=searching||categories&&bucket==null;
+        if(effective) sql.append(MoneyWebService.TABLE_BOOK);
+        sql.append(", matching as (select c.* from candidates c");
+        if(effective) sql.append(" left join effective e on e.id=c.id ");
+        if(searching) sql.append("""
+                 join money_transactions t on t.user_id=:owner and t.id=c.id
+                 left join money_accounts src on src.user_id=t.user_id and src.id=t.from_account_id
+                 left join money_accounts dest on dest.user_id=t.user_id and dest.id=t.to_account_id
+                """);
+        sql.append(" where true");
+        if(searching) {
+            params.addValue("search",f.search().strip());
+            sql.append("""
+                     and position(lower(:search) in lower(concat_ws(' ',coalesce(e.title,t.title),
+                        case when e.id is not null then e.memo else t.memo end,
+                        e."counterpartyText",t.counterparty_text,src.display_name,dest.display_name)))>0
+                    """);
+        }
+        if(categories) {
+            if(bucket==null) sql.append(" and e.id is not null");
+            String field=bucket==null?"e.\"categoryId\"":"c.chart_category";
+            var predicates=new ArrayList<String>();
+            if(Boolean.TRUE.equals(f.uncategorized())) predicates.add(field+" is null");
+            if(f.categoryIds()!=null) {
+                UUID[] categoriesFilter=ids(f.categoryIds());
+                if(categoriesFilter.length>0) {
+                    params.addValue("tableCategories",Arrays.asList(categoriesFilter));
+                    predicates.add(field+" in (:tableCategories)");
+                } else predicates.add("false");
+            }
+            sql.append(" and (").append(String.join(" or ",predicates)).append(")");
+        }
+        sql.append(") ");
+        var named=new NamedParameterJdbcTemplate(db);
+        String selection=f.baseDirection()==null?"true":"direction=:direction";
+        if(f.baseDirection()!=null) params.addValue("direction",f.baseDirection());
+        var summary=named.queryForMap(sql+"""
+                select count(*) filter(where %s) as total, coalesce(sum(contribution) filter(where %s),0) as amount,
+                       count(*) as all_rows, count(*) filter(where direction='INCOME') as income,
+                       count(*) filter(where direction='EXPENSE') as expense,
+                       count(*) filter(where direction='TRANSFER') as transfer
+                from matching
+                """.formatted(selection,selection),params);
+        var items=named.queryForList(sql+"""
+                , page as (select * from matching where %s order by occurred_at desc,id limit :limit offset :offset)
+                select t.*, %s, p.contribution as "contributionAmount", p.chart_category as "contributionCategoryId"
+                from page p join money_transactions t on t.user_id=:owner and t.id=p.id
+                %s order by p.occurred_at desc,p.id
+                """.formatted(selection,MoneyOwnerFinancialDecision.FIELDS,MoneyOwnerFinancialDecision.JOIN),params);
+        clean(items);
+        ledger.enrich(items,null,false);
+        return new TablePage(items,number(summary,"total"),bucket==null?null:(BigDecimal)summary.get("amount"),currency,
+                Map.of("ALL",number(summary,"all_rows"),"INCOME",number(summary,"income"),
+                        "EXPENSE",number(summary,"expense"),"TRANSFER",number(summary,"transfer")));
+    }
+
+    private static long number(Map<String,Object> row,String key) {
+        return ((Number)row.get(key)).longValue();
+    }
+
+    private static void clean(List<Map<String,Object>> items) {
+        for(var row:items) {
+            row.remove("user_id");
+            row.replaceAll((key,value)->value instanceof Timestamp t?t.toInstant():value);
+        }
+    }
+
     public Map<String,Object> review(Lane lane,int limit,int offset) {
         validatePage(limit,offset);
         UUID owner=users.getCurrentUserId();
@@ -144,10 +278,7 @@ public class MoneyBookkeepingWorkspace {
         args.add(limit); args.add(offset);
         var items=db.queryForList(cte+"select t.*,"+MoneyOwnerFinancialDecision.FIELDS+where
                 +" order by t.occurred_at desc,t.id limit ? offset ?",args.toArray());
-        for(var row:items) {
-            row.remove("user_id");
-            row.replaceAll((key,value)->value instanceof Timestamp t?t.toInstant():value);
-        }
+        clean(items);
         ledger.enrich(items,null);
         return new Page(items,total);
     }

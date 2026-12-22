@@ -144,7 +144,14 @@ public class MoneyUnifiedBookkeepingService {
   }
   if(unresolved)where+=" and "+UNDECIDED;
   else where+=period(from,to,args);
-  if(search!=null&&!search.isBlank()){where+=" and position(lower(?) in lower(coalesce(t.title,'')||' '||coalesce(t.memo,'')||' '||coalesce(t.counterparty_text,'')))>0";args.add(search);}
+  if(search!=null&&!search.isBlank()){
+   if(bookkeepingScope){
+    where+=" and exists ("+MoneyWebService.V4_BOOK+"""
+        select 1 from effective e where e.id=t.id and position(lower(?) in lower(concat_ws(' ',e.title,e.memo,e."counterpartyText")))>0
+        )""";
+    args.add(owner());args.add(search);
+   }else{where+=" and position(lower(?) in lower(coalesce(t.title,'')||' '||coalesce(t.memo,'')||' '||coalesce(t.counterparty_text,'')))>0";args.add(search);}
+  }
   where+=accountFilter(accountIds,args,bookkeepingScope);
   if(categoryIds!=null){var ids=Arrays.stream(categoryIds.split(",")).filter(v->!v.isBlank()).map(UUID::fromString).toArray(UUID[]::new);where+=" and t.id in ("+MoneyWebService.BOOK_BASE+" select id from effective where \"categoryId\"=any(?))";args.add(owner());args.add(ids);}
   if(baseDirection!=null&&!baseDirection.isBlank()){
@@ -154,7 +161,15 @@ public class MoneyUnifiedBookkeepingService {
   }
   if(!repaymentDrilldown&&type!=null&&!type.isBlank()){require(Set.of("SAVINGS","SAVINGS_WITHDRAWAL").contains(type)||Arrays.stream(TransactionType.values()).anyMatch(t->t.name().equals(type)),"금융 유형 필터를 확인하세요.");where+=" and coalesce(d.declared_type,"+MoneySavingsReadService.displayTypeSql("t")+")=?";args.add(type);}
   MoneyWebRevisionService.amountRange(minAmount,maxAmount);if(minAmount!=null){where+=" and t.amount>=?";args.add(minAmount);}if(maxAmount!=null){where+=" and t.amount<=?";args.add(maxAmount);}
-  long count=db.queryForObject("select count(*)"+where,Long.class,args.toArray());args.add(limit);args.add(offset);
+  BigDecimal filteredAmount=null;
+  long count;
+  if(bookkeepingScope){
+   String amount=repaymentPart==null||repaymentPart==RepaymentPart.UNALLOCATED?"t.amount":"t."+repaymentPart.name().toLowerCase(Locale.ROOT);
+   var totals=db.queryForMap("select count(*) as total,coalesce(sum("+amount+"),0) as amount"+where,args.toArray());
+   count=((Number)totals.get("total")).longValue();
+   filteredAmount=(BigDecimal)totals.get("amount");
+  }else count=db.queryForObject("select count(*)"+where,Long.class,args.toArray());
+  args.add(limit);args.add(offset);
   if(repaymentDrilldown){
    var items=db.queryForList("""
        select t.id,t.type,t.meaning_state,decision.declared_type as "declaredFinancialType",t.from_account_id,t.to_account_id,t.amount,t.currency,
@@ -163,7 +178,8 @@ public class MoneyUnifiedBookkeepingService {
          t.loan_id,t.principal,t.interest,t.fee,t.refund_of,
          (select count(*) from money_transaction_sources s where s.user_id=t.user_id and s.transaction_id=t.id) as "sourceCount"
        """+where+" order by t.occurred_at desc,t.id limit ? offset ?",args.toArray()).stream().map(this::clean).toList();
-   return Map.of("items",items,"total",count);
+   return bookkeepingScope?Map.of("items",items,"total",count,"filteredAmount",filteredAmount,"currency","KRW"):
+       Map.of("items",items,"total",count);
   }
   var items=db.queryForList("select t.*,"+MoneyOwnerFinancialDecision.FIELDS+where+" order by t.occurred_at desc,t.id limit ? offset ?",args.toArray()).stream().map(this::clean).toList();
   if(!items.isEmpty()){

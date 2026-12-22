@@ -92,11 +92,11 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   assert.ok(!paths.some(p=>p.includes('/loan-repayments?')));
   assert.equal(document.querySelector('.money-month-loan strong')!.textContent,'—');
   await act(()=>finishTracking());await tick();
-  assert.deepEqual([...document.querySelectorAll('.money-month-kpis small')].map(n=>n.textContent),['실제 소득','전체 지출','대출상환','저축 잔액','적금 잔액']);
+  assert.deepEqual([...document.querySelectorAll('.money-month-kpi h3')].map(n=>n.textContent),['실제 소득','전체 지출','대출상환','저축 잔액','적금 잔액']);
   assert.deepEqual([...document.querySelectorAll('.money-month-donut h3')].map(n=>n.textContent),['소득 구성','일반 소비 구성','대출상환 구성','저축 구성','적금 구성']);
-  assert.deepEqual([...document.querySelectorAll('.money-month-kpis strong')].map(n=>n.textContent),['100원','142,100원','142,000원','5,100원','확인 필요']);
-  assert.match(document.querySelector('.money-month-kpis')!.textContent!,/확인 대기 입금 11원 · 합계 제외/);
-  assert.match(document.querySelector('.money-month-kpis')!.textContent!,/확인 대기 출금 17원 · 합계 제외/);
+  assert.deepEqual([...document.querySelectorAll('.money-month-kpi strong')].map(n=>n.textContent),['100원','142,100원','142,000원','5,100원','확인 필요']);
+  assert.match(document.querySelector('.money-month-cards')!.textContent!,/확인 대기 입금 11원 제외/);
+  assert.match(document.querySelector('.money-month-cards')!.textContent!,/확인 대기 출금 17원 제외/);
   assert.ok(paths.some(p=>p.startsWith('/v4/summary?')&&p.includes('accountIds=source')));
   assert.ok(paths.some(p=>p.includes('/loan-repayments?')&&p.includes('accountIds=source')));
   const loan=[...document.querySelectorAll('.money-month-donut')].find(n=>n.querySelector('h3')?.textContent==='대출상환 구성')!;
@@ -109,6 +109,7 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   assert.equal(document.activeElement,loanTable);
   assert.deepEqual([...loanTable.querySelectorAll('tbody tr')].map(n=>n.getAttribute('data-transaction-id')),['loan-row','pending-row']);
   assert.match(loanTable.querySelector('tbody')!.textContent!,/합성 미배분 상환.*배분 미확정/);
+  await act(()=>loanTable.querySelector<HTMLButtonElement>('[aria-label="거래 필터"]')!.click());
   assert.match(loanTable.querySelector('.money-grouped-filter')!.textContent!,/source/);
   await act(()=>loanTable.querySelector<HTMLButtonElement>('tbody button')!.click());assert.equal(selected,'loan-row');
   await act(()=>[...loan.querySelectorAll<HTMLButtonElement>('header button')].find(b=>b.textContent==='원금·이자')!.click());await tick();
@@ -127,7 +128,8 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   await act(()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(search,'미연결');search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});await tick();
   assert.deepEqual(pendingRows(),['unlinked-row']);
   await act(()=>[...pendingTable.querySelectorAll<HTMLButtonElement>('.money-grouped-filter header button')].find(b=>b.textContent==='전체 해제')!.click());await tick();
-  assert.equal(document.querySelector('.money-month-loan strong')!.textContent,'0원');
+  assert.equal(document.querySelector('.money-month-loan strong')!.textContent,'142,000원');
+  assert.equal(loan.querySelector('.money-month-center strong')?.textContent,'0원');
   assert.deepEqual(pendingRows(),[]);
   for(const path of paths.filter(p=>p.includes('/loan-repayments?')||p.includes('repaymentPart=')||p.includes('repaymentGroup='))){
    const params=new URL(path,'https://test.example').searchParams;
@@ -149,7 +151,7 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   await act(()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(input,'counted-1');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});await tick();
   assert.equal(document.querySelectorAll('[aria-label="합성 저축 계좌 거래"] tbody tr').length,11);
   assert.ok(paths.some(p=>p.includes('search=counted-1')&&p.includes('offset=0')));
-  await act(()=>document.querySelector<HTMLButtonElement>('.money-month-filter button')!.click());await tick();assert.equal(document.querySelector('[aria-label="합성 저축 계좌 거래"]'),null);
+  await act(()=>document.querySelector<HTMLButtonElement>('.money-stock-clear')!.click());await tick();assert.equal(document.querySelector('[aria-label="합성 저축 계좌 거래"]'),null);
   await act(()=>render({...props.period,from:'2026-12-01',to:'2026-12-31'}));
   assert.match(document.querySelector('.money-month-summary')!.textContent!,/불러오는 중/);
   await act(()=>failDecember());await tick();
@@ -200,11 +202,11 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   assert.ok(afterSave.some(p=>p.includes('/loan-repayments?')&&p.includes('accountIds=source')));
   assert.ok(afterSave.some(p=>p.startsWith('/v4/summary?')));
   const buttonWithText=(text:string)=>[...document.querySelectorAll<HTMLButtonElement>('button')].find(button=>button.textContent===text)!;
-  await act(()=>buttonWithText('+ 거래 추가').click());assert.equal(selected,'new-transaction');
+  await act(()=>buttonWithText(' 거래 추가').click());assert.equal(selected,'new-transaction');
   selected='';
-  assert.ok(paths.some(path=>path.startsWith('/bookkeeping/unified/confirmed?')));
-  assert.ok(document.querySelector('[aria-label="전체 거래 가계부"]'));
-  await act(()=>buttonWithText('+ 거래 추가').click());assert.equal(selected,'new-transaction');
+  assert.ok(paths.some(path=>path.startsWith('/bookkeeping/unified/table?')));
+  assert.ok(document.querySelector('[aria-label="통합 거래표"]'));
+  await act(()=>buttonWithText(' 거래 추가').click());assert.equal(selected,'new-transaction');
   assert.equal(writes,0);
  }finally{await act(()=>root.unmount());api.get=get;api.post=post;api.put=put;dom.window.close();}
 });

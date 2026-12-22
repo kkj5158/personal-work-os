@@ -31,7 +31,7 @@ import './money-classification-workbench.css';
 import './money-ai.css';
 import { AccountLabel, Pagination, type Props } from "./MoneyWebViews";
 import { MoneyMonthlySummary } from "./MoneyMonthlySummary";
-import { compositionPath,installmentPath,v4Path,type BookCategoryFilter,type MonthlyFilter,type InstallmentPage } from "@/lib/money/monthly";
+import { installmentPath,v4Path,type BookCategoryFilter,type MonthlyFilter,type InstallmentPage } from "@/lib/money/monthly";
 import {processingPath} from '@/lib/money/processing';
 import {useMoneyProcessing} from './MoneyProcessingRows';
 export type CurrencyBookPage = Omit<BookPage, "items" | "summary"> & {
@@ -57,13 +57,13 @@ export function Bookkeeping(p: Props & { mode?: "monthly" | "workbench" }) {
   );
   const linkedAccount=query.get("accountId")??query.get("account");
   const linkedAccounts=query.get("accountIds")?.split(",").filter(Boolean)??(linkedAccount?[linkedAccount]:null);
-  const [unifiedAccounts]=useMoneyViewState<string[]|null>("unified-accounts-false",()=>linkedAccounts);
+  const [unifiedAccounts,setUnifiedAccounts]=useMoneyViewState<string[]|null>("unified-accounts-false",()=>linkedAccounts);
   const [drilldownAccounts,setDrilldownAccounts]=useMoneyViewState<{ids:string[]|null}|null>("book-loan-accounts-"+p.period.from+":"+p.period.to,()=>null);
   const [ledgerScroll,setLedgerScroll]=useState(0);
   const loanFilter=monthFilter?.kind==="LOAN_PAYMENT"?monthFilter:null;
-  const installmentFilter=monthFilter?.kind==="INSTALLMENT"||monthFilter?.kind==="SAVINGS"||monthFilter?.kind==="FAMILY_SUPPORT"?monthFilter:null;
-  const categoryFilter=monthFilter?.kind==="INCOME"||monthFilter?.kind==="EXPENSE"?monthFilter:null;
-  const accountScope=unifiedAccounts??linkedAccounts;
+  const installmentFilter=monthFilter?.kind==="INSTALLMENT"||monthFilter?.kind==="SAVINGS"?monthFilter:null;
+  const slice=monthFilter?.kind==="INCOME"||monthFilter?.kind==="EXPENSE"||monthFilter?.kind==="FAMILY_SUPPORT"?monthFilter:null;
+  const accountScope=unifiedAccounts;
   const tracking = useMoneyData<Tracking>("/tracking");
   const temporaryAccounts=loanFilter&&drilldownAccounts?drilldownAccounts.ids:accountScope;
   const loanAccounts=tracking.data?(temporaryAccounts??p.accounts.map(a=>a.id)):null;
@@ -71,10 +71,8 @@ export function Bookkeeping(p: Props & { mode?: "monthly" | "workbench" }) {
     if(p.changeContext?.()===false)return false;
     if(filter?.kind==="LOAN_PAYMENT"){
       if(!loanFilter)setDrilldownAccounts({ids:accountScope});
-      setLedgerScroll(value=>value+1);
-    }else if(filter){
-      if(filter.kind==="INCOME"||filter.kind==="EXPENSE")setKind(filter.kind);
     }
+    if(filter)setLedgerScroll(value=>value+1);
     setMonthFilter(filter);
     return true;
   }
@@ -82,18 +80,21 @@ export function Bookkeeping(p: Props & { mode?: "monthly" | "workbench" }) {
   return (
     <>
       {mode==="workbench"&&<nav className="money-actions" aria-label="AI 작업대 내부 탭"><button aria-pressed={tab==="classification"} onClick={()=>setTab("classification")}>AI 분류 작업대</button><button aria-pressed={tab==="cancelled"} onClick={()=>setTab("cancelled")}>등록 취소 내역</button></nav>}
-      {mode==="monthly"&&<MoneyMonthlySummary key={p.period.from+":"+p.period.to} from={p.period.from} to={p.period.to} categories={p.categories} scope={temporaryAccounts} loanAccounts={loanAccounts} filter={monthFilter} onFilter={selectMonthFilter} navigate={p.navigate}/>}
-      {mode==="monthly"&&<button type="button" className="money-book-tracking" onClick={()=>setOpen(true)}>추적 계좌 설정</button>}
-      {mode==="monthly"&&monthFilter&&<button onClick={()=>setMonthFilter(null)}>전체 거래로 돌아가기</button>}
+      {mode==="monthly"&&<MoneyMonthlySummary key={p.period.from+":"+p.period.to} from={p.period.from} to={p.period.to} categories={p.categories} scope={accountScope} loanAccounts={loanAccounts} filter={monthFilter} onFilter={selectMonthFilter} onTracking={()=>setOpen(true)}/>}
+      {mode==="monthly"&&monthFilter&&(monthFilter.kind==="STOCK"||installmentFilter)&&<button className="money-stock-clear" onClick={()=>selectMonthFilter(null)}>전체 거래로 돌아가기</button>}
       <RegistrationUndoNotice/>
-      <LoadState error={tracking.error} loading={tracking.loading} />
-      {mode==="monthly"&&monthFilter?.kind==="STOCK"?<StockLedger key={monthFilter.accountId+monthFilter.asOf} {...p} filter={monthFilter}/>:mode==="monthly"&&loanFilter?<UnifiedLedger key={`loan:${loanFilter.part??loanFilter.loanId??"unlinked"}:${p.period.from}:${p.period.to}`} {...p} repayment={{filter:loanFilter,accounts:loanAccounts,availableAccounts:p.accounts,onAccounts:ids=>setDrilldownAccounts({ids}),scroll:ledgerScroll}}/>:
-      mode==='monthly'&&!installmentFilter&&!categoryFilter?<UnifiedLedger {...p}/>:mode==="workbench"&&tab==="cancelled"?<CancellationHistory accounts={p.accounts} categories={p.categories}/>:mode==="monthly"&&(installmentFilter||categoryFilter)?<InstallmentLedger key={JSON.stringify([installmentFilter,p.period,accountScope])} {...p} scope={accountScope} filter={(installmentFilter??categoryFilter)!}/>:<BookkeepingList
-        key={`${mode}:${kind}:${p.period.from}:${p.period.to}:${categoryFilter?.categoryId??""}`}
+      {mode==="monthly"&&<ClassificationUndoNotice/>}
+      <LoadState error={tracking.error} loading={tracking.loading} hideLastChecked/>
+      {mode==="monthly"&&monthFilter?.kind==="STOCK"?<StockLedger key={monthFilter.accountId+monthFilter.asOf} {...p} filter={monthFilter}/>:
+       mode==="monthly"&&installmentFilter?<InstallmentLedger key={JSON.stringify([installmentFilter,p.period,accountScope])} {...p} scope={accountScope} filter={installmentFilter}/>:
+       mode==="monthly"?<UnifiedLedger {...p} slice={slice} repayment={loanFilter} scroll={ledgerScroll}
+        accountIds={loanFilter?loanAccounts:accountScope} onAccounts={ids=>loanFilter?setDrilldownAccounts({ids}):setUnifiedAccounts(ids)} onClear={()=>selectMonthFilter(null)}/>:
+       tab==="cancelled"?<CancellationHistory accounts={p.accounts} categories={p.categories}/>:<BookkeepingList
+        key={`${mode}:${kind}:${p.period.from}:${p.period.to}`}
         {...p}
         kind={kind}
         mode={mode}
-        monthFilter={mode==="monthly"?categoryFilter:null}
+        monthFilter={null}
         onClearMonthFilter={()=>setMonthFilter(null)}
         tracking={tracking.data}
         onTracking={() => setOpen(true)}
@@ -124,16 +125,14 @@ function StockLedger(p:Props&{filter:Extract<MonthlyFilter,{kind:"STOCK"}>}){
   <button disabled={!offset} onClick={()=>setOffset(offset-50)}>이전</button><button disabled={offset+50>=(page.data?.total??0)} onClick={()=>setOffset(offset+50)}>다음</button>
  </section>;
 }
-function InstallmentLedger(p:Props&{scope:string[]|null;filter:BookCategoryFilter|Extract<MonthlyFilter,{kind:"SAVINGS"|"INSTALLMENT"|"FAMILY_SUPPORT"}>}){
+function InstallmentLedger(p:Props&{scope:string[]|null;filter:Extract<MonthlyFilter,{kind:"SAVINGS"|"INSTALLMENT"}>}){
  const filter=p.filter, outgoing=filter.kind==="SAVINGS"&&filter.bucket==="SO";
  const label=filter.label;
  const [search,setSearch]=useState(""),[offset,setOffset]=useState(0),[error,setError]=useState("");
- const path=filter.kind==="FAMILY_SUPPORT"?compositionPath("contributions",p.period.from,p.period.to,p.scope,{bucket:filter.kind,category:"direct:"+filter.categoryId,search,offset:String(offset)})
-  :filter.kind==="SAVINGS"?v4Path(p.period.from,p.period.to,p.scope,filter.bucket,search,offset)
-  :filter.kind==="INSTALLMENT"?installmentPath(p.period.from,p.period.to,filter.accountId,search,offset)
-  :compositionPath("contributions",p.period.from,p.period.to,p.scope,{bucket:filter.kind==="EXPENSE"?"E":"I",category:filter.categoryId,search,offset:String(offset)});
+ const path=filter.kind==="SAVINGS"?v4Path(p.period.from,p.period.to,p.scope,filter.bucket,search,offset)
+  :installmentPath(p.period.from,p.period.to,filter.accountId,search,offset);
  const result=useMoneyData<InstallmentPage>(path);
- return <section aria-label={label+" 거래"} className="money-approved-workbench"><div className="money-toolbar money-book-toolbar"><h3>{label} 거래</h3><input aria-label={label+" 거래 검색"} value={search} placeholder="제목, 메모, 계좌 검색" onChange={e=>{setSearch(e.target.value);setOffset(0);}}/><span>{result.data?.total??0}건 · {result.data?.filteredAmount==null?"확인 필요":won(result.data.filteredAmount)}</span></div><LoadState error={error||result.error} loading={result.loading} lastSuccessAt={result.lastSuccessAt}/><div className="money-table-wrap"><table className="money-table meaning-ledger money-book-ledger"><thead><tr><th>#</th><th>일시</th><th>거래처·상대방</th><th>금액·계좌</th><th>제목</th><th>메모</th><th scope="col">금융 유형</th><th>카테고리</th><th>거래 상세</th></tr></thead><tbody>{result.data?.items.map((row,index)=><tr key={row.id}><td>{offset+index+1}</td><td><time dateTime={row.occurredAt}>{seoul(row.occurredAt,row.occurrencePrecision)}</time></td><td>{row.counterpartyText||row.fromName}</td><td className="number"><strong className={outgoing?"meaning-expense":"meaning-income"}>{filter.kind==="EXPENSE"?row.amount<0?"환불 차감 ":"소비 ":outgoing?"−":"+"}{moneyAmount(row.amount,row.currency)}</strong><AccountLabel id={outgoing?row.fromAccountId:row.toAccountId} accounts={p.accounts}/></td><td>{row.title||`${row.fromName} → ${row.toName}`}</td><td>{row.memo||"—"}</td><td><UnifiedFinancialAction id={row.id} categories={p.categories} accounts={p.accounts} label={label}/></td><td>—</td><td>{row.transactionVersion!==undefined&&<details><summary aria-label={label+" 금융 거래 행동"}>⋯</summary><RegistrationAction id={row.id} version={row.transactionVersion}/></details>}<button disabled={result.loading} onClick={async()=>{if(p.changeContext?.()===false)return;try{const transaction=await api.get<Transaction>('/transactions/'+row.id);p.select({kind:'transaction',value:transaction});}catch(e){setError(e instanceof Error?e.message:'거래를 불러오지 못했습니다.');}}}>상세 보기</button></td></tr>)}</tbody></table>{result.data&&!result.data.items.length&&<p className="money-empty">조건에 맞는 {label} 거래가 없습니다.</p>}</div><Pagination total={result.data?.total??0} offset={offset} onChange={setOffset}/></section>;
+ return <section aria-label={label+" 거래"} className="money-approved-workbench"><div className="money-toolbar money-book-toolbar"><h3>{label} 거래</h3><input aria-label={label+" 거래 검색"} value={search} placeholder="제목, 메모, 계좌 검색" onChange={e=>{setSearch(e.target.value);setOffset(0);}}/><span>{result.data?.total??0}건 · {result.data?.filteredAmount==null?"확인 필요":won(result.data.filteredAmount)}</span></div><LoadState error={error||result.error} loading={result.loading} lastSuccessAt={result.lastSuccessAt}/><div className="money-table-wrap"><table className="money-table meaning-ledger money-book-ledger"><thead><tr><th>#</th><th>일시</th><th>거래처·상대방</th><th>금액·계좌</th><th>제목</th><th>메모</th><th scope="col">금융 유형</th><th>카테고리</th><th>거래 상세</th></tr></thead><tbody>{result.data?.items.map((row,index)=><tr key={row.id}><td>{offset+index+1}</td><td><time dateTime={row.occurredAt}>{seoul(row.occurredAt,row.occurrencePrecision)}</time></td><td>{row.counterpartyText||row.fromName}</td><td className="number"><strong className={outgoing?"meaning-expense":"meaning-income"}>{outgoing?"−":"+"}{moneyAmount(row.amount,row.currency)}</strong><AccountLabel id={outgoing?row.fromAccountId:row.toAccountId} accounts={p.accounts}/></td><td>{row.title||`${row.fromName} → ${row.toName}`}</td><td>{row.memo||"—"}</td><td><UnifiedFinancialAction id={row.id} categories={p.categories} accounts={p.accounts} label={label}/></td><td>—</td><td>{row.transactionVersion!==undefined&&<details><summary aria-label={label+" 금융 거래 행동"}>⋯</summary><RegistrationAction id={row.id} version={row.transactionVersion}/></details>}<button disabled={result.loading} onClick={async()=>{if(p.changeContext?.()===false)return;try{const transaction=await api.get<Transaction>('/transactions/'+row.id);p.select({kind:'transaction',value:transaction});}catch(e){setError(e instanceof Error?e.message:'거래를 불러오지 못했습니다.');}}}>상세 보기</button></td></tr>)}</tbody></table>{result.data&&!result.data.items.length&&<p className="money-empty">조건에 맞는 {label} 거래가 없습니다.</p>}</div><Pagination total={result.data?.total??0} offset={offset} onChange={setOffset}/></section>;
 }
 function BookkeepingList(
   p: Props & { mode:"monthly"|"workbench";monthFilter:BookCategoryFilter|null;onClearMonthFilter:()=>void;kind: MeaningKind; tracking: Tracking | null; onTracking: () => void; onKind: (kind: MeaningKind) => void },
@@ -530,7 +529,7 @@ function moveInline(from: HTMLElement | null, step: 1 | -1) {
     next.click();
   }
 }
-export function InlineText({ id,field,value, label, required, onSave }: { id:string;field:'title'|'memo';value: string; label: string; required?: boolean; onSave: (v: string | null) => Promise<void> }) {
+export function InlineText({ id,field,value, label, required, emptyLabel="—", onSave }: { id:string;field:'title'|'memo';value: string; label: string; required?: boolean; emptyLabel?:string; onSave: (v: string | null) => Promise<void> }) {
   const coordinator=useMoneyRows();
   const [editing, setEditing] = useState(()=>coordinator.draft<string>(id,field)!==undefined),
     [draft, setDraft] = useState(()=>coordinator.draft<string>(id,field)??value),
@@ -538,7 +537,7 @@ export function InlineText({ id,field,value, label, required, onSave }: { id:str
     [error, setError] = useState("");
   const cell = useRef<HTMLDivElement>(null);
   // Disabling the input while saving blurs it; the blur must not start a second save.
-  const busy = useRef(false);
+  const busy = useRef(false), composing=useRef(false), blurPending=useRef(false);
   const input=useRef(draft),running=useRef<Promise<void>|null>(null),flush=useRef<()=>Promise<void>>(async()=>{}),savedValue=useRef(value.trim()),failed=useRef('');
 
   useLayoutEffect(()=>{flush.current=async()=>{await running.current;await commit();if(failed.current)throw Error(failed.current);if(input.current.trim()!==savedValue.current){await commit();if(failed.current)throw Error(failed.current);}};});
@@ -546,11 +545,14 @@ export function InlineText({ id,field,value, label, required, onSave }: { id:str
   useEffect(()=>{savedValue.current=value.trim();if(!editing&&coordinator.draft(id,field)===undefined){input.current=value;}},[value,editing,coordinator,id,field]);
   const shown = editing || state === "error" ? draft : value;
   async function commit(step?: 1 | -1) {
+    if (composing.current) return;
     if (busy.current) {await running.current;return;}
     const next = input.current.trim();
     if (next === savedValue.current) {
+      coordinator.discardDraft(id,field);
       setEditing(false);
       setState("idle");
+      failed.current='';
       if (step) setTimeout(() => moveInline(cell.current, step));
       return;
     }
@@ -588,9 +590,12 @@ export function InlineText({ id,field,value, label, required, onSave }: { id:str
           maxLength={label.endsWith("메모") ? 2000 : 240}
           aria-invalid={state === "error"}
           onChange={(e) => {input.current=e.target.value;coordinator.keepDraft(id,field,e.target.value);setDraft(e.target.value);}}
-          onBlur={() => void commit()}
+          onCompositionStart={()=>{composing.current=true;}}
+          onCompositionEnd={()=>{composing.current=false;if(blurPending.current){blurPending.current=false;queueMicrotask(()=>void commit());}}}
+          onBlur={() => {if(composing.current)blurPending.current=true;else void commit();}}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if(composing.current||e.nativeEvent.isComposing||e.keyCode===229)return;
             if (e.key === "Enter") {
               e.preventDefault();
               void commit();
@@ -611,13 +616,14 @@ export function InlineText({ id,field,value, label, required, onSave }: { id:str
         <button
           type="button"
           className="money-inline-view"
+          title={shown||undefined}
           aria-label={`${label} 편집`}
           onClick={() => {
             const next=state==="error"?draft:value;input.current=next;setDraft(next);
             setEditing(true);
           }}
         >
-          {shown || "—"}
+          {shown || emptyLabel}
         </button>
       )}
       {state === "error" && !editing && <small role="alert">{error}</small>}

@@ -19,6 +19,12 @@ public class MoneyBookkeepingWorkspaceController {
         return workspace.bookkeeping(filter);
     }
 
+    @GetMapping("/api/money/bookkeeping/unified/table")
+    public TablePage table(@ModelAttribute Filter filter, @RequestParam(required=false) SliceBucket bucket,
+            @RequestParam(required=false) String category) {
+        return workspace.table(filter,bucket,category);
+    }
+
     @GetMapping("/api/money/bookkeeping/unified/review")
     public Map<String,Object> review(@RequestParam Lane lane,@RequestParam(defaultValue="25") int limit,
             @RequestParam(defaultValue="0") int offset) {

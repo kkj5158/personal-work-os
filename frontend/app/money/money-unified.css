@@ -13,6 +13,126 @@
 .money-unified-view-tabs>button{padding:6px 10px;border:1px solid var(--money-border,#e2e8f0);border-radius:6px;background:white;font-size:12px}
 .money-unified-fields p{overflow-wrap:anywhere}
 
+.money-unified-ledger{min-width:0;scroll-margin-top:112px;container-type:inline-size}
+.money-unified-toolbar,.money-unified-actions,.money-unified-tabs,.money-unified-tabs>div,
+.money-unified-chip,.money-unified-pages,.money-unified-pages>div{display:flex;align-items:center;gap:8px}
+.money-unified-toolbar{justify-content:space-between;flex-wrap:wrap;margin-bottom:12px}
+.money-unified-toolbar h2{margin:0;font-size:20px;letter-spacing:-.025em;display:flex;align-items:center;gap:9px}
+.money-unified-toolbar h2 small{font-size:12px;color:#315ca8;background:#e7eefb;border-radius:20px;padding:3px 9px;white-space:nowrap}
+.money-unified-actions{min-width:0;flex-wrap:nowrap}
+.money-unified-toolbar .money-unified-overflow{width:auto;margin:0;flex:none}
+.money-unified-toolbar .money-unified-search input{border:0;padding:0;height:auto;box-shadow:none}
+.money-unified-actions>button,.money-unified-overflow>summary,.money-unified-search{
+ display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:6px 11px;
+ border:1px solid var(--money-border,#dce4ee);border-radius:9px;background:var(--money-panel,#fff);font-size:12px;white-space:nowrap
+}
+.money-unified-actions>button.money-primary{background:#2c5fe8;color:white;border-color:#2c5fe8}
+.money-unified-search{width:min(250px,100%);color:#596d8a}
+.money-unified-search input{width:100%;min-width:0;padding:0;background:transparent;border:0;color:inherit;outline-offset:3px}
+.money-unified-overflow{position:relative}
+.money-unified-overflow>summary{list-style:none;cursor:pointer;padding-inline:8px}
+.money-unified-overflow>summary::-webkit-details-marker{display:none}
+.money-unified-overflow>div{position:absolute;right:0;top:calc(100% + 5px);z-index:7;display:grid;gap:4px;padding:6px;border:1px solid #dce4ee;border-radius:9px;background:white;box-shadow:0 8px 22px #10264522;white-space:nowrap}
+.money-unified-overflow button,.money-unified-filters>button{padding:7px 9px;border-radius:7px;border:1px solid #dce4ee;background:white}
+.money-unified-filters{display:grid;gap:8px;margin-bottom:10px;padding:12px;border:1px solid #dce4ee;border-radius:12px;background:white}
+.money-unified-filters>button{justify-self:start}
+.money-unified-account-filter{min-width:0;margin:0;padding:0;border:0}
+.money-unified-account-filter legend{font-size:12px;color:#415473;padding:0}
+.money-unified-filters label{display:flex;align-items:center;gap:5px}
+.money-unified-filters input[type=number]{width:100px}
+.money-unified-surface{border:1px solid var(--money-border,#dce4ee);border-radius:14px;background:var(--money-panel,#fff)}
+.money-unified-tabs{justify-content:space-between;padding:0 14px;border-bottom:1px solid #e1e7ef;flex-wrap:wrap}
+.money-unified-tabs>div{gap:5px}
+.money-unified-tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:#415473;font-size:12px;padding:12px 8px;white-space:nowrap}
+.money-unified-tabs button[aria-pressed=true]{border-color:#285cef;color:#2456dd;font-weight:700}
+.money-unified-tabs button small{display:inline;margin-left:4px;font-variant-numeric:tabular-nums}
+.money-unified-tabs label{display:flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;color:#415473}
+.money-unified-chip{padding:9px 14px;background:#f1f6ff;border-bottom:1px solid #e1e7ef;flex-wrap:wrap;color:#274974;font-size:12px}
+.money-unified-chip button{border:0;background:transparent;color:#2855a8;padding:5px;border-radius:6px}
+.money-unified-chip button:first-child{background:#e3edff;padding-inline:9px}
+.money-unified-chip strong{margin-left:auto;font-variant-numeric:tabular-nums}
+.money-unified-table{border-collapse:collapse;width:100%;table-layout:fixed;color:#192842;font-size:13px}
+.money-unified-table :is(th,td){padding:10px 9px;text-align:left;border-bottom:1px solid #e7ecf4;overflow-wrap:anywhere;vertical-align:middle}
+.money-unified-table :is(th,td):first-child{padding-left:15px}
+.money-unified-table th{font-size:11px;font-weight:500;background:#f5f7fa;color:#4b5c76;white-space:nowrap}
+.money-unified-table td small{display:block;color:#516783;font-size:11px}
+.money-unified-table .money-unified-date{width:13%;font-variant-numeric:tabular-nums}
+.money-unified-table .money-unified-description{width:26%}
+.money-unified-table .money-unified-account{width:19%}
+.money-unified-table .money-unified-type{width:13%}
+.money-unified-table .money-unified-category{width:14%}
+.money-unified-table .money-unified-amount{width:11%;text-align:right;font-variant-numeric:tabular-nums}
+.money-unified-table .money-unified-detail{width:4%;text-align:center}
+.money-unified-date time{display:grid;gap:2px}
+.money-unified-description>div{display:flex;align-items:center;gap:9px}
+.money-unified-description>div>div{min-width:0}
+.money-unified-description strong,.money-unified-description .money-inline-view{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.money-unified-description .money-inline-view{background:transparent;border:0;color:#506585;font-size:11px;padding:1px 0;min-height:20px}
+.money-unified-description .money-inline-cell input{width:100%;min-width:0}
+.money-unified-row-icon{display:grid;place-items:center;background:#f9ebdf;color:#98511d;border-radius:10px;width:32px;height:32px;flex-shrink:0}
+.money-unified-table [data-direction=INCOME] .money-unified-row-icon{background:#dff4eb;color:#00795f}
+.money-unified-table [data-direction=TRANSFER] .money-unified-row-icon{background:#e5edff;color:#2b5ce3}
+.money-unified-table [data-direction=INCOME] :is(.money-unified-amount,.al-type-trigger){color:#00765d}
+.money-unified-table [data-direction=TRANSFER] :is(.money-unified-amount,.al-type-trigger){color:#2556dc}
+.money-unified-table .al-type-trigger{white-space:nowrap}
+.money-unified-amount strong{font-size:15px}
+.money-unified-category .category-picker button,.money-unified-detail-fields .category-picker button{max-width:100%;overflow-wrap:anywhere}
+.money-unified-category .category-picker button.money-uncategorized-trigger,
+.money-unified-detail-fields .category-picker button.money-uncategorized-trigger{
+ display:inline-flex;align-items:center;gap:5px;width:auto;min-height:27px;padding:4px 8px;
+ color:#914400;background:#fff5e5;border:1px solid #f3d09d;border-radius:7px
+}
+.money-unified-destination{display:flex;align-items:baseline;gap:3px;color:#506585;font-size:11px}
+.money-unified-account-path small{display:none!important}
+.money-unified-detail :is(button,a){display:inline-grid;place-items:center;border:0;background:transparent;color:#607a9e;min-width:25px;min-height:30px}
+.money-unified-pages{justify-content:space-between;padding:10px 15px;color:#415473;font-size:12px}
+.money-unified-pages button{border:1px solid #dce4ee;border-radius:7px;padding:5px 8px;background:white}
+.money-unified-pages [aria-current]{background:#e8efff;color:#2452c3;border-radius:7px;padding:5px 9px}
+.money-unified-drawer .money-dock{position:fixed;inset:0 0 0 auto;z-index:1200;display:flex;flex-direction:column;width:min(100%,445px);max-height:100dvh;border-radius:18px 0 0 18px;background:#fff;color:#192842;box-shadow:-10px 0 35px #13234426;overflow:hidden}
+.money-unified-drawer .money-drawer-backdrop{position:fixed;inset:0;background:#16243c55;border:0}
+.money-unified-drawer .money-dock-body{overflow:auto;min-height:0}
+.money-unified-drawer .money-drawer-backdrop{z-index:1199}
+.money-unified-detail-summary,.money-unified-detail-fields{display:grid;gap:10px}
+.money-unified-detail-summary{grid-template-columns:1fr auto;align-items:baseline;background:#f4f7fb;padding:14px;border-radius:10px;margin-bottom:16px}
+.money-unified-detail-summary time{grid-column:1/-1;display:flex;gap:6px;color:#526885;font-size:12px}
+.money-unified-detail-fields{margin-bottom:16px}
+.money-unified-detail-fields>div{display:grid;gap:5px}
+.money-unified-detail-fields>div>span{font-size:12px;color:#415473}
+.money-unified-detail-fields .money-inline-view,.money-unified-detail-fields .money-inline-cell input{width:100%;text-align:left;border:1px solid #d2dae7;border-radius:7px;padding:8px;overflow-wrap:anywhere}
+@container(max-width:810px){
+ .money-unified-description .money-unified-row-icon{display:none}
+ .money-unified-table :is(th,td){padding-inline:5px}
+ .money-unified-table .money-unified-date{width:14%}
+ .money-unified-table .money-unified-description{width:23%}
+ .money-unified-table .money-unified-amount{width:13%}
+ .money-unified-table .money-unified-detail{width:5%}
+}
+@container(max-width:610px){
+ .money-unified-toolbar{align-items:stretch;flex-direction:column}
+ .money-unified-actions{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:5px}
+ .money-unified-search{width:auto}
+ .money-unified-actions :is(button,summary,label){padding-inline:6px}
+ .money-unified-tabs{padding:0 8px}
+ .money-unified-tabs button{padding-inline:4px}
+ .money-unified-tabs>div{gap:1px}
+ .money-unified-tabs button small{font-size:9px;margin-left:2px}
+ .money-unified-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .money-unified-table,.money-unified-table tbody{display:block;width:100%}
+ .money-unified-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,135px) 27px;grid-template-areas:"description amount amount" "date account account" "type category detail";gap:8px 5px;padding:12px;border-bottom:1px solid #e1e7ef;align-items:center}
+ .money-unified-table tr>td{width:auto!important;border:0;padding:0!important;min-width:0}
+ .money-unified-date{grid-area:date}
+ .money-unified-date time{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px;font-size:12px}
+ .money-unified-description{grid-area:description}
+ .money-unified-account{grid-area:account;text-align:right!important}
+ .money-unified-type{grid-area:type}
+ .money-unified-category{grid-area:category;text-align:right!important}
+ .money-unified-amount{grid-area:amount}
+ .money-unified-detail{grid-area:detail}
+ .money-unified-table .money-unified-row-icon{display:grid;width:27px;height:27px}
+ .money-unified-destination{justify-content:flex-end}
+}
+
+
 
 /* Financial-type editor: scoped styles must also work inside the portal (document.body). */
 .money-tree-popover.money-financial-popover{
