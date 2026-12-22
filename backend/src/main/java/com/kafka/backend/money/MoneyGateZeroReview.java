@@ -36,7 +36,10 @@ final class MoneyGateZeroReview {
  private static final String HISTORY="exists(select 1 from money_ai_events e where e.user_id=r.user_id and e.subject_id=r.id and "+EVENT_FILTER+")";
 
  static Map<String,Object> counts(JdbcTemplate db, UUID owner){
-  return db.queryForMap("select count(*) filter(where "+PENDING+") as \"PENDING\",count(*) filter(where "+DEFERRED+
+  return db.queryForMap("select count(*) filter(where "+PENDING+") as \"PENDING\","
+   +"count(*) filter(where "+PENDING+" and r.state='REVIEW_REQUIRED') as \"PENDING_NOTIFICATION\","
+   +"count(*) filter(where "+PENDING+" and r.state='FAILED') as \"FAILED_NOTIFICATION\","
+   +"count(*) filter(where "+DEFERRED+
    ") as \"DEFERRED\",count(*) filter(where "+HISTORY+") as \"COMPLETED\" from money_raw_notifications r where r.user_id=?",owner);
  }
 

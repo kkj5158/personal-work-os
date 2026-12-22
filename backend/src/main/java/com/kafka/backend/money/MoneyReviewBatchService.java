@@ -8,6 +8,9 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 import java.util.*;
+import java.time.Instant;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import static com.kafka.backend.money.MoneyService.*;
 
 /** Durable fixed-scope snapshots and per-command outcomes. Financial posting reuses the guarded ledger boundary. */
@@ -16,7 +19,16 @@ public class MoneyReviewBatchService {
  private final JdbcTemplate db; private final CurrentUserProvider users; private final MoneyAiService ai;
  private final MoneyService money; private final ObjectMapper json; private final TransactionTemplate tx;
  private final TransactionTemplate snapshotTx;
+ private final boolean ordinaryAdmission,financialAutoConfirm;
+ @Autowired
+ public MoneyReviewBatchService(JdbcTemplate db,CurrentUserProvider users,MoneyAiService ai,MoneyService money,ObjectMapper json,PlatformTransactionManager manager,Environment environment){
+  this(db,users,ai,money,json,manager,MoneyFinancialEngineService.ordinaryAdmissionEnabled(environment),MoneyFinancialEngineService.autoEnabled(environment));
+ }
  public MoneyReviewBatchService(JdbcTemplate db,CurrentUserProvider users,MoneyAiService ai,MoneyService money,ObjectMapper json,PlatformTransactionManager manager){
+  this(db,users,ai,money,json,manager,false,false);
+ }
+ private MoneyReviewBatchService(JdbcTemplate db,CurrentUserProvider users,MoneyAiService ai,MoneyService money,ObjectMapper json,PlatformTransactionManager manager,boolean ordinaryAdmission,boolean financialAutoConfirm){
+  this.ordinaryAdmission=ordinaryAdmission;this.financialAutoConfirm=financialAutoConfirm;
   this.db=db;this.users=users;this.ai=ai;this.money=money;this.json=json;tx=new TransactionTemplate(manager);tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   snapshotTx=new TransactionTemplate(manager,tx);
   snapshotTx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -132,11 +144,16 @@ public class MoneyReviewBatchService {
      UUID fact=money.recordUnresolvedTransactionId(assessed.transaction());
      long processingVersion=money.finishProcessingVersion(subject,MoneyTypes.ProcessingState.PROCESSED,"USER_CONFIRMED");
      var recorded=money.transaction(fact);
-     if(MoneyFinancialEvidence.quickProof(db,owner(),money,recorded,money.accounts())!=null)
-      MoneyObservedDirectionService.publishNew(db,owner(),recorded);
+     if(MoneyFinancialEvidence.quickProof(db,owner(),money,recorded,money.accounts())!=null){
+      MoneyFinancialEngineService.autoConfirmNew(db,json,money,owner(),fact,Instant.now(),ordinaryAdmission,financialAutoConfirm);
+      recorded=money.transaction(fact);
+      if("UNRESOLVED".equals(recorded.meaningState())
+         && !Boolean.TRUE.equals(db.queryForObject("select observed_direction is not null from money_transactions where user_id=? and id=?",Boolean.class,owner(),fact)))
+       MoneyObservedDirectionService.publishNew(db,owner(),recorded);
+     }
      UUID event=UUID.randomUUID();
-     // V73 enqueues every ledger INSERT. Review admits financial facts only; later explicit Bookkeeping requests can requeue normally.
-     db.update("update money_classification_jobs set status='PROTECTED',result=cast(? as jsonb),updated_at=now() where user_id=? and transaction_id=? and status='QUEUED' and not requested",json.writeValueAsString(Map.of("reason","REVIEW_ADMISSION_ONLY")),owner(),fact);
+     if("UNRESOLVED".equals(recorded.meaningState()))
+      db.update("update money_classification_jobs set status='PROTECTED',result=cast(? as jsonb),updated_at=now() where user_id=? and transaction_id=? and status='QUEUED' and not requested",json.writeValueAsString(Map.of("reason","REVIEW_ADMISSION_ONLY")),owner(),fact);
      db.update("insert into money_ai_events(id,user_id,subject_id,kind,payload) values(?,?,?,'MOVE_TO_BOOKKEEPING',cast(? as jsonb))",event,owner(),subject,json.writeValueAsString(Map.of("kind","RAW","before",item,"transactionId",fact,"after",Map.of("version",processingVersion,"state","COMPLETED"))));
      write(input.previewId(),"REVIEW_BATCH_RESULT",key,Map.of("id",subject,"kind",kind,"status","SAVED","eventId",event,"transactionId",fact,"canUndo",false));
     }else{if(!gate0){var current=ai.item(subject,kind,false);require(exclusion(current,action)==null,"처리 적격성이 변경되었습니다. 새 미리보기가 필요합니다.");}var result=ai.decide(new MoneyAiService.Decision(subject,kind,action,n(item.get("transactionVersion")),n(item.get("overrideVersion")),n(item.get("projectionVersion")),n(item.get("version")),Map.of(),null));write(input.previewId(),"REVIEW_BATCH_RESULT",key,Map.of("id",subject,"kind",kind,"status","SAVED","eventId",result.get("eventId"),"canUndo",Boolean.TRUE.equals(((Map<String,Object>)result.get("item")).get("canUndo"))));}return null;});}

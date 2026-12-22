@@ -417,8 +417,7 @@ public class MoneyFinancialEngineService {
                    where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'
                 """, owner, fact.id(), fact.version());
         if (changed != 1) throw new OptimisticLockConflictException("새 거래의 금융 의미가 변경되었습니다.");
-        if (fact.type() == TransactionType.EXPENSE) money.applyCategoryRule(fact.id());
-        money.applyMeaningRules(fact.id());
+        money.applyConfirmedBookkeepingRules(fact.id());
         var audit = new LinkedHashMap<String,Object>();
         audit.put("origin", "AUTO");
         audit.put("type", fact.type());

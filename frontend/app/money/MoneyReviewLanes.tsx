@@ -1,7 +1,7 @@
 "use client";
 import {Fragment, useEffect, useId, useState} from 'react';
 import {useSearchParams} from 'next/navigation';
-import {UNIFIED,type UnifiedRow} from '@/lib/money/unified';
+import {UNIFIED,type UnifiedRow,type ReviewCounts} from '@/lib/money/unified';
 import {reviewReasons} from '@/lib/money/meaning';
 import {moneyAmount} from '@/lib/money/accounts';
 import {seoul} from '@/lib/money/model';
@@ -27,11 +27,15 @@ type ReviewRow=UnifiedRow&{reviewReason:string};
 type Failure={id:string;command:string;reason:string;message?:string;occurredAt:string};
 type Page<T>={items:T[];total:number};
 
-export function MoneyReviewLanes(p:Props & {onPendingCount?:(count:number)=>void}){
+export function MoneyReviewLanes(p:Props){
   const tabs=useId(),query=useSearchParams();
+  const counts=useMoneyData<ReviewCounts>(UNIFIED+"/review/counts").data?.lanes;
   const [lane,setLane]=useMoneyViewState<Lane>('money-review-workspace',()=>lanes.find(l=>l.value===query.get('lane'))?.value??'PENDING');
   return <section>
-    <MoneyNavigationTabs id={tabs} label="검토 업무" selected={lane} items={[...lanes]}
+    <p className="money-muted">검토 탭은 전체 기간 기준입니다. 처리 오류 건수는 확인이 필요한 알림 기준입니다.</p>
+    <MoneyNavigationTabs id={tabs} label="검토 업무" selected={lane} items={lanes.map(({value,label})=>({
+      value,label:counts?.[value]==null?label:label+" "+counts[value].toLocaleString('ko-KR')+"건"
+    }))}
       onSelect={value=>{if(p.changeContext?.()!==false)setLane(value as Lane);}}/>
     <div role="tabpanel" id={tabs+'-panel'} aria-labelledby={tabs+'-tab-'+lane}>
       {lane==='UNRESOLVED'||lane==='FOLLOWUP'?<FinancialLane key={lane} {...p} lane={lane}/>:

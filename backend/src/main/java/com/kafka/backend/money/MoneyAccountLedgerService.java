@@ -187,6 +187,11 @@ public class MoneyAccountLedgerService {
     }
    }
    decisions.apply(id,input,before);
+   var applied=decisions.fact(id,false);
+   if("UNRESOLVED".equals(before.get("meaning_state")) && "CONFIRMED".equals(applied.get("meaning_state"))
+       && "NONE".equals(applied.get("relationStatus"))){
+    money.applyConfirmedBookkeepingRules(id);
+   }
    var latest=clean(decisions.fact(id,false));
    if(Boolean.TRUE.equals(input.requireApplied())){
     require(MoneyOwnerFinancialDecision.meaningApplied(latest) && "NONE".equals(latest.get("relationStatus")),

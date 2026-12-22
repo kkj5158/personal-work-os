@@ -57,6 +57,11 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
    if(q.get('from')==='2027-01-01'||q.get('accountIds')!=='source')return {loanRepayment:'0',loanRepaymentBreakdown:{byLoan:[],byPart:{principal:'0',interest:'0',fee:'0'}},unallocatedAmount:'0',unallocatedCount:0} as T;
    return {loanRepayment:'142000',loanRepaymentBreakdown:{byLoan:[{loanId:'loan-a',label:'합성 대출 A',amount:'140000'},{loanId:null,label:'미연결 대출상환',amount:'2000'}],byPart:{principal:'80000',interest:'19000',fee:'1000',unallocated:'42000'}},unallocatedAmount:'42000',unallocatedCount:2} as T;
   }
+  if(path.startsWith('/bookkeeping/unified/table?')&&q.get('bucket')==='PROVISIONAL_OUT'){
+   const cash={...allocated,type:'EXPENSE',id:'awaiting-cash',amount:17,title:'합성 대기 출금',
+    meaning_state:'UNRESOLVED',provisionalDirection:'EXPENSE',loan_id:null};
+   return {items:[cash],total:2,filteredAmount:17,currency:'KRW'} as T;
+  }
   if(path.startsWith('/bookkeeping/unified?')){
    let items:(typeof allocated|typeof pending|typeof unlinked)[]=q.has('repaymentGroup')?(q.get('repaymentGroup')==='unlinked'?[unlinked]:[allocated,pending]):q.get('repaymentPart')==='UNALLOCATED'?[pending,unlinked]:[allocated];
    if(q.get('accountIds')!=='source')items=[];
@@ -68,7 +73,7 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
    const zero=q.get('from')==='2027-01-01'||q.get('accountIds')!=='source';
    if(q.get('from')==='2026-12-01'){await decemberRead;throw Error('월간 합계 테스트 실패');}
    if(q.get('from')==='2027-01-01')return {actualIncome:0,consumption:-50000,totalExpense:-50000,loanRepayment:0,composition:[{bucket:'E',categoryId:null,amount:-50000,count:2}]} as T;
-   return {actualIncome:100,consumption:100,provisionalIncome:11,provisionalExpense:17,totalExpense:zero?100:142100,loanRepayment:zero?0:142000,savingsIn:5100,savingsOut:900,savingsMovement:6000,savingsNet:4200,composition:[{bucket:"I",categoryId:null,amount:40,count:1},{bucket:"I",categoryId:"salary",amount:60,count:1}]} as T;
+   return {actualIncome:100,consumption:100,provisionalIncome:11,provisionalExpense:17,totalExpense:zero?100:142100,loanRepayment:zero?0:142000,savingsIn:5100,savingsOut:900,savingsMovement:6000,savingsNet:4200,composition:[{bucket:"I",categoryId:null,amount:40,count:1},{bucket:"I",categoryId:"salary",amount:60,count:1},{bucket:"PROVISIONAL_IN",categoryId:null,amount:11,count:1},{bucket:"PROVISIONAL_OUT",categoryId:null,amount:17,count:2}]} as T;
   }
   if(path.startsWith('/v4/contributions?')){const matching=q.get('search')?rows.filter(r=>r.title.includes(q.get('search')!)):rows,offset=Number(q.get('offset'));return {items:matching.slice(offset,offset+50),total:matching.length,filteredAmount:matching.length*100,totals:{amount:5100,count:51,analyticsUnavailable:false,unknownHistoryCount:0,currencies:['KRW'],composition:[{accountId:'installment',label:'purpose installment',amount:5100,count:51}]}} as T;}
   if(path.includes('category-groups')||path==='/loans')return [] as T;
@@ -96,8 +101,19 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   assert.deepEqual([...document.querySelectorAll('.money-month-kpi h3')].map(n=>n.textContent),['실제 소득','전체 지출','대출상환','저축 잔액','적금 잔액']);
   assert.deepEqual([...document.querySelectorAll('.money-month-donut h3')].map(n=>n.textContent),['소득 구성','일반 소비 구성','대출상환 구성','저축 구성','적금 구성']);
   assert.deepEqual([...document.querySelectorAll('.money-month-kpi strong')].map(n=>n.textContent),['100원','142,100원','142,000원','5,100원','확인 필요']);
-  assert.match(document.querySelector('.money-month-cards')!.textContent!,/확인 대기 입금 11원 제외/);
-  assert.match(document.querySelector('.money-month-cards')!.textContent!,/확인 대기 출금 17원 제외/);
+  assert.match(document.querySelector('.money-month-cards')!.textContent!,/확인 대기 입금 1건 · 11원/);
+  assert.match(document.querySelector('.money-month-cards')!.textContent!,/확인 대기 출금 2건 · 17원/);
+  await act(()=>document.querySelector<HTMLButtonElement>('[data-tone="expense"] .money-month-pending')!.click());await tick();
+  const pendingPath=paths.findLast(p=>p.includes('bucket=PROVISIONAL_OUT'))!;
+  const pendingQuery=new URL(pendingPath,'https://test.example').searchParams;
+  assert.deepEqual([...pendingQuery.entries()],[
+   ['accountIds','source'],['bucket','PROVISIONAL_OUT'],['currency','KRW'],['from','2026-11-01'],
+   ['limit','10'],['offset','0'],['to','2026-11-30'],
+  ]);
+  assert.match(document.querySelector('.money-unified-chip')!.textContent!,/2건 · 17원/);
+  assert.equal(document.querySelector('[data-scope="provisional"] [role="switch"]'),null);
+  await act(()=>document.querySelector<HTMLButtonElement>('.money-unified-chip button')!.click());await tick();
+  assert.ok(document.querySelector('[data-scope="all"]'));
   assert.ok(paths.some(p=>p.startsWith('/v4/summary?')&&p.includes('accountIds=source')));
   assert.ok(paths.some(p=>p.includes('/loan-repayments?')&&p.includes('accountIds=source')));
   const incomeLegend=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>('[data-tone="income"] .money-month-legend button')].find(button=>button.textContent?.startsWith(label))!;

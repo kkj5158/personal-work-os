@@ -5,7 +5,8 @@ export type LoanFilter = {kind:"LOAN_PAYMENT";label:string} & ({loanId:string|nu
 export type BookCategoryFilter = {kind:MeaningKind;categoryId:string;label:string};
 export type SavingsFilter = {kind:"SAVINGS";bucket:"SI"|"SO";label:string};
 export type StockFilter = {kind:"STOCK";accountId:string;label:string;asOf:string;member:StatisticalMember};
-export type MonthlyFilter = StockFilter | BookCategoryFilter | SavingsFilter | { kind: "INSTALLMENT"; accountId: string; label: string } | { kind:"FAMILY_SUPPORT";categoryId:string;label:string } | LoanFilter;
+export type ProvisionalFilter = {kind:"PROVISIONAL";bucket:"PROVISIONAL_IN"|"PROVISIONAL_OUT";label:string};
+export type MonthlyFilter = ProvisionalFilter | StockFilter | BookCategoryFilter | SavingsFilter | { kind: "INSTALLMENT"; accountId: string; label: string } | { kind:"FAMILY_SUPPORT";categoryId:string;label:string } | LoanFilter;
 export type LoanRepaymentSummary = {
   currency:"KRW";
   loanRepayment:string;

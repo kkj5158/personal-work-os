@@ -42,6 +42,9 @@
 .money-month-kpi h3{display:flex;align-items:center;gap:7px;font-size:13px;color:#344865;margin:0}
 .money-month-kpi svg{color:var(--kpi-color)}
 .money-month-kpi strong{font-variant-numeric:tabular-nums;font-size:clamp(17px,2cqw,27px);letter-spacing:-.025em;overflow-wrap:anywhere}
+.money-month-kpi .money-month-pending{justify-self:start;border:0;padding:0;background:none;color:#345a88;font-size:11px;text-align:start;text-decoration:underline;text-underline-offset:2px}
+.money-month-kpi .money-month-pending:disabled{color:#536988;text-decoration:none}
+.money-month-kpi .money-month-pending[aria-pressed="true"]{font-weight:700}
 .money-month-kpi small{color:#536988;font-size:11px;overflow-wrap:anywhere}
 .money-month-card .money-month-donut{border:0;border-top:1px solid #e5ebf3;border-radius:0;padding:8px 0 0;background:transparent;flex:1;container-type:normal}
 .money-month-card .money-month-donut header{min-height:26px}
