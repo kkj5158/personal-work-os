@@ -92,6 +92,7 @@ function Timeline({
   state,
   profile,
   embedded,
+  preserveInlineEditOn,
   register,
   manage,
   activate,
@@ -102,6 +103,7 @@ function Timeline({
   state: State;
   profile: Profile;
   embedded?: boolean;
+  preserveInlineEditOn?: (target: EventTarget | null) => boolean;
   register: (fn: Guard) => void;
   manage: (edit?: boolean) => Promise<void>;
   activate: (id: string) => void;
@@ -652,6 +654,7 @@ function Timeline({
   const postCard = (p: Post) => (
     <LogPost
       key={p.id}
+      preserveInlineEditOn={preserveInlineEditOn}
       owner={owner}
       profile={profile}
       post={p}
@@ -1431,17 +1434,22 @@ function Settings({
   );
 }
 
-type LogPresentation = { embedded?: boolean; requireSharedJournal?: boolean };
+type LogPresentation = {
+  embedded?: boolean;
+  requireSharedJournal?: boolean;
+  preserveInlineEditOn?: (target: EventTarget | null) => boolean;
+};
 
-export default function LogApp({ scope = "blog", embedded = scope === "diet", requireSharedJournal = false }:
+export default function LogApp({ scope = "blog", embedded = scope === "diet", requireSharedJournal = false, preserveInlineEditOn }:
   LogPresentation & { scope?: LogScope }) {
-  const surface = <LogSurface key={scope} embedded={embedded} requireSharedJournal={requireSharedJournal}/>;
+  const surface = <LogSurface key={scope} embedded={embedded} requireSharedJournal={requireSharedJournal}
+    preserveInlineEditOn={preserveInlineEditOn}/>;
   return <LogScopeContext.Provider value={scope}>
     {scope === "diet" ? <DietThreadsProvider>{surface}</DietThreadsProvider> : surface}
   </LogScopeContext.Provider>;
 }
 
-function LogSurface({ embedded, requireSharedJournal }: LogPresentation) {
+function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: LogPresentation) {
   const scope = useLogScope();
   const [state, setState] = useState<State | null>(null),
     [error, setError] = useState(""),
@@ -1653,6 +1661,7 @@ function LogSurface({ embedded, requireSharedJournal }: LogPresentation) {
           state={state}
           profile={profile}
           embedded={embedded}
+          preserveInlineEditOn={preserveInlineEditOn}
           register={register}
           manage={manage}
           activate={(id) => void activate(id).catch((failure) => notify(errorText(failure)))}
