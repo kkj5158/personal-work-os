@@ -20,6 +20,12 @@ public class MoneyBookkeepingWorkspaceController {
         return workspace.bookkeeping(filter);
     }
 
+    @GetMapping("/api/money/bookkeeping/unified/table")
+    public TablePage table(@ModelAttribute Filter filter, @RequestParam(required=false) SliceBucket bucket,
+            @RequestParam(required=false) String category) {
+        return workspace.table(filter,bucket,category);
+    }
+
     @GetMapping("/api/money/bookkeeping/unified/contributions")
     public MoneyV4ReadService.Page contributions(@RequestParam LocalDate from, @RequestParam LocalDate to,
             @RequestParam String bucket, @RequestParam String category, @RequestParam(required=false) String accountIds,

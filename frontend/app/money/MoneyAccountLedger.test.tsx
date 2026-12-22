@@ -407,11 +407,11 @@ test('monthly composition persists family support and sends the account and exac
   switch(endpoint){
    case '/v4/composition-preference':return preference as T;
    case '/v4/income-composition':return {...preference,actualIncome:110000,familySupport:30000,chartIncome:preference.includeFamilySupport?140000:110000,
-    composition:preference.includeFamilySupport?[{bucket:'FAMILY_SUPPORT',categoryId:'support',amount:30000,count:1}]:[]} as T;
+    composition:[{bucket:'I',categoryId:null,amount:110000,count:1},...(preference.includeFamilySupport?[{bucket:'FAMILY_SUPPORT',categoryId:'support',amount:30000,count:1}]:[])]} as T;
    case '/v4/statistical-balances':return {asOfCutoff:cut,unresolved:[],
     savings:{total:580000,confirmedPartialSum:580000,memberCount:1,knownCount:1,members:[savings]},
     installment:{total:null,confirmedPartialSum:null,memberCount:1,knownCount:0,members:[unknown]}} as T;
-   case '/v4/summary':return {actualIncome:110000,consumption:0,totalExpense:0,loanRepayment:0,composition:[]} as T;
+   case '/v4/summary':return {actualIncome:110000,consumption:0,totalExpense:0,loanRepayment:0,composition:[{bucket:'I',categoryId:null,amount:110000,count:1}]} as T;
    default:return {} as T;
   }
  };
@@ -428,13 +428,13 @@ test('monthly composition persists family support and sends the account and exac
   const charts=()=>[...document.querySelectorAll('.money-month-donut')];
   const center=(index:number)=>charts()[index].querySelector('.money-month-center strong')?.textContent;
   assert.equal(charts().length,5);
-  assert.equal(center(0),'110,000원');
+  assert.equal(center(0),'1건');
   assert.equal(center(4),'확인 필요');
   assert.match(charts()[4].textContent!,/확인 0\/1계좌.*잔액 근거 없음|잔액 근거 없음.*확인 0\/1계좌/);
   await act(()=>charts()[0].querySelector<HTMLInputElement>('input[type=checkbox]')!.click());await tick();
   assert.deepEqual(writes,[{includeFamilySupport:true,expectedVersion:0}]);
-  assert.equal(center(0),'140,000원');
-  assert.equal(document.querySelector('.money-month-kpis strong')?.textContent,'110,000원');
+  assert.equal(center(0),'2건');
+  assert.equal(document.querySelector('.money-month-kpi strong')?.textContent,'110,000원');
   await act(()=>charts()[3].querySelector<HTMLButtonElement>('.money-month-legend button')!.click());
   assert.equal(drilldown.kind,'STOCK');
   assert.equal(drilldown.accountId,'one');

@@ -28,7 +28,7 @@ public class MoneyV4ReadService {
     private static final Set<String> BUCKETS = Set.of("I", "E", "L", "SI", "SO", "UNKNOWN_INCOME", "UNKNOWN_SAVINGS", "UNKNOWN_TRACKING", "FAMILY_SUPPORT");
     private final NamedParameterJdbcTemplate db;
     private final CurrentUserProvider users;
-    private static final String facts = loadProjection();
+    static final String facts = loadProjection();
 
     private static String loadProjection() {
         try {
@@ -99,7 +99,7 @@ public class MoneyV4ReadService {
                           BigDecimal savingsOut, BigDecimal savingsNet, BigDecimal savingsMovement,
                           long unqualifiedIncomeCount, long unknownSavingsCount, long unknownTrackingCount, List<Slice> composition, BigDecimal provisionalIncome, BigDecimal provisionalExpense) {}
 
-    private String accountScope(String accounts, MapSqlParameterSource params) {
+    static String accountScope(String accounts, MapSqlParameterSource params) {
         var selected = parseAccountScope(accounts);
         if (selected == null) return "";
         if (selected.isEmpty()) return " AND false";
@@ -298,6 +298,14 @@ public class MoneyV4ReadService {
             covered==members.size()?(BigDecimal)close.get("amount"):null,covered,members);
     }
 
+    static String categoryScope(String category, MapSqlParameterSource params) {
+        if ("uncategorized".equals(category)) return " AND assigned_category IS NULL";
+        boolean direct = category.startsWith("direct:");
+        params.addValue("category", MoneyMeaningService.uuid(direct ? category.substring(7) : category));
+        return direct ? " AND assigned_category=:category" :
+            " AND assigned_category IN (SELECT id FROM money_categories WHERE user_id=:owner AND (id=:category OR parent_id=:category))";
+    }
+
     public record Page(long total, BigDecimal filteredAmount, List<Map<String,Object>> items) {}
 
     public Page items(LocalDate from, LocalDate to, String currency, String bucket, String accounts,
@@ -307,13 +315,7 @@ public class MoneyV4ReadService {
         var where = new StringBuilder(" FROM contributions WHERE bucket=:bucket").append(accountScope(accounts, params));
         if (category != null) {
             require(Set.of("I", "E", "FAMILY_SUPPORT").contains(bucket), "분류별 조회 항목을 확인하세요.");
-            if ("uncategorized".equals(category)) where.append(" AND assigned_category IS NULL");
-            else {
-                boolean direct = category.startsWith("direct:");
-                params.addValue("category", MoneyMeaningService.uuid(direct ? category.substring(7) : category));
-                where.append(direct ? " AND assigned_category=:category" :
-                    " AND assigned_category IN (SELECT id FROM money_categories WHERE user_id=:owner AND (id=:category OR parent_id=:category))");
-            }
+            where.append(categoryScope(category, params));
         }
         if (loan != null) {
             require(bucket.equals("L"), "대출별 조회 항목을 확인하세요.");

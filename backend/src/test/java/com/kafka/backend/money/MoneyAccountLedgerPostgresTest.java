@@ -24,6 +24,83 @@ class MoneyAccountLedgerPostgresTest {
  }
  @SuppressWarnings("unchecked") private List<Map<String,Object>> items(Map<String,Object> response){return (List<Map<String,Object>>)response.get("items");}
  private Map<String,Object> read(MoneyAccountLedgerService ledger,UUID account,int limit,int offset){return ledger.read("2026-09-01","2026-09-30",account,null,"ALL",null,limit,offset);}
+ @Test void scopedBookkeepingSharesRowsAndAggregatesBeforePaging(){base.check(e->{
+  var owner=MoneyPostgresIntegrationTest.OWNER;
+  var db=e.db();
+  var ledger=ledger(e);
+  var workspace=new MoneyBookkeepingWorkspace(db,()->owner,ledger,null,e.money(),new MoneyV4ReadService(new NamedParameterJdbcTemplate(db),()->owner));
+  var account=e.money().createAccount(new AccountInput("SHINHAN","급여/수익 통장",AccountRole.SPENDING,null,null));
+  var salary=e.product().initializeCategories().stream().filter(c->c.name().equals("급여")).findFirst().orElseThrow();
+  var from=java.time.LocalDate.parse("2026-12-01");
+  var to=java.time.LocalDate.parse("2026-12-31");
+  new MoneyMeaningService(db,()->owner,JsonMapper.builder().build()).saveTracking(new MoneyMeaningService.TrackingInput(List.of(),List.of(account.id()),0L));
+  db.update("update money_tracking_selections set effective_at='2026-11-30T00:00:00+09:00' where user_id=?",owner);
+  var amounts=List.of(84671,475012,84671,84671,84671,69701,84671,84671,84671,84671,19959,84671,84671,84671,84671,30000,1238);
+  var ids=new ArrayList<UUID>();
+  String insert="""
+      insert into money_transactions(id,user_id,type,to_account_id,amount,occurred_at,counterparty_text,
+          observed_direction,meaning_state,category_id)
+      values (?,?,'INCOME',?,?,?,'급여','INCOME',?,?)
+      """;
+  for(int i=0;i<amounts.size();i++){
+   var id=UUID.randomUUID();
+   ids.add(id);
+   var when=Instant.parse("2026-12-16T09:15:00Z").minusSeconds(86400L*(i==2?1:Math.min(i,14)));
+   db.update(insert,id,owner,account.id(),amounts.get(i),java.sql.Timestamp.from(when),i<15?"CONFIRMED":"UNRESOLVED",i>=7&&i<15?salary.id():null);
+   if(i<7)db.update("""
+       insert into money_meaning_audit(id,user_id,subject_id,action,previous_value,next_value)
+       values (?,?,?,'FINANCIAL_ENGINE_OWNER_CONFIRM','{}','{"type":"INCOME","version":0}')
+       """,UUID.randomUUID(),owner,id);
+  }
+  var accountScope=account.id().toString();
+  var full=new MoneyBookkeepingWorkspace.Filter(from,to,null,accountScope,null,null,null,"KRW",null,null,50,0,false);
+  var first=new MoneyBookkeepingWorkspace.Filter(from,to,null,accountScope,null,null,null,"KRW",null,null,2,0,false);
+  var next=new MoneyBookkeepingWorkspace.Filter(from,to,null,accountScope,null,null,null,"KRW",null,null,2,2,false);
+  var empty=new MoneyBookkeepingWorkspace.Filter(from,to,null,"none",null,null,null,"KRW",null,null,2,0,false);
+  var unclassified=new MoneyBookkeepingWorkspace.Filter(from,to,null,accountScope,null,null,true,"KRW",null,null,50,0,false);
+  var bucket=MoneyBookkeepingWorkspace.SliceBucket.I;
+  var firstPage=workspace.table(first,bucket,"uncategorized");
+  var all=workspace.table(full,null,null);
+  assertThat(all.directionCounts()).containsEntry("INCOME",17L);
+  assertThat(workspace.table(unclassified,null,null).total()).isEqualTo(9);
+  assertThat(firstPage.total()).isEqualTo(7);
+  assertThat(firstPage.filteredAmount()).isEqualByComparingTo("968068");
+  var equalTimeIds=ids.subList(1,3).stream().sorted(Comparator.comparing(UUID::toString)).toList();
+  assertThat(firstPage.items()).extracting(row->row.get("id")).containsExactly(ids.getFirst(),equalTimeIds.getFirst());
+  assertThat(workspace.table(next,bucket,"uncategorized").items()).extracting(row->row.get("id"))
+      .containsExactly(equalTimeIds.getLast(),ids.get(3));
+  var t01=firstPage.items().getFirst();
+  var fullRow=new LinkedHashMap<>(all.items().getFirst());
+  fullRow.put("contributionAmount",t01.get("contributionAmount"));
+  assertThat(t01).isEqualTo(fullRow);
+  assertThat(t01).containsEntry("title","급여 → 급여/수익 통장").containsEntry("categoryEligible",true)
+      .containsEntry("declaredFinancialType",null).containsEntry("meaningApplied",true);
+  assertThat(workspace.table(empty,bucket,"uncategorized").total()).isZero();
+  var another=new MoneyBookkeepingWorkspace(db,UUID::randomUUID,ledger,null,e.money(),new MoneyV4ReadService(new NamedParameterJdbcTemplate(db),UUID::randomUUID));
+  assertThat(another.table(full,bucket,"uncategorized").total()).isZero();
+  var metrics=new MoneyV4ReadService(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(db),()->owner);
+  assertThat(metrics.summary(from,to,"KRW",accountScope).actualIncome()).isEqualByComparingTo("1580724");
+  assertThat(metrics.summary(from,to,"KRW",accountScope).provisionalIncome()).isEqualByComparingTo("31238");
+  var assigned=workspace.table(full,bucket,salary.parentId().toString());
+  assertThat(assigned.total()).isEqualTo(8);
+  assertThat(assigned.filteredAmount()).isEqualByComparingTo("612656");
+
+  var row=ledger.row(ids.getFirst());
+  var command=new Category(UUID.randomUUID(),((Number)row.get("version")).longValue(),
+      row.get("fingerprint").toString(),salary.id(),((Number)row.get("classificationVersion")).longValue(),true);
+  assertThat(ledger.category(ids.getFirst(),command)).containsEntry("status","APPLIED");
+  assertThat(ledger.category(ids.getFirst(),command)).containsEntry("status","APPLIED");
+  var changed=workspace.table(first,bucket,"uncategorized");
+  assertThat(changed.total()).isEqualTo(6);
+  assertThat(changed.filteredAmount()).isEqualByComparingTo("883397");
+  var assignedAfter=workspace.table(full,bucket,"direct:"+salary.id());
+  assertThat(assignedAfter.total()).isEqualTo(9);
+  assertThat(assignedAfter.filteredAmount()).isEqualByComparingTo("697327");
+  assertThat(metrics.summary(from,to,"KRW",accountScope).actualIncome()).isEqualByComparingTo("1580724");
+  var searching=new MoneyBookkeepingWorkspace.Filter(from,to,"급여/수익 통장",accountScope,null,null,null,"KRW",null,null,1,0,false);
+  assertThat(workspace.table(searching,bucket,"direct:"+salary.id()).total()).isEqualTo(9);
+ });}
+
  @Test void contributionPagesShareLedgerFieldsAndKeepTheChartMembership(){base.check(e->{
   var owner=MoneyPostgresIntegrationTest.OWNER;
   var db=e.db();

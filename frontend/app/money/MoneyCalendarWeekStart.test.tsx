@@ -67,6 +67,8 @@ test("server week toggle preserves authoritative payroll, filters, editor and ad
     await act(async () => document.querySelector('[role="dialog"]')!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await act(async () => root.unmount()); root = createRoot(document.getElementById("root")!); await act(async () => root.render(tree())); await buttonText("October fixture"); assert.equal(select().value, "MONDAY");
     await buttonText("Other account"); assert.equal(select().value, "SUNDAY"); await buttonText("Original account"); assert.equal(select().value, "MONDAY");
+    // Changing account scope resets the displayed month to today.
+    await buttonText("October fixture");
     await act(async () => { const status = document.querySelector<HTMLSelectElement>(".mc-toolbar label:last-child select")!; status.value = "OFF"; status.dispatchEvent(new dom.window.Event("change", { bubbles: true })); });
     await toggle("SUNDAY"); await toggle("MONDAY"); assert.equal(document.querySelector<HTMLSelectElement>(".mc-toolbar label:last-child select")!.value, "OFF");
     assert.ok(reads.some(path => path.includes("month=2026-11&status=OFF"))); assert.ok(writes > 0);

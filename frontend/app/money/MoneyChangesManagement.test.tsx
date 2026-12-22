@@ -103,8 +103,8 @@ test('installment KPI and donut distinguish bank observation, partial coverage, 
    ...(item.name==='estimate'?{confidence:'ESTIMATED',estimatedCount:1,unknownCount:0,displayTotal:'7900',estimatedSubtotal:'7900'}:{})};
   api.get=async<T,>(path:string)=>(path.includes('/statistical-balances?')?{asOfCutoff:'2026-11-30T14:59:59Z',unresolved:[],savings:{...group,members:[]},installment:group}:null) as T;
   await act(()=>root.render(<MoneyDataProvider key={item.name}><MoneyMonthlySummary from="2026-11-01" to="2026-11-30" categories={[]} scope={null} loanAccounts={null} filter={null} onFilter={()=>true}/></MoneyDataProvider>));
-  const kpi=document.querySelector('.money-month-kpis section:last-child')!;
-  const donut=document.querySelector('.money-month-donut:last-child')!;
+  const kpi=document.querySelector('.money-month-card:last-child .money-month-kpi')!;
+  const donut=document.querySelector('.money-month-card:last-child .money-month-donut')!;
   assert.equal(kpi.querySelector('strong')!.textContent,item.amount,item.name);
   assert.equal(donut.querySelector('.money-month-center strong')!.textContent,item.amount,item.name);
   assert.ok(kpi.textContent!.includes(item.note),item.name);

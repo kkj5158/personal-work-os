@@ -79,6 +79,9 @@ public class MoneyAccountLedgerService {
   enrich(items,accountId);return Map.of("items",items,"total",summary.get("total"),"accountCounts",accountCounts,"summary",summary);
  }
  void enrich(List<Map<String,Object>> items,UUID accountId){
+  enrich(items,accountId,true);
+ }
+ void enrich(List<Map<String,Object>> items,UUID accountId,boolean quickProof){
   if(items.isEmpty())return;UUID[] ids=items.stream().map(row->(UUID)row.get("id")).toArray(UUID[]::new);
   var books=new HashMap<UUID,Map<String,Object>>();for(var book:db.queryForList(MoneyWebService.V4_BOOK+"select * from effective where id=any(?)",owner(),ids))books.put((UUID)book.get("id"),web.decodeBook(clean(book)));
   var classificationVersions=new HashMap<UUID,Long>();
@@ -95,15 +98,21 @@ public class MoneyAccountLedgerService {
     order by a.subject_id,a.created_at desc,a.id desc
    """,owner(),ids))origins.put((UUID)origin.get("subject_id"),(String)origin.get("origin"));
   List<MoneyAccount> accounts=null;
-  for(var item:items){UUID id=(UUID)item.get("id");boolean eligible=MoneyOwnerFinancialDecision.meaningApplied(item)&&Set.of("EXPENSE","INCOME","REFUND","LOAN_PAYMENT","LOAN_RECEIPT").contains(item.get("type"));item.put("categoryEligible",eligible);
+  for(var item:items){UUID id=(UUID)item.get("id");item.put("originalTitle",item.get("title"));boolean eligible=MoneyOwnerFinancialDecision.meaningApplied(item)&&Set.of("EXPENSE","INCOME","REFUND","LOAN_PAYMENT","LOAN_RECEIPT").contains(item.get("type"));item.put("categoryEligible",eligible);
    item.put("classificationVersion",classificationVersions.getOrDefault(id,0L));
    if(eligible&&books.containsKey(id)){var book=books.get(id);boolean inScope=tracked.contains(id)&&!Boolean.TRUE.equals(book.get("excluded"));item.put("classificationInScope",inScope);book.put("categoryWritePath",inScope&&Set.of("INCOME","EXPENSE").contains(item.get("type"))?"RECOMMENDATION":"ACCOUNT_LEDGER");book.put("categoryScopeReason",inScope?"":"가계부 추적·통계 범위 밖입니다. 직접 분류는 이 거래에만 적용되며 통계 포함 설정은 바뀌지 않습니다.");item.put("book",book);item.put("title",book.get("title"));item.put("memo",book.get("memo"));item.put("category_id",book.get("categoryId"));}
-   else item.put("category_id",item.get("semanticCategoryId"));
+   else {
+    item.put("category_id",item.get("semanticCategoryId"));
+    if(!quickProof&&books.containsKey(id)) {
+     var book=books.get(id);
+     item.put("title",book.get("title"));item.put("memo",book.get("memo"));
+    }
+   }
    var links=sources.getOrDefault(id,List.of());item.put("sources",links);item.put("sourceCount",links.size());
    item.put("meaningOrigin",item.get("declaredFinancialType")!=null?"OWNER":origins.get(id));
    item.put("meaningApplied",MoneyOwnerFinancialDecision.meaningApplied(item));
    boolean quick=false;
-   if(item.get("declaredFinancialType")==null&&"UNRESOLVED".equals(item.get("meaning_state"))&&links.size()==1&&links.getFirst().get("parse_attempt_id")!=null){
+   if(quickProof&&item.get("declaredFinancialType")==null&&"UNRESOLVED".equals(item.get("meaning_state"))&&links.size()==1&&links.getFirst().get("parse_attempt_id")!=null){
     if(accounts==null)accounts=money.accounts();
     quick=MoneyFinancialEvidence.quickProof(db,owner(),money,money.transaction(id),accounts)!=null;
    }
