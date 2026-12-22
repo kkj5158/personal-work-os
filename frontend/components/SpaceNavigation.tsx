@@ -122,10 +122,10 @@ export function SpaceNavigation({ pathname, history }: {
         <NavigationMenu label="Space 전환" className="pos-space-select" options={spaceOptions} onNavigate={go}><LayoutGrid size={16}/><span>Space 전환</span></NavigationMenu>
       </div>
     </header>
-    {current?.spaceId === "work" && <nav className="pos-space-rail" aria-label="Space 선택">
+    <nav className="pos-space-rail" aria-label="Space 선택">
       <button type="button" className="pos-rail-home" aria-label="POS 전체 홈" onClick={() => setView("home")}>P.</button>
       {spaceOptions.map(space => { const Icon = spaceIcons[space.id]; return <a key={space.id} href={space.href} aria-disabled={!space.href || undefined} aria-label={space.name} aria-current={space.active ? "page" : undefined} title={space.name} onClick={event => link(event, space.href)}><Icon size={20}/><span>{space.shortName}</span></a>; })}
-    </nav>}
+    </nav>
     {dialogOpen && <dialog ref={dialog} className={`pos-space-home${view === "settings" ? " pos-space-defaults" : ""}`} aria-labelledby={view === "settings" ? "pos-space-defaults-title" : "pos-space-home-title"} onCancel={close} onClick={event => { if (event.target === event.currentTarget) close(); }}>
       {view === "settings" ? <SpaceDefaultsSettings key={preferences.scope} onClose={close} onBack={() => { returnToSettings.current = true; setView("home"); }}/>
         : <div><header><div><small>PERSONAL OS / {SPACES.length} SPACES</small><h1 id="pos-space-home-title">Space 홈</h1></div><button type="button" aria-label="Space 홈 닫기" onClick={close}><X size={20}/></button></header>
