@@ -12,10 +12,10 @@ import { CalendarRail } from "./CalendarRail";
 import { CalendarEditor } from "./CalendarEditor";
 import { ReflectionModal } from "./ReflectionModal";
 import { useCalendarEditor, type CalendarToast } from "./useCalendarEditor";
-import { blockEditor, editorBlock, hasValidEditorTiming, newEditor, stateEditor, unscheduledEditor } from "./editorModel";
+import { blockEditor, editorBlock, hasValidEditorTiming, newEditor, unscheduledEditor } from "./editorModel";
 import { calendarCategories, categoryAppearance, categoryVisible, legacyColorImports, readPreferences, recentColor, EMPTY_PREFERENCES, PREFERENCE_KEY, type CalendarCategory, type CalendarPreferences } from "./appearance";
 import type { GridBlock } from "./gridTypes";
-import type { ActivityCategory, CalendarRangeResponse, CalendarStateBlockDto, CalendarUnscheduledActualDto, LifeCategoryDto } from "@/lib/api/types";
+import type { ActivityCategory, CalendarRangeResponse, CalendarUnscheduledActualDto, LifeCategoryDto } from "@/lib/api/types";
 import { getCalendarRange } from "@/lib/api/calendar";
 import { listCategories, setCategoryColor } from "@/lib/api/categories";
 import { listLifeCategories, setLifeCategoryColor } from "@/lib/api/lifeCategories";
@@ -25,7 +25,6 @@ import "./calendar.css";
 import "./visualGroups.css";
 import { useShellNavigationGuard } from "@/components/GlobalTabs";
 import { activeDayStart } from "./overview";
-import { observedRange } from "./statePolicy";
 import { minuteTime } from "./editorModel";
 import { actualWorkingRanges, calendarDateLabel } from "./calendarContext";
 import { calendarTodayDate } from "./actualPolicy";
@@ -200,15 +199,8 @@ function CalendarWorkspace() {
     if(optimistic && (optimistic.sourceType ? "actual" : "plan") === kind) blocks=blocks.map(b=>sameSource(b,optimistic) ? optimistic : b);
     return blocks.filter(b=>b.id !== editor.removingId && visible(b));
   }
-  const states=useMemo(()=>{
-    const map=new Map<string,CalendarStateBlockDto[]>();
-    for(const state of range.stateBlocks) map.set(state.date,[...(map.get(state.date) ?? []),state]);
-    const v=editor.value;
-    if(v?.kind === "state" && !v.id) map.set(v.date,[...(map.get(v.date) ?? []),{id:"draft",date:v.date,stateGroup:v.stateGroup,label:v.title || "새 상태",startAt:`${v.date}T${v.start}:00`,endAt:`${v.date}T${v.end}:00`,memo:v.memo}]);
-    return map;
-  },[range.stateBlocks,editor.value]);
   async function changeEditorState(kind:"plan"|"actual"){const ref=await editor.changeState(kind);if(ref && editor.isCurrent(ref.id,ref.sourceType ?? undefined))clipboard.select({...ref,sourceType:ref.sourceType ?? undefined});}
-  function create(kind:"plan"|"actual"|"state",day:Date,start:number,end:number){if(kind === "state" && !observedRange(toDateKey(day),minuteTime(end))){notify({message:"미래의 상태는 기록할 수 없습니다."});return;}void leave(()=>{clipboard.clear();editor.select(newEditor(kind,toDateKey(day),start,end));setEditorOpen(true);});}
+  function create(kind:"plan"|"actual",day:Date,start:number,end:number){void leave(()=>{clipboard.clear();editor.select(newEditor(kind,toDateKey(day),start,end));setEditorOpen(true);});}
   function select(block:GridBlock,additive=false,rangeSelect=false){void leave(()=>{clipboard.select(blockRef(block),additive,rangeSelect);if(!additive && !rangeSelect){editor.select(blockEditor(block));setEditorOpen(true);}});}
   function selectGroup(group:CalendarVisualGroup,slice:VisualGroupSlice,additive=false){void leave(()=>{clipboard.select({kind:"GROUP",id:group.id},additive);if(!additive){groups.select(group);setGroupSlice(slice.date);setEditorOpen(true);}});}
   function createGroup(day:Date,start:number,end:number){void leave(()=>{clipboard.clear();groups.create(toDateKey(day),start,end);setGroupSlice(toDateKey(day));setEditorOpen(true);preferences({...prefs,groupVisibility:{...prefs.groupVisibility,[mode]:true}});});}
@@ -250,7 +242,6 @@ function CalendarWorkspace() {
     }
   }
   const workingRanges=useMemo(()=>actualWorkingRanges(range.workRecords),[range.workRecords]);
-  const stateVisible=prefs.stateVisible !== false;
   const unscheduledItems=range.unscheduledActual.map(item=>{
     const selected=editor.value;
     if(selected?.kind !== "actual" || !selected.unscheduled || !sameSource(selected,{id:item.sourceId,sourceType:item.sourceType}))return item;
@@ -264,18 +255,17 @@ function CalendarWorkspace() {
   const common={showUnscheduled:false,days,now,colorMode:"ACTIVITY" as const,phases:[],projects:[],appearance,attendanceContext:range.attendanceContext,workRecords:range.workRecords,selectedId:editor.value?.id ?? undefined,isBlockSelected:(block:GridBlock)=>clipboard.isSelected(blockRef(block)),clipboardActive:!!clipboard.clipboard,onPasteTarget:pasteTarget,onBlockClick:select,onBlockTimeChange:move,onInvalidDrop:(message:string)=>notify({message})};
   function grid(kind:"all"|"plan"|"actual",height:number){
     const selected=editor.value;
-    return <TimeGrid {...common} showUnscheduled={false} footer={view==="week"&&mode!=="review"?<DailyReflection dates={days.map(toDateKey)} view="week" register={reviewGuards.register}/>:undefined}  overview={false} activeStart={activeStart} blocks={kind === "all" ? [...displayed("plan"),...displayed("actual")] : displayed(kind)} interactionMode={kind === "all" ? "plan" : kind} draft={selected && (selected.kind === kind || kind === "all" && selected.kind !== "state") && !selected.id && !selected.unscheduled && hasValidEditorTiming(selected) ? editorBlock(selected) : null} conflictBlocks={allActual} onCreateRequest={(d,s,e)=>create(kind === "all" ? "plan" : kind,d,s,e)} maxHeightVh={height}
+    return <TimeGrid {...common} showUnscheduled={false} footer={view==="week"&&mode!=="review"?<DailyReflection dates={days.map(toDateKey)} view="week" register={reviewGuards.register}/>:undefined}  overview={false} activeStart={activeStart} blocks={kind === "all" ? [...displayed("plan"),...displayed("actual")] : displayed(kind)} interactionMode={kind === "all" ? "plan" : kind} draft={selected && (selected.kind === kind || kind === "all") && !selected.id && !selected.unscheduled && hasValidEditorTiming(selected) ? editorBlock(selected) : null} conflictBlocks={allActual} onCreateRequest={(d,s,e)=>create(kind === "all" ? "plan" : kind,d,s,e)} maxHeightVh={height}
       unscheduledPlans={kind !== "actual" ? (range.unscheduledPlans ?? []).filter(p=>!editor.value?.transitionFrom || !sameSource(p,editor.value.transitionFrom)).filter(visible) : undefined} onPlanPlacement={placePlan} isPlanSelected={p=>clipboard.isSelected({kind:"PLAN",id:p.id})} onUnscheduledPlanClick={(p,additive=false,range=false)=>{void leave(()=>{clipboard.select({kind:"PLAN",id:p.id},additive,range);if(!additive && !range){editor.select({...newEditor("plan",p.date,540,600),id:p.id,key:`plan:${p.id}`,title:p.title,duration:p.durationMinutes ?? 60,preferredActualSourceType:p.preferredActualSourceType,domainType:p.domainType,categoryId:p.domainType==="WORK"?p.activityCategoryId:p.lifeCategoryId,phaseId:p.phaseId,memo:p.memo ?? "",unscheduled:true});setEditorOpen(true);}});}}
       visualGroups={groupVisible ? visualGroups : []} selectedGroupId={groups.value?.id} selectedGroupIds={clipboard.selection.filter(item=>item.kind === "GROUP").map(item=>item.id)} groupCreateMode={groupCreate} onGroupCreate={createGroup} onGroupSelect={selectGroup} onGroupChange={changeGroup}
-      workingRanges={kind !== "plan" ? workingRanges : undefined} unscheduledItems={kind !== "plan" ? unscheduledItems : undefined} isUnscheduledSelected={item=>clipboard.isSelected(unscheduledRef(item))} onUnscheduledClick={(item,additive=false,range=false)=>{void leave(()=>{clipboard.select(unscheduledRef(item),additive,range);if(!additive && !range){editor.select(unscheduledEditor(item));setEditorOpen(true);}});}} onScheduleActual={schedule} onUnscheduleActual={unschedule} stateBlocksByDate={states} showWeekStateStrip={stateVisible}
-      onStateCreate={(d,s,e)=>create("state",d,s,e)} onStateClick={s=>{if(s.id !== "draft")void leave(()=>{clipboard.clear();editor.select(stateEditor(s));});setEditorOpen(true);}}
+      workingRanges={kind !== "plan" ? workingRanges : undefined} unscheduledItems={kind !== "plan" ? unscheduledItems : undefined} isUnscheduledSelected={item=>clipboard.isSelected(unscheduledRef(item))} onUnscheduledClick={(item,additive=false,range=false)=>{void leave(()=>{clipboard.select(unscheduledRef(item),additive,range);if(!additive && !range){editor.select(unscheduledEditor(item));setEditorOpen(true);}});}} onScheduleActual={schedule} onUnscheduleActual={unschedule}
       scrollContainerRef={kind === "plan" ? planScroll : actualScroll}/>;
   }
   const label=view==="month"?`${date.getFullYear()}년 ${date.getMonth()+1}월`:calendarDateLabel(days);
   const editorExpanded=editorOpen && view!=="month" && !(view==="week"&&mode==="review") && (view!=="day"&&view!=="week" || !!editor.value || !!groups.value);
   const integrated=view==="day"||view==="month"||mode==="review";
   return <div className={`calendar-shell ${integrated?"cr-integrated":""} ${view==="day"?"cr-day-shell":""} ${editorExpanded&&!integrated ? "" : "editor-collapsed"}`}>
-    <CalendarRail groupVisible={groupVisible} onGroup={()=>preferences({...prefs,groupVisibility:{...prefs.groupVisibility,[mode]:!groupVisible}})} date={date} week={view === "week"} categories={categories} prefs={prefs} onPreferences={preferences} onCategoryColor={categoryColor} onDate={d=>void leave(()=>{clipboard.setTarget({date:toDateKey(d)});context({date:d});})} stateVisible={stateVisible} onState={()=>preferences({...prefs,stateVisible:!stateVisible})} onNavigate={href=>void leave(()=>router.push(href))}/>
+    <CalendarRail groupVisible={groupVisible} onGroup={()=>preferences({...prefs,groupVisibility:{...prefs.groupVisibility,[mode]:!groupVisible}})} date={date} week={view === "week"} categories={categories} prefs={prefs} onPreferences={preferences} onCategoryColor={categoryColor} onDate={d=>void leave(()=>{clipboard.setTarget({date:toDateKey(d)});context({date:d});})} onNavigate={href=>void leave(()=>router.push(href))}/>
     <section className="calendar-main" aria-label="Calendar">
       <CalendarViews current="calendar" onChange={surface=>void leave(()=>window.history.replaceState(null,"",calendarSurfaceQuery(searchParams.toString(),surface)))}/>
       <CalendarToolbar viewMode={view} onViewModeChange={v=>void leave(()=>context({view:v}))} planMode={mode} onPlanModeChange={m=>void leave(()=>context({mode:m}))} onPrev={()=>navigateDate(view === "day" ? -1 : -7)} onNext={()=>navigateDate(view === "day" ? 1 : 7)} onToday={()=>void leave(()=>context({date:calendarTodayDate()}))} label={label}/>
