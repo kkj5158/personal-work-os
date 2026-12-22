@@ -13,6 +13,7 @@ import type {
   SupplementalWorkEntryItemInput,
   WorkAttendanceStatus,
   WorkRecordDto,
+  WorkRecordReadDto,
   WorkRecordInput,
   WorkTimeEntryDto,
   WorkTimeEntryItemInput,
@@ -86,6 +87,7 @@ function mapAppliedStartTimeFromDto(dto: WorkRecordDto): AppliedStartTime | null
 
 export function mapWorkTimeEntryFromDto(dto: WorkTimeEntryDto): WorkTimeEntry {
   return {
+    actualPending: dto.actualPending,
     startTime: dto.startTime == null ? null : stripSeconds(dto.startTime),
     endTime: dto.endTime == null ? null : stripSeconds(dto.endTime),
     id: dto.id,
@@ -111,6 +113,7 @@ export function mapWorkTimeEntryToInput(entry: WorkTimeEntry): WorkTimeEntryItem
 
 export function mapSupplementalWorkEntryFromDto(dto: SupplementalWorkEntryDto): SupplementalWorkEntry {
   return {
+    actualPending: dto.actualPending,
     id: dto.id,
     categoryId: dto.categoryId,
     item: dto.item,
@@ -133,8 +136,10 @@ export function mapSupplementalWorkEntryToInput(entry: SupplementalWorkEntry): S
   };
 }
 
-export function mapWorkRecordFromDto(dto: WorkRecordDto, date: Date): WorkLogRecord {
+export function mapWorkRecordFromDto(dto: WorkRecordReadDto, date: Date): WorkLogRecord {
+  if (dto.status === null) return { ...buildDraftRecord(date), calendarActuals: dto.calendarActuals };
   return {
+    calendarActuals: dto.calendarActuals,
     id: dto.id,
     date,
     status: mapStatusFromBackend(dto.status),

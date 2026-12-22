@@ -82,7 +82,7 @@ export function SharedSidebar({
   const shell = useGlobalTabs();
   const router = useRouter();
   const integratedWork = !!shell && ["WORK OS", "WORK FLOW"].includes(system);
-  const workIcons = [CalendarDays, FolderKanban, ListTodo, ChartGantt, Clock3, ListChecks, CalendarDays, ListChecks, BriefcaseBusiness, CalendarCheck2, ListChecks, PanelsTopLeft, NotebookPen];
+  const workIcons = [CalendarDays, FolderKanban, ListTodo, ChartGantt, Clock3, ListChecks, CalendarDays, ListChecks, BriefcaseBusiness, NotebookPen, CalendarCheck2, ListChecks, PanelsTopLeft, NotebookPen];
   let iconIndex = 0;
   const groups: NavSection[] = integratedWork ? WORK_GROUPS.map(group => ({
     section: group.section, collapsible: group.section === "ARCHIVED", defaultCollapsed: group.section === "ARCHIVED", revealActive: true,

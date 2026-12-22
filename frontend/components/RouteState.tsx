@@ -23,7 +23,7 @@ export function useRouteState<T>(key: string, initial: T | (() => T)): [T, Dispa
 }
 function ScrollObserver({ element }: { element: React.RefObject<HTMLElement | null> }) {
   const pathname = usePathname(), params = useSearchParams(), cache = useContext(Context);
-  const route = `${pathname}?${params}`;
+  const route = pathname === "/worklog/log" ? pathname : `${pathname}?${params}`;
   useLayoutEffect(() => {
     const main = element.current;
     if (!main || !cache) return;

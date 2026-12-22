@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @WebMvcTest(value=WorkRecordController.class,properties={"app.supabase.jwks-uri=https://example.invalid/jwks","app.supabase.issuer=https://example.invalid","app.cors.allowed-origins=http://localhost:3000"})
 @Import({ProdSecurityConfig.class,ProdCurrentUserProvider.class,ApiExceptionHandler.class}) @ActiveProfiles("prod")
 class CalendarWorkScoreSecurityTest {
+  @MockitoBean WorkRecordActuals actuals;
  @Autowired MockMvc mvc;@MockitoBean WorkRecordService service;@MockitoBean WorkTimeEntryService time;@MockitoBean SupplementalWorkEntryService supplemental;@MockitoBean JwtDecoder decoder;
  @Test void anonymousScoreWriteIsUnauthorized() throws Exception{mvc.perform(put("/api/work-records/2026-10-24/score").contentType("application/json").content("{\"score\":0,\"expectedVersion\":0}")).andExpect(status().isUnauthorized());verifyNoInteractions(service);}
  @Test void fractionsMissingScoreAndOutOfRangeIntegerCannotClearOrRoundScore() throws Exception{for(String body:new String[]{"{\"score\":0.5,\"expectedVersion\":0}","{\"expectedVersion\":0}","{\"score\":null,\"expectedVersion\":1.5}","{\"score\":4294967296,\"expectedVersion\":0}"})mvc.perform(put("/api/work-records/2026-10-24/score").with(jwt()).contentType("application/json").content(body)).andExpect(status().isBadRequest());verifyNoInteractions(service);}

@@ -88,6 +88,7 @@ export interface StartTimeCriterionInput {
 export type WorkAttendanceStatus = "WORK" | "EARLY_LEAVE" | "HALF_DAY" | "DAY_OFF" | "PAID_LEAVE" | "SICK_LEAVE" | "ABSENT";
 
 export interface WorkTimeEntryDto {
+  actualPending?: boolean;
   startTime?: string | null;
   endTime?: string | null;
   id: string;
@@ -120,6 +121,7 @@ export interface WorkTimeEntryItemInput {
 // optional but always a pair when present.
 
 export interface SupplementalWorkEntryDto {
+  actualPending?: boolean;
   id: string;
   categoryId: string;
   item: string;
@@ -142,7 +144,17 @@ export interface SupplementalWorkEntryItemInput {
   memo: string | null;
 }
 
+export interface WorkCalendarActual {
+  id: string;
+  sourceType: "WORK_TIME_ENTRY" | "SUPPLEMENTAL_WORK_ENTRY";
+  item: string;
+  minutes: number;
+}
+
+export type WorkRecordReadDto = WorkRecordDto | (Omit<WorkRecordDto, "id" | "status"> & { id: null; status: null });
+
 export interface WorkRecordDto {
+  calendarActuals?: WorkCalendarActual[];
   id: string;
   workDate: string; // "yyyy-MM-dd"
   status: WorkAttendanceStatus;

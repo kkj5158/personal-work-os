@@ -14,9 +14,14 @@ public record SupplementalWorkEntryResponse(
         LocalTime endTime,
         String memo,
         Integer position,
-        UUID phaseId
+        UUID phaseId,
+        boolean actualPending
 ) {
     public static SupplementalWorkEntryResponse from(SupplementalWorkEntry entry) {
+        return from(entry, entry.getEndAt() != null && entry.getEndAt().isAfter(java.time.OffsetDateTime.now()));
+    }
+
+    public static SupplementalWorkEntryResponse from(SupplementalWorkEntry entry, boolean actualPending) {
         LocalTime startTime = entry.getStartAt() == null ? null : AppTimeZone.toDisplay(entry.getStartAt()).toLocalTime();
         LocalTime endTime = entry.getEndAt() == null ? null : AppTimeZone.toDisplay(entry.getEndAt()).toLocalTime();
         return new SupplementalWorkEntryResponse(
@@ -28,7 +33,7 @@ public record SupplementalWorkEntryResponse(
                 endTime,
                 entry.getMemo(),
                 entry.getPosition(),
-                entry.getPhaseId()
+                entry.getPhaseId(), actualPending
         );
     }
 }

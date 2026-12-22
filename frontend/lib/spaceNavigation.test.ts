@@ -20,7 +20,7 @@ test("explicit Space entry selects the configured system before consulting route
 import { tabTarget } from "./globalTabs";
 
 const matrix = {
-  work: ["/workflow", "/workflow/week", "/workflow/projects", "/workflow/todo", "/workflow/timeline", "/workflow/waiting", "/workflow/attention", "/calendar", "/workflow/routine", "/worklog", "/worklog/attendance", "/worklog/checklist", "/workflow/shared-desk", "/workflow/today"],
+  work: ["/workflow", "/workflow/week", "/workflow/projects", "/workflow/todo", "/workflow/timeline", "/workflow/waiting", "/workflow/attention", "/calendar", "/workflow/routine", "/worklog", "/worklog/log", "/worklog/attendance", "/worklog/checklist", "/workflow/shared-desk", "/workflow/today"],
   knowledge: ["/notes", "/blog", "/naver-archive"],
   growth: ["/study", "/authoring", "/authoring/library", "/authoring/recovery/session/11111111-1111-4111-8111-111111111111/full"],
   life: ["/life/categories", "/life/calendar", "/life/sleep", "/life/sleep/records", "/life/sleep/statistics", "/life/sleep/settings", "/checklist", "/checklist/progress", "/checklist/manage", "/checklist/manage/items", "/checklist/archived"],
@@ -42,7 +42,7 @@ test("seven Spaces, exact WORK menu, independent DIET membership", () => {
   assert.deepEqual(SPACES.map(row => row.name), ["WORK", "KNOWLEDGE & LOG", "GROWTH", "LIFE", "FINANCE", "DIET", "TRAINING"]);
   assert.deepEqual(WORK_GROUPS.map(row => [row.section, row.items.map(item => item.label)]), [
     ["PLANNING", ["This Week", "Projects", "All To-dos", "Timeline", "Waiting", "WORK QUEUE"]],
-    ["EXECUTION", ["Calendar", "Work Routine"]], ["RECORDS", ["근무 기록", "출결 관리", "근무 체크리스트"]], ["TOOLS", ["공유 작업대"]], ["ARCHIVED", ["Workpad"]],
+    ["EXECUTION", ["Calendar", "Work Routine"]], ["RECORDS", ["근무 기록", "근무 LOG", "출결 관리", "근무 체크리스트"]], ["TOOLS", ["공유 작업대"]], ["ARCHIVED", ["Workpad"]],
   ]);
   for (const group of WORK_GROUPS) for (const item of group.items) assert.equal(routeNavigation(item.href)?.spaceId, "work");
   assert.equal(routeNavigation("/worklog/checklist")?.id, "WORK OS");

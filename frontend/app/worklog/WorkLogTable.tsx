@@ -3,6 +3,7 @@
 import { formatKoreanDate, formatKoreanWeekday, toDateKey } from "@/lib/date";
 import { isFutureSeoulDate, seoulToday } from "@/lib/seoulDate";
 import { AttendanceBadge } from "./AttendanceBadge";
+import { isDraftRecord } from "./mapping";
 import { isWorkdayStatus } from "./attendance";
 import { FOCUS_VISIBLE, formatClockRange24Hour, formatHoursMinutes, formatLatenessTableDisplay, getLatenessTableClassName } from "./format";
 import { getActualWorkMinutes, getEffectiveLateness, type DayEntry, type LatenessResult } from "./selectors";
@@ -98,20 +99,22 @@ export function WorkLogTable({ days, selectedRecordId, onRowActivate, referenceD
               );
             }
 
-            const isSelected = record.id === selectedRecordId;
+            const hasAttendance = !isDraftRecord(record);
+            const isSelected = hasAttendance && record.id === selectedRecordId;
+            const open = () => hasAttendance ? onRowActivate(record.id) : onCreateRecord?.(date);
             const isOff = !isWorkdayStatus(record.status);
             const lateness = getEffectiveLateness(record);
 
             return (
               <tr
-                key={record.id}
+                key={toDateKey(date)}
                 tabIndex={0}
                 aria-selected={isSelected}
-                onClick={() => onRowActivate(record.id)}
+                onClick={open}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    onRowActivate(record.id);
+                    open();
                   }
                 }}
                 className={`cursor-pointer ${FOCUS_VISIBLE} ${isSelected ? "bg-row-selected-bg" : "hover:bg-canvas-subtle"}`}
@@ -123,7 +126,7 @@ export function WorkLogTable({ days, selectedRecordId, onRowActivate, referenceD
                 </td>
                 <td className={`${CELL} whitespace-nowrap tabular-nums text-fg-default`}>{formatKoreanDate(record.date)}</td>
                 <td className={`${CELL} whitespace-nowrap`}>
-                  <AttendanceBadge status={record.status} />
+                  {hasAttendance ? <AttendanceBadge status={record.status} /> : <span className="text-fg-muted">미입력</span>}
                 </td>
                 <td className={`${CELL} whitespace-nowrap tabular-nums text-fg-default`}>
                   {formatClockRange24Hour(record.clockIn, record.clockOut)}
@@ -135,7 +138,7 @@ export function WorkLogTable({ days, selectedRecordId, onRowActivate, referenceD
                   {isOff ? <span className="text-fg-muted">–</span> : formatHoursMinutes(record.basicWorkMinutes)}
                 </td>
                 <td className={`${CELL} whitespace-nowrap font-medium tabular-nums text-fg-default`}>
-                  {isOff ? <span className="text-fg-muted">–</span> : formatHoursMinutes(getActualWorkMinutes(record))}
+                  {formatHoursMinutes(getActualWorkMinutes(record))}
                 </td>
                 <td className={`${CELL} whitespace-nowrap tabular-nums text-fg-default`}>
                   {record.score ?? <span className="text-fg-muted">–</span>}

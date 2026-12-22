@@ -1,4 +1,7 @@
 import { validHistoryDate } from "./study/studyLog";
+import { toDateKey } from "./date";
+import { validLocalDate } from "./localDateBridge";
+import { seoulToday } from "./seoulDate";
 
 export type TabSystem = "WORK OS" | "NOTE SYS" | "LIFE CODE" | "DIET SYS" | "TRAINING SYS" | "Calendar" | "WORK FLOW" | "AUTHORING" | "CHECKLIST SYS" | "MONEY SYS" | "STUDY" | "BLOG" | "NAVER ARCHIVE";
 export type GlobalTab = { tabId: string; system: TabSystem; route: string; title: string; contextKey: string; pinned: boolean };
@@ -26,12 +29,16 @@ export function tabTarget(href: string): Omit<GlobalTab, "tabId" | "pinned"> | n
   const path = url.pathname === "/training" ? "/training/log" : url.pathname;
   const authoring = path === "/authoring" || path === "/authoring/library" || /^\/authoring\/(quick-motivation|recovery|reality|grounded-future|past|review|sexual-pattern|responsibility|present-life|present-future-identity|earning-a-living|career-temperament|light-body-free-style|ren-daily-training|desired-physique)\/session\/[\da-f-]{36}(\/(full|report))?$/.test(path);
   const checklist = ["/checklist", "/checklist/progress", "/checklist/manage", "/checklist/manage/items", "/checklist/archived"].includes(path);
-  const system: TabSystem | null  = path === "/training/log" ? "TRAINING SYS" : path === "/naver-archive" ? "NAVER ARCHIVE" : path === "/blog" ? "BLOG" : path === "/study" ? "STUDY" : /^\/money(?:\/(overview|transactions|bookkeeping|log|ledger|spending-calendar|income-calendar|coupang-work-calendar|workbench|analysis|loans|flow|review|classification|settings|reconciliation|accounts(?:\/[\da-f-]{36})?))?$/.test(path) ? "MONEY SYS" : checklist ? "CHECKLIST SYS" : authoring ? "AUTHORING" : WORKFLOW_PATHS.includes(path) ? "WORK FLOW" : ["/diet", "/diet/checklist", "/diet/record", "/diet/log", "/diet/planner", "/diet/note", "/diet/progress", "/diet/gallery", "/diet/identity"].includes(path) ? "DIET SYS" : path === "/notes" ? "NOTE SYS" : path === "/calendar" ? "Calendar" : ["/life/categories", "/life/calendar", "/life/sleep", "/life/sleep/records", "/life/sleep/statistics", "/life/sleep/settings"].includes(path) ? "LIFE CODE" : ["/worklog", "/worklog/checklist", "/worklog/attendance"].includes(path) ? "WORK OS" : null;
+  const system: TabSystem | null  = path === "/training/log" ? "TRAINING SYS" : path === "/naver-archive" ? "NAVER ARCHIVE" : path === "/blog" ? "BLOG" : path === "/study" ? "STUDY" : /^\/money(?:\/(overview|transactions|bookkeeping|log|ledger|spending-calendar|income-calendar|coupang-work-calendar|workbench|analysis|loans|flow|review|classification|settings|reconciliation|accounts(?:\/[\da-f-]{36})?))?$/.test(path) ? "MONEY SYS" : checklist ? "CHECKLIST SYS" : authoring ? "AUTHORING" : WORKFLOW_PATHS.includes(path) ? "WORK FLOW" : ["/diet", "/diet/checklist", "/diet/record", "/diet/log", "/diet/planner", "/diet/note", "/diet/progress", "/diet/gallery", "/diet/identity"].includes(path) ? "DIET SYS" : path === "/notes" ? "NOTE SYS" : path === "/calendar" ? "Calendar" : ["/life/categories", "/life/calendar", "/life/sleep", "/life/sleep/records", "/life/sleep/statistics", "/life/sleep/settings"].includes(path) ? "LIFE CODE" : ["/worklog", "/worklog/log", "/worklog/checklist", "/worklog/attendance"].includes(path) ? "WORK OS" : null;
   if (!system) return null;
   const query = new URLSearchParams();
   const contextKeys = system === "DIET SYS" && path === "/diet/note" ? keys["NOTE SYS"] : system === "DIET SYS" && ["/diet/planner", "/diet/checklist", "/diet/record", "/diet/log"].includes(path) ? ["date"] : keys[system];
   for (const key of contextKeys) {
-    const value = url.searchParams.get(key);
+    let value = url.searchParams.get(key);
+    if (path === "/worklog/log" && value !== null) {
+      const today = toDateKey(seoulToday());
+      if (!validLocalDate(value) || value > today) value = today;
+    }
     if (system === "CHECKLIST SYS" && key === "archived" && value !== "1") continue;
     if (system === "Calendar" && key === "tab" && value !== "timetable" && value !== "sleep") continue;
     if (system === "Calendar" && key === "timetable" && !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value ?? "")) continue;
@@ -52,10 +59,10 @@ export function tabTarget(href: string): Omit<GlobalTab, "tabId" | "pinned"> | n
   const route = `${path}${query.size ? `?${query}` : ""}`;
   // A document has one logical identity even when opened from another module.
   const contextKey = system === "NOTE SYS" && query.has("note")
-    ? `/notes?workspace=${query.get("workspace") ?? query.get("workspaceName") ?? ""}&note=${query.get("note")}` : system === "AUTHORING" ? path.replace(/\/(full|report)$/, "") : route;
+    ? `/notes?workspace=${query.get("workspace") ?? query.get("workspaceName") ?? ""}&note=${query.get("note")}` : system === "AUTHORING" ? path.replace(/\/(full|report)$/, "") : path === "/worklog/log" ? path : route;
   const title = system === "TRAINING SYS" ? "TRAINING SYS · 운동 LOG" : system === "NAVER ARCHIVE" ? "네이버 블로그" : system === "BLOG" ? "Blog · LOG" : system === "STUDY" ? (query.get("tab") === "log" ? "STUDY · 스터디 LOG" : "STUDY") : system === "MONEY SYS" ? `MONEY SYS · ${path.endsWith("spending-calendar")?"소비 달력":path.endsWith("income-calendar")?"수입 달력":path.endsWith("coupang-work-calendar")?"알바 근무 달력":path.endsWith("transactions")?"Transactions":path === "/money/log"?"가계부 LOG":path.endsWith("bookkeeping")?"가계부":path.endsWith("ledger")?"가계부":path.endsWith("workbench")?"AI 분류 작업대":path.endsWith("analysis")?"통계 / AI 분석":path.endsWith("loans")?"Loans":path.endsWith("reconciliation")?"잔액 점검":path.endsWith("flow")?"Overview":path.endsWith("review")?"Review Required":path.endsWith("classification")?"분류 · 규칙":path.endsWith("settings")?"Settings":path.includes("accounts")?"Accounts":"Overview"}` : system === "CHECKLIST SYS" ? `CHECKLIST SYS · ${{"/checklist":"Journal","/checklist/progress":"Progress","/checklist/manage":"Identity & Area","/checklist/manage/items":"Journal","/checklist/archived":"Journal"}[path]}` : system === "AUTHORING" ? (path === "/authoring/library" ? "AUTHORING · Library" : "AUTHORING") : system === "WORK FLOW" ? `WORK FLOW · ${{"/workflow":"Workpad","/workflow/today":"Workpad","/workflow/projects":"Projects","/workflow/timeline":"Timeline","/workflow/todo":"To-do","/workflow/week":"This Week","/workflow/routine":"Work Routine","/workflow/waiting":"Waiting","/workflow/attention":"WORK QUEUE","/workflow/shared-desk":"공유 작업대"}[path]}` : system === "DIET SYS" ? `DIET SYS · ${{"/diet":"홈","/diet/checklist":"체크리스트","/diet/record":"기록","/diet/planner":"플래너","/diet/note":"다이어트 노트","/diet/log":"다이어트 LOG","/diet/progress":"통계","/diet/gallery":"갤러리","/diet/identity":"정체성/목표"}[path]}` : system === "LIFE CODE" ? (path === "/life/categories" ? "LIFE OS · 카테고리" : path === "/life/calendar" ? "LIFE OS · 통합 캘린더" : `LIFE OS · 수면 ${({"/life/sleep":"Sleep","/life/sleep/records":"Sleep","/life/sleep/statistics":"통계","/life/sleep/settings":"설정"} as Record<string,string>)[path]}`) : system === "Calendar" ? `Calendar${query.get("date") ? ` · ${query.get("date")}` : ""}`
     : system === "NOTE SYS" ? (query.has("note") ? "NOTE SYS · 노트" : noteModules[query.get("module") ?? "DAILY_NOTES"] ?? "NOTE SYS")
-    : path.endsWith("/checklist") ? "체크리스트" : path.endsWith("/attendance") ? "출결 관리" : "근무 기록";
+    : path === "/worklog/log" ? "근무 LOG" : path.endsWith("/checklist") ? "체크리스트" : path.endsWith("/attendance") ? "출결 관리" : "근무 기록";
   return { system, route, title, contextKey };
 }
 export function visitTab(state: TabState, href: string, newTab = false, title?: string): TabState {
