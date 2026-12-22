@@ -4,6 +4,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ChartNoAxesCombined,
   BookOpen,
+  NotebookPen,
   Wallet,
   Landmark,
   Inbox,
@@ -48,12 +49,14 @@ import "./money-financial.css";
 import "./money-revision.css";
 import "./money-navigation.css";
 import { MoneyCalendar } from "./MoneyCalendar";
+import { MoneyLog } from "./MoneyLog";
 import { calendarSections, type CalendarSection } from "@/lib/money/calendar";
 import { guardCalendarHistory } from "@/lib/money/calendarHistory";
 const menu = [
   ["overview", "개요", ChartNoAxesCombined],
 
   ["bookkeeping", "가계부", BookOpen],
+  ["log", "가계부 LOG", NotebookPen],
   ["spending-calendar", "소비 달력", CalendarDays],
   ["income-calendar", "수입 달력", CalendarDays],
   ["coupang-work-calendar", "알바 근무 달력", CalendarDays],
@@ -67,7 +70,7 @@ const menu = [
   ["settings", "설정", Settings],
 ] as const;
 const menuGroups = [
-  { section: "MONEY SYS", keys: ["bookkeeping", "review", "accounts", "reconciliation", "loans"] },
+  { section: "MONEY SYS", keys: ["bookkeeping", "log", "review", "accounts", "reconciliation", "loans"] },
   { section: "분류 및 분석", keys: ["workbench", "classification", "analysis", "overview"] },
   { section: "달력", keys: ["spending-calendar", "income-calendar", "coupang-work-calendar"] },
   { section: "설정", keys: ["settings"], bottom: true },
@@ -98,8 +101,9 @@ export default function MoneyApp() {
   },[query,section,setPeriod]);
   const dirty = useRef(false),
     [dirtyVisible, setDirtyVisible] = useState(false);
-  const accounts = useMoneyData<Account[]>("/accounts"),
-    categories = useMoneyData<Category[]>("/categories");
+  const logSection = section === "log";
+  const accounts = useMoneyData<Account[]>(logSection ? null : "/accounts"),
+    categories = useMoneyData<Category[]>(logSection ? null : "/categories");
   const setDirty = useCallback((value: boolean) => {
     dirty.current = value;
     setDirtyVisible(value);
@@ -124,7 +128,7 @@ export default function MoneyApp() {
       setSelection(null);
       proceed();
     }
-  });
+  }, !logSection);
   useEffect(() => {
     const before = (e: BeforeUnloadEvent) => {
       if (dirty.current) {
@@ -286,7 +290,7 @@ export default function MoneyApp() {
       <div
         className={
           "money-shell money-web money-revision " + (modalPanel?"money-drawer-mode ":"money-rail-mode ") +
-          (selection && !reviewWithoutPanel ? "has-panel" : idlePanel ? "has-idle-panel" : "")
+          (selection && !reviewWithoutPanel && !logSection ? "has-panel" : idlePanel ? "has-idle-panel" : "")
         }
       >
         <SharedSidebar
@@ -309,6 +313,7 @@ export default function MoneyApp() {
           }))}
         />
         <main ref={mainRef} className="money-main" data-section={section}>
+          {logSection ? <MoneyLog /> : <>
           {section!=="reconciliation"&&<header className="money-header">
             <div>
               <p className="money-eyebrow">MONEY SYS</p>
@@ -367,6 +372,7 @@ export default function MoneyApp() {
           )}
         </div>
         {detailHost}</div>}
+          </>}
         </main>
       </div>
     </PanelContext.Provider>

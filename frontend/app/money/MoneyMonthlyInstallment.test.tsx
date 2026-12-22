@@ -219,3 +219,65 @@ test('five V4 axes preserve tracked scope and drill into the loan and savings le
   assert.equal(writes,0);
  }finally{await act(()=>root.unmount());api.get=get;api.post=post;api.put=put;dom.window.close();}
 });
+
+test('the monthly category slice uses the full ledger row and keeps the monthly totals',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'https://test.example/money/bookkeeping'});
+ Object.assign(globalThis,{React,self:dom.window,window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement,HTMLInputElement:dom.window.HTMLInputElement,Element:dom.window.Element,Node:dom.window.Node,IS_REACT_ACT_ENVIRONMENT:true});
+ Object.assign(dom.window.HTMLElement.prototype,{attachEvent(){},detachEvent(){}});
+ Object.assign(globalThis,{ResizeObserver:class {observe(){} unobserve(){} disconnect(){}},requestAnimationFrame:(fn:()=>void)=>setTimeout(fn,0),cancelAnimationFrame:clearTimeout});
+ const {Bookkeeping}=await import('./MoneyBookkeeping'),{createRoot}=await import('react-dom/client'),root=createRoot(document.getElementById('root')!);
+ const get=api.get,post=api.post,put=api.put;
+ const book={id:'synthetic-income',type:'INCOME',financialType:'INCOME',interpretationStatus:'CONFIRMED',title:'합성 급여 → installment',
+  categoryId:null,classificationVersion:0,transactionVersion:1,version:0,projectionVersion:0,amount:100,overrides:{},ruleDefaults:{},sources:[],source:{}};
+ const row={id:book.id,book,title:book.title,type:'INCOME',display_type:'INCOME',meaning_state:'CONFIRMED',
+  meaningApplied:true,categoryEligible:true,direction:'IN',from_account_id:null,to_account_id:'installment',
+  amount:100,currency:'KRW',occurred_at:'2026-11-16T09:15:00Z',counterparty_text:'합성 급여',sourceCount:1};
+ const paths:string[]=[];
+ api.get=async<T,>(path:string)=>{
+  paths.push(path);
+  if(path==='/tracking')return {version:1,expense:[],income:['installment']} as T;
+  if(path.startsWith('/v4/statistical-balances?'))return {unresolved:[],asOfCutoff:'2026-11-30T14:59:59Z'} as T;
+  if(path.startsWith('/v4/summary?'))return {actualIncome:100,provisionalIncome:11,consumption:0,totalExpense:0,
+    composition:[{bucket:'I',categoryId:null,amount:100,count:1}]} as T;
+  if(path.startsWith('/v4/income-composition?'))return {actualIncome:100,chartIncome:100,composition:[]} as T;
+  if(path==='/v4/composition-preference')return {includeFamilySupport:false,version:1} as T;
+  if(path.startsWith('/bookkeeping/unified/loan-repayments?'))return {loanRepayment:'0',loanRepaymentBreakdown:{byLoan:[],byPart:{}},unallocatedCount:0} as T;
+  if(path.startsWith('/bookkeeping/unified/table?')&&!path.includes('bucket='))return {items:[row],total:1} as T;
+  if(path.startsWith('/bookkeeping/unified/table?')&&path.includes('bucket='))return {items:[{...row,contributionAmount:100}],total:1,filteredAmount:100} as T;
+  if(path.endsWith('/current/'+row.id))return {stamp:'synthetic',book} as T;
+  if(path.startsWith('/bookkeeping?'))return {items:[],total:0,summary:{total:0,count:0},composition:[],trend:[]} as T;
+  if(path.includes('category-groups')||path==='/loans')return [] as T;
+  return {items:[],recommendations:[],saves:[]} as T;
+ };
+ const writes:string[]=[];
+ api.post=api.put=async path=>{writes.push(path);throw Error('Cancel and filter changes must not write');};
+ const settle=()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,20));});
+ const button=(selector:string)=>{const element=document.querySelector<HTMLButtonElement>(selector);assert.ok(element,selector);return element;};
+ try{
+  await act(()=>root.render(<SearchParamsContext value={new URLSearchParams()}><MoneyDataProvider><Bookkeeping {...props}/></MoneyDataProvider></SearchParamsContext>));
+  await settle();
+  const before=document.querySelector('.money-unified-table tbody tr')?.textContent;
+  const kpis=document.querySelector('.money-month-kpi')?.textContent;
+  assert.match(before??'',/합성 급여/);
+  await act(()=>button('.money-month-donut .money-month-legend button').click());
+  await settle();
+  const slice=paths.find(value=>value.startsWith('/bookkeeping/unified/table?')&&value.includes('bucket='));
+  assert.ok(slice);
+  const params=new URL(slice,dom.window.location.href).searchParams;
+  assert.deepEqual([params.get('bucket'),params.get('category')],['I','uncategorized']);
+  const filtered=document.querySelector('.money-unified-ledger[data-scope="slice"] tbody tr');
+  assert.equal(filtered?.getAttribute('data-transaction-id'),row.id);
+  assert.equal(filtered?.textContent,before);
+  assert.equal(filtered?.getAttribute('data-direction'),'INCOME');
+  assert.doesNotMatch(filtered?.textContent??'',/null →|2026-11-16T/);
+  await act(()=>button('button[aria-label$="생활 카테고리"]').click());
+  await settle();
+  assert.ok(document.querySelector('.money-tree-popover'));
+  await act(()=>button('.money-tree-popover button[aria-label="분류 지정 닫기"]').click());
+  assert.equal(document.querySelector('.money-tree-popover'),null);
+  await act(()=>button('.money-unified-chip button').click());
+  assert.ok(document.querySelector('.money-unified-ledger[data-scope="all"]'));
+  assert.equal(document.querySelector('.money-month-kpi')?.textContent,kpis);
+  assert.deepEqual(writes,[]);
+ }finally{await act(()=>root.unmount());api.get=get;api.post=post;api.put=put;dom.window.close();}
+});

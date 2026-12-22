@@ -6,9 +6,9 @@ import { createRoot } from "react-dom/client";
 import type { Post, Profile } from "@/lib/log/api";
 import { LogPost } from "./LogPost";
 
-test("inline reorder focus loss and removal stay local until save; cancel preserves post; outside pointer and Tab still autosave", async () => {
+test("inline edits survive protected pointer and focus changes and still autosave on normal outside interaction", async () => {
   const dom = new JSDOM(
-    "<div id='root'></div><div id='outside'>outside surface</div><button id='tab-target'>outside focus</button>",
+    "<div id='root'></div><div id='outside'>outside surface</div><button id='tab-target'>outside focus</button><button id='protected'>protected control</button>",
     { url: "http://localhost" },
   );
   const original = {
@@ -87,6 +87,7 @@ test("inline reorder focus loss and removal stay local until save; cancel preser
         openImage={() => {}}
         setGuard={() => {}}
         beforeChange={async () => true}
+        preserveInlineEditOn={(target) => target === dom.window.document.querySelector("#protected")}
       />
     );
   }
@@ -134,6 +135,13 @@ test("inline reorder focus loss and removal stay local until save; cancel preser
     assert.equal(writes.length, 0);
     await begin();
     await act(async () => control("사진 2 앞으로").click());
+    const protectedControl = dom.window.document.querySelector<HTMLButtonElement>("#protected")!;
+    await act(async () => {
+      protectedControl.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      protectedControl.focus();
+    });
+    assert.ok(editor());
+    assert.equal(writes.length, 0);
     await act(async () =>
       dom.window.document
         .querySelector("#outside")!

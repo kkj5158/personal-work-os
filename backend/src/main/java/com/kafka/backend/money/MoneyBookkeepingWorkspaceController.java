@@ -1,5 +1,6 @@
 package com.kafka.backend.money;
 
+import java.time.LocalDate;
 import java.util.Map;
 import org.springframework.web.bind.annotation.*;
 import static com.kafka.backend.money.MoneyBookkeepingWorkspace.*;
@@ -23,6 +24,14 @@ public class MoneyBookkeepingWorkspaceController {
     public TablePage table(@ModelAttribute Filter filter, @RequestParam(required=false) SliceBucket bucket,
             @RequestParam(required=false) String category) {
         return workspace.table(filter,bucket,category);
+    }
+
+    @GetMapping("/api/money/bookkeeping/unified/contributions")
+    public MoneyV4ReadService.Page contributions(@RequestParam LocalDate from, @RequestParam LocalDate to,
+            @RequestParam String bucket, @RequestParam String category, @RequestParam(required=false) String accountIds,
+            @RequestParam(required=false) String search,
+            @RequestParam(defaultValue="50") int limit, @RequestParam(defaultValue="0") int offset) {
+        return workspace.contributions(from,to,bucket,category,accountIds,search,limit,offset);
     }
 
     @GetMapping("/api/money/bookkeeping/unified/review")
