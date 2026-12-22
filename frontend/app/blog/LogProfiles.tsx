@@ -1,9 +1,18 @@
 "use client";
 import { useLogScope } from "@/lib/log/scope";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ApiError } from "@/lib/api/client";
+import { closestCenter, DndContext, DragOverlay, KeyboardSensor, PointerSensor,
+  useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable,
+  verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { GripVertical } from "lucide-react";
 import {
   errorText,
   logRequest,
+  loadState,
+  saveProfileOrder,
   profilePath,
   logBase,
   notifyProfileChange,
@@ -203,6 +212,27 @@ export function ProfileEditor({
   );
 }
 
+function SortableProfile({ profile, active, disabled, reorderable, children }: {
+  profile: Profile; active: boolean; disabled: boolean; reorderable: boolean; children: ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: profile.id, disabled: disabled || !reorderable });
+  return (
+    <div ref={setNodeRef}
+      className={`profile-manager-row ${active ? "is-active" : ""} ${isDragging ? "sort-placeholder" : ""}`}
+      style={{ transform: CSS.Translate.toString(transform), transition }}>
+      {reorderable && <button type="button" className="profile-drag-handle" ref={setActivatorNodeRef}
+        {...attributes} {...listeners} disabled={disabled} data-profile-handle={profile.id} aria-label={`${profile.name} 순서 이동`}>
+        <GripVertical aria-hidden="true" size={18} />
+      </button>}
+      {children}
+    </div>
+  );
+}
+
+const orderIds = (state: State) => state.profiles.map(profile => profile.id);
+const sameOrder = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
 export function ProfileManager({
   state,
   close,
@@ -223,8 +253,67 @@ export function ProfileManager({
     [deleting, setDeleting] = useState<Profile | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [optimistic, setOptimistic] = useState<Profile[] | null>(null);
+  const [dragging, setDragging] = useState<{id: string; source: State} | null>(null);
+  const [retry, setRetry] = useState<{ source: State; target: Profile[] } | null>(null);
+  const [orderStatus, setOrderStatus] = useState("");
+  const savingOrder = useRef(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const listed = optimistic ?? dragging?.source.profiles ?? state.profiles;
+  const reorderable = listed.length > 1 && state.profileOrderRevision !== undefined;
+  const rowLocked = busy || !!dragging;
+  const dragged = listed.find(p => p.id === dragging?.id);
+
+  async function persist(source: State, target: Profile[], focusId?: string) {
+    if (savingOrder.current) return;
+    const ids = target.map(p => p.id);
+    if (sameOrder(orderIds(source), ids)) return;
+    savingOrder.current = true;
+    setBusy(true);
+    setError("");
+    setRetry(null);
+    setOrderStatus("순서 저장 중…");
+    setOptimistic(target);
+    try {
+      const confirmed = await saveProfileOrder(source, ids, scope);
+      change(confirmed);
+      notifyProfileChange();
+      setOrderStatus("프로필 순서를 저장했습니다.");
+    } catch (failure) {
+      const remote = await loadState(scope, AbortSignal.timeout(6000)).catch(() => null);
+      if (remote?.ownerId === source.ownerId) change(remote);
+      setOrderStatus("");
+      if (remote?.ownerId === source.ownerId && sameOrder(orderIds(remote), ids)) {
+        notifyProfileChange();
+        setOrderStatus("프로필 순서를 저장했습니다.");
+      } else if ((failure instanceof ApiError && failure.status === 409) ||
+        (remote?.ownerId === source.ownerId && remote.profileOrderRevision !== source.profileOrderRevision)) {
+        setError("다른 곳에서 프로필 목록이나 순서를 변경했습니다. 현재 순서를 확인한 뒤 다시 이동해주세요.");
+      } else {
+        setError("프로필 순서를 저장하지 못했습니다. 연결을 확인한 뒤 다시 시도해주세요.");
+        setRetry({ source, target });
+      }
+    } finally {
+      savingOrder.current = false;
+      setOptimistic(null);
+      setBusy(false);
+      if (focusId) requestAnimationFrame(() =>
+        document.querySelector<HTMLButtonElement>(`[data-profile-handle="${focusId}"]`)?.focus());
+    }
+  }
+  function dropped({ active, over }: DragEndEvent) {
+    const source = dragging?.source;
+    setDragging(null);
+    if (!source || !over || active.id === over.id) return;
+    const from = source.profiles.findIndex(p => p.id === active.id);
+    const to = source.profiles.findIndex(p => p.id === over.id);
+    if (from >= 0 && to >= 0) void persist(source, arrayMove(source.profiles, from, to), String(active.id));
+  }
   async function remove() {
-    if (!deleting) return;
+    if (!deleting || rowLocked) return;
     setBusy(true);
     try {
       const next = await logRequest<State>(
@@ -246,8 +335,9 @@ export function ProfileManager({
     <Modal
       title="LOG 프로필"
       close={() => {
-        if (!busy) close();
+        if (!busy && !dragging && !savingOrder.current) close();
       }}
+      className="log-profile-manager"
     >
       <div className="dialog-inside">
         <h2 className="dialog-title">LOG 프로필</h2>
@@ -255,12 +345,30 @@ export function ProfileManager({
           프로필을 전환하면 게시글·답글·사진·보관함이 해당 프로필의 기록으로
           바뀝니다.
         </p>
-        <div className="profile-manager-list">
-          {state.profiles.map((p) => (
-            <div
-              key={p.id}
-              className={`profile-manager-row ${p.id === selectedProfile(state)?.id ? "is-active" : ""}`}
-            >
+        {reorderable && <p id="log-profile-drag-hint" className="dialog-sub">
+          왼쪽 손잡이를 드래그하면 순서가 자동 저장됩니다.
+        </p>}
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dropped}
+          onDragStart={({ active }) => {
+            setDragging({ id: String(active.id), source: state });
+            setError("");
+            setRetry(null);
+          }}
+          onDragCancel={() => setDragging(null)}
+          accessibility={{
+            screenReaderInstructions: { draggable: "스페이스로 이동을 시작하고 방향키로 위치를 바꿉니다. 스페이스로 저장하거나 Escape로 취소하세요." },
+            announcements: {
+              onDragStart: ({active}) => `${orderIds(state).indexOf(String(active.id)) + 1}번째 프로필 이동을 시작했습니다.`,
+              onDragOver: ({over}) => over ? `${orderIds(dragging?.source ?? state).indexOf(String(over.id)) + 1}번째 위치` : "이동할 위치를 선택하세요.",
+              onDragEnd: ({over}) => over ? "프로필 이동을 마쳤습니다." : "프로필 순서가 유지됩니다.",
+              onDragCancel: () => "프로필 순서 이동을 취소했습니다.",
+            },
+          }}>
+          <SortableContext items={listed.map(p => p.id)} strategy={verticalListSortingStrategy}>
+            <div className="profile-manager-list">
+              {listed.map((p) => (
+                <SortableProfile key={p.id} profile={p} active={p.id === selectedProfile(state)?.id}
+                  disabled={busy || !!editor || !!deleting} reorderable={reorderable}>
               <Avatar owner={state.ownerId} profile={p} size="avatar-sm" />
               <div className="profile-manager-detail">
                 <b>{p.name}</b>
@@ -268,7 +376,7 @@ export function ProfileManager({
               </div>
               <div className="profile-manager-ops">
                 <button
-                  disabled={busy || p.id === selectedProfile(state)?.id}
+                  disabled={rowLocked || p.id === selectedProfile(state)?.id}
                   onClick={() =>
                     void activate(p.id)
                       .then(close)
@@ -278,7 +386,7 @@ export function ProfileManager({
                   {p.id === selectedProfile(state)?.id ? "사용 중" : "전환"}
                 </button>
                 <button
-                  disabled={busy}
+                  disabled={rowLocked}
                   onClick={() => {
                     setEditor(p.id);
                     setDeleting(null);
@@ -288,7 +396,7 @@ export function ProfileManager({
                 </button>
                 <button
                   className="danger"
-                  disabled={busy || state.profiles.length === 1}
+                  disabled={rowLocked || state.profiles.length === 1}
                   onClick={() => {
                     setDeleting(p);
                     setEditor(null);
@@ -297,9 +405,21 @@ export function ProfileManager({
                   삭제
                 </button>
               </div>
+                </SortableProfile>
+              ))}
             </div>
-          ))}
-        </div>
+          </SortableContext>
+          <DragOverlay dropAnimation={null}>
+            {dragged && <div aria-hidden="true" className="profile-manager-row sort-overlay">
+              <GripVertical size={18} />
+              <Avatar owner={state.ownerId} profile={dragged} size="avatar-sm" />
+              <div className="profile-manager-detail"><b>{dragged.name}</b><small>@{dragged.handle}</small></div>
+            </div>}
+          </DragOverlay>
+        </DndContext>
+        <div role="status" className="profile-order-status">{orderStatus}</div>
+        {retry && <button className="btn-quiet" disabled={rowLocked}
+          onClick={() => void persist(retry.source, retry.target)}>순서 저장 다시 시도</button>}
         {deleting && (
           <div className="profile-manager-confirm">
             <b>{deleting.name} 프로필을 삭제할까요?</b>
@@ -310,14 +430,14 @@ export function ProfileManager({
             <div className="dialog-buttons">
               <button
                 className="btn-outline"
-                disabled={busy}
+                disabled={rowLocked}
                 onClick={() => setDeleting(null)}
               >
                 취소
               </button>
               <button
                 className="btn-dark"
-                disabled={busy}
+                disabled={rowLocked}
                 onClick={() => void remove()}
               >
                 프로필 삭제 확인
@@ -327,7 +447,7 @@ export function ProfileManager({
         )}
         <button
           className="profile-manager-create"
-          disabled={busy}
+          disabled={rowLocked}
           onClick={() => {
             setEditor("new");
             setDeleting(null);
@@ -341,15 +461,15 @@ export function ProfileManager({
             owner={state.ownerId}
             profile={state.profiles.find((p) => p.id === editor)}
             cancel={() => setEditor(null)}
-            done={(p) => {
+            done={(profile) => {
+              setEditor(null);
               change({
                 ...state,
-                profiles: state.profiles.some((x) => x.id === p.id)
-                  ? state.profiles.map((x) => (x.id === p.id ? p : x))
-                  : [...state.profiles, p],
-                activeProfileId: state.activeProfileId ?? p.id,
+                profiles: state.profiles.some(p => p.id === profile.id)
+                  ? state.profiles.map(p => p.id === profile.id ? profile : p)
+                  : [...state.profiles, profile],
+                activeProfileId: state.activeProfileId ?? profile.id,
               });
-              setEditor(null);
             }}
           />
         )}
@@ -363,7 +483,7 @@ export function ProfileManager({
           저장됩니다.
         </p>
         <div className="dialog-buttons">
-          <button className="btn-dark" disabled={busy} onClick={close}>
+          <button className="btn-dark" disabled={rowLocked} onClick={close}>
             완료
           </button>
         </div>

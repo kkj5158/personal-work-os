@@ -78,7 +78,7 @@ export const apiClient = {
     if (!response.ok) throw new ApiError(response.status, "이미지를 불러오지 못했습니다.");
     return response.blob();
   },
-  scoped: <T>(owner: string, path: string, method = "GET", body?: unknown) => request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) }, owner),
+  scoped: <T>(owner: string, path: string, method = "GET", body?: unknown, signal?: AbortSignal) => request<T>(path, { method, signal, body: body === undefined ? undefined : JSON.stringify(body) }, owner),
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: "GET", signal }),
   conditional: <T>(path: string, etag?: string) => request<{data:T|null;etag:string|null}>(path, {method:'GET', headers:etag?{'If-None-Match':etag}:{}}, undefined, true),
   post: <T>(path: string, body: unknown, headers?: Record<string,string>) =>

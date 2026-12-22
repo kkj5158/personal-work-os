@@ -829,6 +829,12 @@ export function LogPost({
               <Icon name="comment" />
               {p.replyCount > 0 && <span>{p.replyCount}</span>}
             </button>
+            {continueThread && !p.archived && (
+              <button className="act-btn thread-continue" aria-haspopup="dialog"
+                onClick={(event) => continueThread(p, event.currentTarget)}>
+                이어 쓰기
+              </button>
+            )}
             {scope === "diet" && !continueThread && (
               <button
                 className={`act-btn ${p.repostedAt ? "reposted" : ""}`}

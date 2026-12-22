@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ImagePlus, UserRound } from "lucide-react";
 import { apiClient } from "@/lib/api/client";
 import { encodeImage } from "@/lib/api/imageUpload";
@@ -28,6 +28,7 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
   const [draft, setDraft] = useState<Profile | null>(null);
   const [weightsOnly, setWeightsOnly] = useState(false);
   const [profiles, setProfiles] = useState<State | null>(null);
+  const profileRead = useRef(0);
   const [profileError, setProfileError] = useState("");
   const [manager, setManager] = useState<{ edit?: string } | null>(null);
   const [slot, setSlot] = useState<number | null>(null);
@@ -55,22 +56,21 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
   }, []);
   useEffect(() => {
     if (!showProfile) return;
-    let generation = 0;
     const refresh = () => {
-      const request = ++generation;
+      const request = ++profileRead.current;
       loadState("diet").then(result => {
-        if (request === generation) {
+        if (request === profileRead.current) {
           const next = webLogSelection(result);
           rememberWebLogSelection(next);
           setProfiles(next);
           setProfileError("");
         }
-      }).catch(() => { if (request === generation) setProfileError("공유 프로필을 불러오지 못했습니다."); });
+      }).catch(() => { if (request === profileRead.current) setProfileError("공유 프로필을 불러오지 못했습니다."); });
     };
     refresh();
     const unsubscribe = subscribeProfiles("diet", refresh);
     window.addEventListener("focus", refresh);
-    return () => { generation++; unsubscribe(); window.removeEventListener("focus", refresh); };
+    return () => { profileRead.current++; unsubscribe(); window.removeEventListener("focus", refresh); };
   }, [showProfile]);
 
   async function save(operation: () => Promise<Presentation>) {
@@ -125,11 +125,13 @@ export default function DietPresentation({ showProfile = false }: { showProfile?
     </section>}
     {manager && profiles && <div className="pos-log"><ProfileManager state={profiles} initialEdit={manager.edit}
       close={() => setManager(null)} change={result => {
+        profileRead.current++;
         const next = webLogSelection(result);
         rememberWebLogSelection(next);
         setProfiles(next);
       }} activate={async id => {
         const next = await activateWebLogProfile(profiles, id, "diet");
+        profileRead.current++;
         rememberWebLogSelection(next);
         setProfiles(next);
         notifyProfileChange(next.sharedJournal ? undefined : "diet");

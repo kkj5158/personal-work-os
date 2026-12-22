@@ -2113,3 +2113,105 @@
   color: inherit;
   cursor: pointer;
 }
+
+
+.pos-log .compose-thread-root,
+.pos-log .compose-thread-part,
+.pos-log .feed-thread {
+  border-inline-start: 2px solid #e5e5e5;
+}
+.pos-log .compose-thread-root,
+.pos-log .compose-thread-part {
+  margin-inline-start: 9px;
+  padding-inline-start: 12px;
+}
+.pos-log .compose-thread-part {
+  padding-block: 8px;
+}
+.pos-log .compose-thread-part textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+  resize: vertical;
+}
+.pos-log .compose-add-part {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block: 6px;
+}
+.pos-log .compose-add-part small,
+.pos-log .diet-inline small {
+  color: #616161;
+  font-size: 12px;
+}
+.pos-log .feed-thread {
+  margin-inline-start: 12px;
+}
+.pos-log .feed-thread-part {
+  position: relative;
+}
+.pos-log .feed-thread-part .thread-position {
+  display: inline-block;
+  margin: 10px 12px 0;
+  color: #646464;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pos-log .feed-thread .thread-more {
+  margin: 8px 12px 12px;
+}
+.pos-log .post-actions-row {
+  flex-wrap: wrap;
+}
+.pos-log .post-actions-row .thread-continue {
+  min-height: 40px;
+  padding-inline: 8px;
+  color: #414141;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.pos-log .log-profile-manager {
+  max-height: min(85dvh, 750px);
+  overflow: auto;
+}
+.pos-log .profile-drag-handle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #575757;
+  cursor: grab;
+  touch-action: none;
+}
+.pos-log .profile-drag-handle:active { cursor: grabbing; }
+.pos-log .profile-manager-row.sort-placeholder {
+  outline: 1px dashed #616161;
+  outline-offset: -2px;
+  background: #f0f0f0;
+}
+.pos-log .sort-placeholder > * { opacity: .35; }
+.pos-log .profile-manager-row.sort-overlay {
+  box-shadow: 0 6px 18px #0002;
+}
+.pos-log .profile-order-status {
+  color: #555;
+  font-size: 12px;
+}
+@media (max-width: 390px) {
+  .pos-log .profile-manager-row:has(.profile-drag-handle) {
+    display: grid;
+    grid-template-columns: 36px auto minmax(0, 1fr);
+    gap: 4px 6px;
+  }
+  .pos-log .profile-manager-row:has(.profile-drag-handle) .profile-manager-ops {
+    grid-column: 2 / -1;
+    justify-content: flex-end;
+  }
+}

@@ -41,6 +41,12 @@ function timestamp(v: unknown) {
     throw new Error("백업 날짜를 확인해주세요.");
   return time;
 }
+function backupDraftParts(value: unknown) {
+  if (!Array.isArray(value) || value.length > 20 || value.some(part => typeof part !== "string" || part.length > 50000))
+    throw new Error("백업의 스레드 임시저장을 확인해주세요.");
+  return value as string[];
+}
+
 export type BackupPost = {
   sourceId: string;
   text: string;
@@ -65,7 +71,7 @@ export type BackupProfile = {
   handle: string;
   bio: string;
   avatar: string;
-  draft: { text: string; images: string[] };
+  draft: { text: string; images: string[]; parts?: string[] };
   posts: BackupPost[];
 };
 export type Backup = {
@@ -155,7 +161,11 @@ export function parseBackup(value: unknown): Backup {
       handle: str(p.handle, 32, `import_${i + 1}`),
       bio: str(p.bio, 300),
       avatar: image(p.avatar),
-      draft: { text: str(draft.text, 50000), images: imageList(draft.images) },
+      draft: {
+        text: str(draft.text, 50000),
+        images: imageList(draft.images),
+        ...(draft.parts === undefined ? {} : { parts: backupDraftParts(draft.parts) }),
+      },
       posts,
     };
   });
@@ -350,19 +360,20 @@ export async function importBackup(
     }
     if (
       (created || resumeLegacy) &&
-      (entry.draft.text || entry.draft.images.length)
+      (entry.draft.text || entry.draft.images.length || entry.draft.parts?.length)
     ) {
       const draft = await logRequest<Draft>(
         owner,
         `${profilePath(p.id)}/draft`,
       );
-      if (draft.revision === 1 && !draft.text && !draft.images.length) {
+      if (draft.revision === 1 && !draft.text && !draft.images.length && !draft.parts?.length) {
         const images = [];
         for (const image of entry.draft.images)
           images.push(await upload(image));
         await logRequest(owner, `${profilePath(p.id)}/draft`, "PUT", {
           ...draft,
           text: entry.draft.text,
+          ...(entry.draft.parts ? { parts: entry.draft.parts } : {}),
           images,
         });
       }
