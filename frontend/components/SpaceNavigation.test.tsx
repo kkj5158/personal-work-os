@@ -304,7 +304,7 @@ function assertSharedBar(doc: Document) {
   const bar = bars[0];
   assert.equal(bar.closest("[hidden]"), null);
   assert.ok(bar.parentElement?.classList.contains("has-global-tabs"));
-  assert.equal(doc.querySelector(".pos-space-header")?.nextElementSibling?.matches(".pos-space-rail, .orbit-tab-bar"), true);
+  assert.equal(doc.querySelector(".pos-space-header")?.nextElementSibling?.matches(".pos-space-rail"), true);
   assert.ok(bar.querySelector('[role="tablist"][aria-label="Personal OS 전역 탭"]'));
   assert.ok(bar.querySelector('[aria-label="새 탭으로 열기"]'));
   assert.ok(bar.querySelector('[aria-label="새 창에서 열기"]'));
@@ -313,16 +313,36 @@ function assertSharedBar(doc: Document) {
   return bar;
 }
 
-test("the global row is on the first shell paint for every Space and omitted on login", () => {
+function assertRail(doc: Document, spaceId?: string) {
+  const rails = doc.querySelectorAll("nav.pos-space-rail");
+  assert.equal(rails.length, 1);
+  const rail = rails[0];
+  assert.equal(rail.nextElementSibling?.matches(".orbit-tab-bar"), true);
+  assert.equal(rail.querySelector(".pos-rail-home")?.textContent, "P.");
+  assert.deepEqual(Array.from(rail.querySelectorAll("a"), link => [link.getAttribute("aria-label"), link.textContent]),
+    SPACES.map(space => [space.name, space.shortName]));
+  const active = SPACES.find(space => space.id === spaceId);
+  assert.deepEqual(Array.from(rail.querySelectorAll('[aria-current="page"]'), link => link.getAttribute("aria-label")),
+    active ? [active.name] : []);
+  return rail;
+}
+
+test("the rail and global row appear on first paint, with no active Space on unclassified routes and no shell on login", () => {
   const router = { push: () => {} } as unknown as React.ContextType<typeof AppRouterContext>;
-  for (const route of [...SPACES.map(space => space.defaultRoute), "/login"]) {
+  for (const { route, spaceId } of [
+    ...SYSTEMS.map(system => ({ route: system.defaultRoute, spaceId: system.spaceId })),
+    { route: "/diet/log", spaceId: "diet" },
+    { route: "/oauth/consent" },
+    { route: "/login" },
+  ]) {
     const markup = renderToStaticMarkup(<AppRouterContext.Provider value={router}><PathnameContext.Provider value={route}><SearchParamsContext.Provider value={new URLSearchParams()}><GlobalTabsProvider><main>Page</main></GlobalTabsProvider></SearchParamsContext.Provider></PathnameContext.Provider></AppRouterContext.Provider>);
     const dom = new JSDOM(markup);
     try {
       const doc = dom.window.document;
       if (route === "/login") {
-        assert.equal(doc.querySelector(".pos-space-header, .orbit-tab-bar, .has-global-tabs, .has-space-navigation"), null);
+        assert.equal(doc.querySelector(".pos-space-header, .pos-space-rail, .orbit-tab-bar, .has-global-tabs, .has-space-navigation"), null);
       } else {
+        assertRail(doc, spaceId);
         assert.equal(assertSharedBar(doc).querySelectorAll('[role="tab"]').length, 0, "the row is rendered before tabs are restored");
       }
     } finally {
@@ -335,6 +355,7 @@ for (const system of SYSTEMS) test(system.id + " shows one selected tab with emp
   const route = system.defaultRoute;
   const app = await setup(route, false, false, false, []);
   try {
+    assertRail(document, system.spaceId);
     const tabs = assertSharedBar(document).querySelectorAll('[role="tab"]');
     assert.equal(tabs.length, 1);
     assert.equal(tabs[0].getAttribute("aria-selected"), "true");
@@ -346,6 +367,7 @@ for (const system of SYSTEMS) test(system.id + " shows one selected tab with emp
   }
   const restored = await setup(route, false, true);
   try {
+    assertRail(document, system.spaceId);
     assert.equal(assertSharedBar(document).querySelectorAll('[role="tab"][aria-selected="true"]').length, 1);
     const state = JSON.parse(window.sessionStorage.getItem(TAB_STORAGE_KEY)!);
     const active = state.tabs.find((tab: { tabId: string }) => tab.tabId === state.activeTabId);
@@ -359,14 +381,53 @@ for (const system of SYSTEMS) test(system.id + " shows one selected tab with emp
   }
 });
 
+test("rail clicks between non-WORK Spaces respect the leave guard, reuse a tab and support modifier clicks", async () => {
+  const app = await setup("/money/accounts", true, false, false, []);
+  try {
+    const rail = assertRail(document, "finance");
+    const bar = assertSharedBar(document);
+    const diet = rail.querySelector<HTMLAnchorElement>('a[href="/diet"]')!;
+    const finance = rail.querySelector<HTMLAnchorElement>('a[href="/money/accounts"]')!;
+    const originalTabs = window.sessionStorage.getItem(TAB_STORAGE_KEY);
+    const originalHistory = window.sessionStorage.getItem(SPACE_STORAGE_KEY);
+    await act(() => diet.click());
+    assert.equal(app.guardCalls(), 1);
+    assert.deepEqual(app.destinations, []);
+    assert.equal(window.location.pathname, "/money/accounts");
+    assert.equal(window.sessionStorage.getItem(TAB_STORAGE_KEY), originalTabs);
+    assert.equal(window.sessionStorage.getItem(SPACE_STORAGE_KEY), originalHistory);
+    assert.equal(document.querySelector("textarea")?.value, "unsaved draft");
+    assertRail(document, "finance");
+
+    await act(() => diet.click());
+    await app.proceed();
+    assert.deepEqual(app.destinations, ["/diet"]);
+    await app.render("/diet");
+    assert.equal(assertRail(document, "diet"), rail);
+    assert.equal(assertSharedBar(document), bar);
+    assert.equal(bar.querySelectorAll('[role="tab"]').length, 1);
+    assert.equal(document.querySelector(".pos-single-system")?.textContent, "DIET SYS");
+
+    await act(() => finance.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })));
+    await app.proceed();
+    await app.render("/money/accounts");
+    assert.equal(assertRail(document, "finance"), rail);
+    assert.equal(bar.querySelectorAll('[role="tab"]').length, 2);
+  } finally {
+    await app.cleanup();
+  }
+});
+
 test("selecting a tab across non-WORK Spaces keeps the row, order, route and recent history", async () => {
   const routes = ["/blog", "/diet/log?date=2026-12-22", "/money/accounts", "/life/categories", "/study", "/workflow/week"];
+  const spaceIds = ["knowledge", "diet", "finance", "life", "growth", "work"];
   const app = await setup("/workflow/week", true, false, false, routes);
   try {
     const read = () => JSON.parse(window.sessionStorage.getItem(TAB_STORAGE_KEY)!);
     const tabs = read().tabs.map((tab: { tabId: string }) => tab.tabId);
     const bar = assertSharedBar(document);
-    for (const route of routes) {
+    const rail = assertRail(document, "work");
+    for (const [routeIndex, route] of routes.entries()) {
       const canonical = tabTarget(route)!.route;
       const previous = read();
       const index = previous.tabs.findIndex((tab: { route: string }) => tab.route === canonical);
@@ -380,6 +441,7 @@ test("selecting a tab across non-WORK Spaces keeps the row, order, route and rec
       await app.proceed();
       assert.equal(app.destinations.at(-1), canonical);
       await app.render(canonical);
+      assert.equal(assertRail(document, spaceIds[routeIndex]), rail);
       assert.equal(assertSharedBar(document), bar);
       assert.equal(target.getAttribute("aria-selected"), "true");
       assert.deepEqual(read().tabs.map((tab: { tabId: string }) => tab.tabId), tabs);
