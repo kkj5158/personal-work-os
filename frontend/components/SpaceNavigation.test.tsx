@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext, SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { GlobalTabsProvider, useShellNavigationGuard } from "./GlobalTabs";
 import { SpaceDefaultsProvider } from "./SpaceDefaults";
 import { SharedSidebar } from "./Sidebar";
-import { INITIAL_SPACE_DEFAULTS, SPACE_STORAGE_KEY, SPACES, WORK_GROUPS, type SpaceDefaults } from "../lib/spaceNavigation";
+import { INITIAL_SPACE_DEFAULTS, SPACE_STORAGE_KEY, SPACES, SYSTEMS, WORK_GROUPS, type SpaceDefaults } from "../lib/spaceNavigation";
 import { ApiError, apiClient } from "../lib/api/client";
-import { duplicateTab, EMPTY_TABS, TAB_STORAGE_KEY, toggleTabPin, visitTab } from "../lib/globalTabs";
+import { duplicateTab, EMPTY_TABS, TAB_STORAGE_KEY, tabTarget, toggleTabPin, visitTab } from "../lib/globalTabs";
 
-async function setup(route: string, guarded = false, strict = false, settings = false) {
+async function setup(route: string, guarded = false, strict = false, settings = false, savedRoutes?: readonly string[]) {
   const dom = new JSDOM("<div id='root'></div>", { url: `https://orbit.local${route}`, pretendToBeVisual: true });
   Object.assign(globalThis, { React, window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true });
   dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -27,7 +28,12 @@ async function setup(route: string, guarded = false, strict = false, settings = 
   let saved = visitTab(EMPTY_TABS, "/notes?workspace=legacy&note=one", true);
   saved = toggleTabPin(saved, saved.activeTabId!);
   saved = duplicateTab(saved, saved.activeTabId!);
-  localStorage.setItem(TAB_STORAGE_KEY, JSON.stringify(saved));
+  if (savedRoutes) {
+    const fixture = savedRoutes.reduce((state, href) => visitTab(state, href, true), EMPTY_TABS);
+    window.sessionStorage.setItem(TAB_STORAGE_KEY, JSON.stringify(fixture));
+  } else {
+    localStorage.setItem(TAB_STORAGE_KEY, JSON.stringify(saved));
+  }
   if (strict) window.sessionStorage.setItem(SPACE_STORAGE_KEY, JSON.stringify({ version: 1, spaces: { knowledge: "/blog", life: "/checklist/progress?area=two" }, systems: { BLOG: "/blog", "CHECKLIST SYS": "/checklist/progress?area=two" } }));
   const router = { push: (href: string) => destinations.push(href), prefetch: () => {} } as unknown as React.ContextType<typeof AppRouterContext>;
   const root = createRoot(document.getElementById("root")!);
@@ -72,7 +78,7 @@ test("Space choices restore the default system's page and Finance has no system 
   for (const route of ["/blog", "/checklist/progress?identity=one&area=two", "/money/accounts"]) await app.render(route);
   assert.equal(document.querySelector(".pos-single-system")?.textContent, "MONEY SYS");
   assert.equal(document.querySelector(".pos-system-select"), null);
-  assert.equal(document.querySelector<HTMLElement>(".orbit-tab-bar")!.hidden, true);
+  assertSharedBar(document);
   await click("Space 전환");
   const choices = Array.from(document.querySelectorAll<HTMLAnchorElement>('[role="menuitemradio"]'));
   assert.deepEqual(choices.map(row => row.textContent?.replace(/지식과.*|학습.*|생활.*|금융.*|식단.*|Plan.*/g, "").trim()), SPACES.map(row => row.name));
@@ -288,6 +294,97 @@ for (const route of ["/notes?workspace=one", "/calendar?date=2026-11-15&view=wee
   assert.equal(JSON.parse(window.sessionStorage.getItem(SPACE_STORAGE_KEY)!).spaces.growth, "/study");
   const tabs = JSON.parse(window.sessionStorage.getItem(TAB_STORAGE_KEY)!);
   assert.equal(tabs.tabs[0].pinned, true); assert.equal(tabs.tabs[0].route, tabs.tabs[1].route); assert.notEqual(tabs.tabs[0].tabId, tabs.tabs[1].tabId);
-  await click("저장된 전역 탭"); assert.equal(document.querySelector<HTMLElement>(".orbit-tab-bar")!.hidden, false);
+  assertSharedBar(document);
   await app.cleanup();
+});
+
+function assertSharedBar(doc: Document) {
+  const bars = doc.querySelectorAll<HTMLElement>(".orbit-tab-bar");
+  assert.equal(bars.length, 1);
+  const bar = bars[0];
+  assert.equal(bar.closest("[hidden]"), null);
+  assert.ok(bar.parentElement?.classList.contains("has-global-tabs"));
+  assert.equal(doc.querySelector(".pos-space-header")?.nextElementSibling?.matches(".pos-space-rail, .orbit-tab-bar"), true);
+  assert.ok(bar.querySelector('[role="tablist"][aria-label="Personal OS 전역 탭"]'));
+  assert.ok(bar.querySelector('[aria-label="새 탭으로 열기"]'));
+  assert.ok(bar.querySelector('[aria-label="새 창에서 열기"]'));
+  assert.ok(bar.querySelector('[aria-label="Blog · LOG 열기"]'));
+  assert.equal(doc.querySelector('[aria-label="저장된 전역 탭"]'), null);
+  return bar;
+}
+
+test("the global row is on the first shell paint for every Space and omitted on login", () => {
+  const router = { push: () => {} } as unknown as React.ContextType<typeof AppRouterContext>;
+  for (const route of [...SPACES.map(space => space.defaultRoute), "/login"]) {
+    const markup = renderToStaticMarkup(<AppRouterContext.Provider value={router}><PathnameContext.Provider value={route}><SearchParamsContext.Provider value={new URLSearchParams()}><GlobalTabsProvider><main>Page</main></GlobalTabsProvider></SearchParamsContext.Provider></PathnameContext.Provider></AppRouterContext.Provider>);
+    const dom = new JSDOM(markup);
+    try {
+      const doc = dom.window.document;
+      if (route === "/login") {
+        assert.equal(doc.querySelector(".pos-space-header, .orbit-tab-bar, .has-global-tabs, .has-space-navigation"), null);
+      } else {
+        assert.equal(assertSharedBar(doc).querySelectorAll('[role="tab"]').length, 0, "the row is rendered before tabs are restored");
+      }
+    } finally {
+      dom.window.close();
+    }
+  }
+});
+
+for (const system of SYSTEMS) test(system.id + " shows one selected tab with empty session storage and after a restore", async () => {
+  const route = system.defaultRoute;
+  const app = await setup(route, false, false, false, []);
+  try {
+    const tabs = assertSharedBar(document).querySelectorAll('[role="tab"]');
+    assert.equal(tabs.length, 1);
+    assert.equal(tabs[0].getAttribute("aria-selected"), "true");
+    const stored = JSON.parse(window.sessionStorage.getItem(TAB_STORAGE_KEY)!);
+    assert.equal(stored.tabs[0].system, system.id);
+    assert.equal(stored.tabs[0].route, route);
+  } finally {
+    await app.cleanup();
+  }
+  const restored = await setup(route, false, true);
+  try {
+    assert.equal(assertSharedBar(document).querySelectorAll('[role="tab"][aria-selected="true"]').length, 1);
+    const state = JSON.parse(window.sessionStorage.getItem(TAB_STORAGE_KEY)!);
+    const active = state.tabs.find((tab: { tabId: string }) => tab.tabId === state.activeTabId);
+    assert.equal(active.system, system.id);
+    assert.equal(active.route, route);
+    assert.equal(state.tabs[0].pinned, true);
+    assert.equal(state.tabs[0].route, state.tabs[1].route);
+    assert.notEqual(state.tabs[0].tabId, state.tabs[1].tabId);
+  } finally {
+    await restored.cleanup();
+  }
+});
+
+test("selecting a tab across non-WORK Spaces keeps the row, order, route and recent history", async () => {
+  const routes = ["/blog", "/diet/log?date=2026-12-22", "/money/accounts", "/life/categories", "/study", "/workflow/week"];
+  const app = await setup("/workflow/week", true, false, false, routes);
+  try {
+    const read = () => JSON.parse(window.sessionStorage.getItem(TAB_STORAGE_KEY)!);
+    const tabs = read().tabs.map((tab: { tabId: string }) => tab.tabId);
+    const bar = assertSharedBar(document);
+    for (const route of routes) {
+      const canonical = tabTarget(route)!.route;
+      const previous = read();
+      const index = previous.tabs.findIndex((tab: { route: string }) => tab.route === canonical);
+      const target = bar.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index];
+      const recent = window.sessionStorage.getItem(SPACE_STORAGE_KEY);
+      const previousPushes = app.destinations.length;
+      await act(() => target.click());
+      assert.equal(app.destinations.length, previousPushes);
+      assert.deepEqual(read(), previous);
+      assert.equal(window.sessionStorage.getItem(SPACE_STORAGE_KEY), recent);
+      await app.proceed();
+      assert.equal(app.destinations.at(-1), canonical);
+      await app.render(canonical);
+      assert.equal(assertSharedBar(document), bar);
+      assert.equal(target.getAttribute("aria-selected"), "true");
+      assert.deepEqual(read().tabs.map((tab: { tabId: string }) => tab.tabId), tabs);
+    }
+  } finally {
+    await app.cleanup();
+  }
 });

@@ -113,7 +113,6 @@ export function GlobalTabsProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<TabState>(EMPTY_TABS);
   const [history, setHistory] = useState(emptySpaceHistory);
   const historyCurrent = useRef(emptySpaceHistory());
-  const [showSavedTabs, setShowSavedTabs] = useState(false);
   const historyInitialized = useRef(false);
   const [menu, setMenu] = useState(false), [error, setError] = useState("");
   const [tabMenu, setTabMenu] = useState<TabMenuAnchor | null>(null);
@@ -220,14 +219,13 @@ export function GlobalTabsProvider({ children }: { children: ReactNode }) {
   const context = useMemo(() => ({ navigate, registerGuard, setTitle }), [navigate, registerGuard, setTitle]);
   const visible = pathname !== "/login";
   const space = routeNavigation(pathname)?.spaceId;
-  const tabsVisible = space === "work" || showSavedTabs;
   const activeTitle = state.tabs.find(tab => tab.tabId === state.activeTabId)?.title;
   useEffect(() => { document.title = personalOsTitle(pathname === "/login" ? "로그인" : activeTitle); }, [pathname, activeTitle]);
   return <Context.Provider value={context}>
     <Suspense fallback={null}><RouteObserver onRoute={onRoute}/></Suspense>
-    <div className={`orbit-app ${visible ? "has-space-navigation" : ""} ${visible && tabsVisible ? "has-global-tabs" : ""} ${visible && space === "work" ? "pos-work-space" : "pos-focused-space"}`}>
-      {visible && <SpaceNavigation pathname={pathname} history={history} tabsVisible={tabsVisible} onToggleTabs={() => setShowSavedTabs(value => !value)}/>}
-      {visible && <div className="orbit-tab-bar" hidden={!tabsVisible}>
+    <div className={`orbit-app ${visible ? "has-space-navigation has-global-tabs" : ""} ${visible && space === "work" ? "pos-work-space" : "pos-focused-space"}`}>
+      {visible && <SpaceNavigation pathname={pathname} history={history}/>}
+      {visible && <div className="orbit-tab-bar">
         <span className="orbit-tab-brand">Personal OS</span>
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={reorder}>
           <SortableContext items={state.tabs.map(tab => tab.tabId)} strategy={horizontalListSortingStrategy}>
@@ -235,7 +233,7 @@ export function GlobalTabsProvider({ children }: { children: ReactNode }) {
           </SortableContext>
         </DndContext>
         <button type="button" className="orbit-tab-close" aria-label="새 창에서 열기" title="Open in new window · 현재 페이지를 독립 창으로 열기" onClick={() => openWindow()}><ExternalLink size={17}/></button>
-        <NewSpaceTabMenu history={history} open={menu && tabsVisible} setOpen={setMenu} onOpen={href => navigate(href, { newTab: true })}/>
+        <NewSpaceTabMenu history={history} open={menu} setOpen={setMenu} onOpen={href => navigate(href, { newTab: true })}/>
         <button type="button" className={`orbit-blog-entry ${pathname === "/blog" ? "active" : ""}`} onClick={() => navigate("/blog", { newTab: true })} aria-label="Blog · LOG 열기"><BookOpen size={15}/> Blog</button>
       </div>}
       {visible && tabMenu && state.tabs.some(tab => tab.tabId === tabMenu.tabId) && <GlobalTabContextMenu anchor={tabMenu} pinned={state.tabs.find(tab => tab.tabId === tabMenu.tabId)!.pinned} onAction={menuAction} onClose={dismissTabMenu}/>}
