@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { type Category, seoul, won } from "@/lib/money/model";
 import { compositionPath } from "@/lib/money/monthly";
@@ -148,13 +148,18 @@ export function MoneyLogSpending() {
               const future = pointDate > today;
               const unavailable = range.data ? "자료 없음" : loadingMessage;
               const label = future ? "미래" : total.amount === null ? unavailable : won(total.amount);
-              return <button key={pointDate} type="button" disabled={future}
-                aria-label={`${index === 0 ? "선택 주" : "직전 주"} ${pointDate} ${label}${total.amount !== null && !total.complete ? " 일부 자료" : ""}`}
-                aria-pressed={pointDate === date} onClick={() => chooseDay(pointDate)}
-                data-series={index} data-negative={(total.amount ?? 0) < 0}>
-                <i aria-hidden style={{ height: `${Math.abs(total.amount ?? 0) / maxBar * 100}%` }}/>
-                <span>{label}{total.amount !== null && !total.complete && <small>일부</small>}</span>
-              </button>;
+              const name = `${index === 0 ? "선택 주" : "직전 주"} ${pointDate} ${label}${total.amount !== null && !total.complete ? " 일부 자료" : ""}`;
+              return <Fragment key={pointDate}>
+                <button className="money-log-bar" type="button" tabIndex={-1} disabled={future}
+                  aria-label={`막대 · ${name}`} onClick={() => chooseDay(pointDate)}
+                  data-series={index} data-negative={(total.amount ?? 0) < 0}>
+                  <i aria-hidden style={{ height: `${Math.abs(total.amount ?? 0) / maxBar * 100}%` }}/>
+                </button>
+                <button className="money-log-chart-value" type="button" disabled={future}
+                  aria-label={name} aria-pressed={pointDate === date} onClick={() => chooseDay(pointDate)} data-series={index}>
+                  {label}{total.amount !== null && !total.complete && <small>일부</small>}
+                </button>
+              </Fragment>;
             })}
           </div>)}
         </div>

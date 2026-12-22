@@ -138,34 +138,40 @@
 .money-log-chart-key span + span::before { background: #b2c1d8; }
 .money-log-chart { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
 .money-log-chart-day {
-  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows: 1fr 54px 16px 1fr;
   gap: 2px;
   text-align: center;
   font-size: 11px;
 }
-.money-log-chart-day > span { grid-row: 3; }
-.money-log-chart-day button {
+.money-log-chart-day > span { grid-row: 3; grid-column: 1 / -1; }
+.money-log-chart-day .money-log-chart-value {
   grid-row: 1;
+  grid-column: 1 / -1;
   min-height: 26px;
   padding: 3px 1px;
   border-color: transparent;
   font-size: inherit;
 }
-.money-log-chart-day button[data-series="1"] { grid-row: 4; }
-.money-log-chart-day i {
-  position: absolute;
+.money-log-chart-day .money-log-chart-value[data-series="1"] { grid-row: 4; }
+.money-log-chart-day .money-log-bar {
   grid-row: 2;
-  bottom: 0;
-  left: 4%;
-  width: 44%;
+  grid-column: 1;
+  display: flex;
+  align-items: end;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.money-log-chart-day .money-log-bar[data-series="1"] { grid-column: 2; }
+.money-log-chart-day i {
+  width: 100%;
   min-height: 1px;
   background: #4e72de;
   border-radius: 3px 3px 0 0;
 }
-.money-log-chart-day button[data-series="1"] i { left: 52%; background: #b2c1d8; }
+.money-log-chart-day button[data-series="1"] i { background: #b2c1d8; }
 .money-log-chart-day button[data-negative="true"] i {
   background: repeating-linear-gradient(135deg, #b15b46 0 3px, #f6dfd7 3px 6px);
 }
@@ -196,4 +202,8 @@
   .money-log-spending { grid-row: 1; }
   .money-log-expand { display: block; width: 100%; margin-top: 8px; }
   .money-log-spending-details[data-expanded=false] { display: none; }
+}
+
+@media (max-width: 600px) {
+  .money-revision .money-main[data-section="log"] { padding-top: 52px; }
 }
