@@ -235,7 +235,8 @@ class MoneyNotificationAccountResolutionPostgresTest {
             fixture.money, fixture.product, fixture.web, null, fixture.commands);
         var ledger = new MoneyAccountLedgerService(fixture.db, () -> fixture.owner, fixture.json, fixture.money,
             unified, fixture.web, fixture.commands, fixture.manager);
-        var workspace = new MoneyBookkeepingWorkspace(fixture.db, () -> fixture.owner, ledger, null, fixture.money);
+        var workspace = new MoneyBookkeepingWorkspace(fixture.db, () -> fixture.owner, ledger, null, fixture.money,
+                new MoneyV4ReadService(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(fixture.db), () -> fixture.owner));
         var controller = new MoneyBookkeepingWorkspaceController(workspace, null);
         var day = LocalDate.of(2026, 9, 15);
         var filter = new MoneyBookkeepingWorkspace.Filter(day, day, null, null, null, null, null, null, null, null, 25, 0, false);
