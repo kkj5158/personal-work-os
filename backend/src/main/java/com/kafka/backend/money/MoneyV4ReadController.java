@@ -23,6 +23,11 @@ public class MoneyV4ReadController {
         return reads.summary(from, to, currency, accountIds);
     }
 
+    @GetMapping("/consumption-days")
+    public MoneyV4ReadService.ConsumptionDays consumptionDays(@RequestParam LocalDate from, @RequestParam LocalDate to) {
+        return reads.consumptionDays(from, to);
+    }
+
     @GetMapping("/savings-balance")
     public Object savingsBalance(@RequestParam(defaultValue="KRW") String currency) { return reads.savingsBalance(currency); }
 

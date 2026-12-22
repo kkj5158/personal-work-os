@@ -132,6 +132,61 @@ public class MoneyV4ReadService {
         return metrics(currency, slices);
     }
 
+    public enum Coverage { AVAILABLE, PARTIAL, UNKNOWN }
+    public record ConsumptionDay(LocalDate date, Coverage coverage, long unresolvedCount, List<Slice> categories) {}
+    public record ConsumptionDays(String currency, List<ConsumptionDay> days) {}
+
+    public ConsumptionDays consumptionDays(LocalDate from, LocalDate to) {
+        require(!from.isAfter(to) && !to.isAfter(LocalDate.now(SEOUL)) && !from.isBefore(to.minusDays(13)),
+            "오늘까지 최대 14일의 소비를 조회할 수 있습니다.");
+        var params = scope(from, to, "KRW").addValue("fromDate", from).addValue("toDate", to);
+        var slices = new LinkedHashMap<LocalDate, List<Slice>>();
+        var coverage = new LinkedHashMap<LocalDate, Coverage>();
+        var unresolved = new HashMap<LocalDate, Long>();
+        db.query(facts + """
+            , days AS (
+                SELECT day::date AS date,
+                       day AT TIME ZONE 'Asia/Seoul' AS day_start,
+                       (day + interval '1 day') AT TIME ZONE 'Asia/Seoul' AS day_end
+                FROM generate_series(CAST(:fromDate AS timestamp), CAST(:toDate AS timestamp), interval '1 day') AS day
+            ), tracking_start AS (
+                SELECT min(effective_at) AS first_at FROM money_tracking_selections
+                WHERE user_id=:owner AND kind='EXPENSE'
+            ), totals AS (
+                SELECT (occurred_at AT TIME ZONE 'Asia/Seoul')::date AS date, bucket,
+                       CASE WHEN bucket='E' THEN assigned_category END AS category_id,
+                       count(*) AS n, sum(amount) AS total
+                FROM contributions
+                WHERE bucket IN ('E','PROVISIONAL_OUT')
+                   OR (bucket='UNKNOWN_TRACKING' AND source_type IN ('EXPENSE','REFUND'))
+                GROUP BY 1,2,3
+            )
+            SELECT d.date,t.bucket,t.category_id,t.n,t.total,
+                   s.first_at<=d.day_start AS full_tracking,
+                   s.first_at<d.day_end AS some_tracking
+            FROM days d CROSS JOIN tracking_start s LEFT JOIN totals t ON t.date=d.date
+            ORDER BY d.date,t.total DESC,t.category_id
+            """, params, row -> {
+                var date = row.getObject("date", LocalDate.class);
+                var bucket = row.getString("bucket");
+                var categories = slices.computeIfAbsent(date, ignored -> new ArrayList<>());
+                if ("E".equals(bucket)) {
+                    categories.add(new Slice(bucket, row.getObject("category_id", UUID.class), null,
+                        row.getLong("n"), row.getBigDecimal("total")));
+                }
+                if ("PROVISIONAL_OUT".equals(bucket) || "UNKNOWN_TRACKING".equals(bucket)) {
+                    unresolved.merge(date, row.getLong("n"), Long::sum);
+                }
+                var dayCoverage = row.getBoolean("full_tracking") ? Coverage.AVAILABLE :
+                    row.getBoolean("some_tracking") || bucket != null ? Coverage.PARTIAL : Coverage.UNKNOWN;
+                if ("UNKNOWN_TRACKING".equals(bucket)) dayCoverage = Coverage.PARTIAL;
+                coverage.merge(date, dayCoverage, (a, b) -> a == b ? a : Coverage.PARTIAL);
+            });
+        return new ConsumptionDays("KRW", slices.entrySet().stream()
+            .map(day -> new ConsumptionDay(day.getKey(), coverage.get(day.getKey()),
+                unresolved.getOrDefault(day.getKey(), 0L), day.getValue())).toList());
+    }
+
     public record ChartPreference(boolean includeFamilySupport, long version) {}
     public record ChartPreferenceChange(Boolean includeFamilySupport, Long expectedVersion) {}
     public record IncomeComposition(BigDecimal actualIncome, BigDecimal familySupport, BigDecimal chartIncome,

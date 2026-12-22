@@ -1,0 +1,199 @@
+.money-log {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.money-log-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 602px) minmax(300px, 470px);
+  align-items: start;
+  gap: clamp(16px, 3vw, 42px);
+  max-width: 1114px;
+  margin-inline: auto;
+  reading-flow: grid-rows;
+}
+
+.money-log-feed, .money-log-spending { min-width: 0; }
+.money-log-feed .pos-log-embedded { min-height: 0; }
+.money-log-feed .pos-log-embedded .center-shell { width: 100%; max-width: 602px; padding: 0; margin: 0; }
+.money-log-feed .pos-log-embedded .side {
+  position: static;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  display: flex;
+  flex-flow: row wrap;
+  border: 0;
+}
+.money-log-feed .pos-log-embedded .side-nav { display: flex; flex-flow: row wrap; gap: 3px; }
+.money-log-feed .pos-log-embedded .side-bottom { margin: 0; }
+.money-log-feed .pos-log-embedded .nav-link { width: auto; gap: 4px; }
+.money-log-feed .pos-log-embedded .nav-link span { display: inline; }
+.money-log-feed .pos-log-embedded :is(.side-brand, .side-divider, .mobile-header, .mobile-nav) { display: none; }
+.money-log-feed .pos-log-embedded .fab { position: static; box-shadow: none; }
+
+.money-log-spending {
+  --spending-line: #dce3ed;
+  --spending-muted: #50627b;
+  --spending-accent: #264fc0;
+  color: #151e30;
+  background: #f5f7fb;
+  border: 1px solid var(--spending-line);
+  border-radius: 16px;
+  padding: clamp(12px, 3cqi, 18px);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.money-log-spending :is(h2, h3, p, ul) { margin: 0; }
+.money-log-spending h2 { font-size: 19px; }
+.money-log-spending h3 { font-size: 15px; }
+.money-log-spending button, .money-log-spending input {
+  min-height: 34px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 4px 8px;
+  line-height: 1.35;
+  border: 1px solid var(--spending-line);
+  border-radius: 6px;
+  color: inherit;
+  background: #fff;
+}
+.money-log-spending button:focus-visible, .money-log-spending input:focus-visible {
+  outline: 2px solid var(--spending-accent);
+  outline-offset: 2px;
+}
+.money-log-spending button:disabled { opacity: .64; cursor: default; }
+.money-log-spending-header, .money-log-detail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.money-log-date-tools, .money-log-week-tools, .money-log-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.money-log-date-tools svg, .money-log-week-tools svg { display: block; }
+.money-log-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 12px;
+}
+.money-log-totals button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 86px;
+  padding: 8px;
+  text-align: start;
+  font-size: 12px;
+}
+.money-log-totals strong { font-size: 16px; }
+.money-log-totals small, .money-log-lines small { color: var(--spending-muted); font-size: 11px; }
+.money-log-totals button[aria-pressed=true], .money-log-chart button[aria-pressed=true] {
+  border-color: var(--spending-accent);
+  background: #eaf0ff;
+}
+.money-log-spending .money-log-status {
+  margin-block: 8px;
+  color: var(--spending-muted);
+  font-size: 12px;
+}
+.money-log-status button { margin-inline-start: 5px; }
+.money-log-expand { display: none; }
+.money-log-compare, .money-log-detail {
+  background: #fff;
+  border: 1px solid var(--spending-line);
+  border-radius: 12px;
+  margin-top: 10px;
+  padding: 12px;
+}
+.money-log-week-tools { justify-content: center; font-size: 13px; }
+.money-log-comparison {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  margin-block: 10px;
+  font-size: 12px;
+}
+.money-log-comparison strong { margin-inline-start: 3px; }
+.money-log-chart-key { display: flex; gap: 12px; color: var(--spending-muted); font-size: 11px; margin-bottom: 8px; }
+.money-log-chart-key span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 4px;
+  border-radius: 2px;
+  background: #4e72de;
+}
+.money-log-chart-key span + span::before { background: #b2c1d8; }
+.money-log-chart { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.money-log-chart-day {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr 54px 16px 1fr;
+  gap: 2px;
+  text-align: center;
+  font-size: 11px;
+}
+.money-log-chart-day > span { grid-row: 3; }
+.money-log-chart-day button {
+  grid-row: 1;
+  min-height: 26px;
+  padding: 3px 1px;
+  border-color: transparent;
+  font-size: inherit;
+}
+.money-log-chart-day button[data-series="1"] { grid-row: 4; }
+.money-log-chart-day i {
+  position: absolute;
+  grid-row: 2;
+  bottom: 0;
+  left: 4%;
+  width: 44%;
+  min-height: 1px;
+  background: #4e72de;
+  border-radius: 3px 3px 0 0;
+}
+.money-log-chart-day button[data-series="1"] i { left: 52%; background: #b2c1d8; }
+.money-log-chart-day button[data-negative="true"] i {
+  background: repeating-linear-gradient(135deg, #b15b46 0 3px, #f6dfd7 3px 6px);
+}
+.money-log-chart-day button[aria-pressed=true] { font-weight: 700; }
+.money-log-chart-day button small { display: block; }
+.money-log-spending .money-log-average, .money-log-spending .money-log-detail-period {
+  margin-block: 7px;
+  color: var(--spending-muted);
+  font-size: 12px;
+}
+.money-log-lines { list-style: none; padding: 0; }
+.money-log-lines li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: start;
+  gap: 2px 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--spending-line);
+  font-size: 13px;
+}
+.money-log-lines li strong { max-width: 22ch; text-align: end; }
+.money-log-lines small { display: block; }
+.money-log-lines li > small { grid-column: 2; text-align: end; }
+.money-log-pagination { justify-content: space-between; margin-top: 8px; }
+
+@container (max-width: 735px) {
+  .money-log-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .money-log-spending { grid-row: 1; }
+  .money-log-expand { display: block; width: 100%; margin-top: 8px; }
+  .money-log-spending-details[data-expanded=false] { display: none; }
+}

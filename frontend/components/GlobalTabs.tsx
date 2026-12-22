@@ -21,12 +21,14 @@ type TabsContext = {
 const Context = createContext<TabsContext | null>(null);
 export const useGlobalTabs = () => useContext(Context);
 /** Register the domain's existing leave operation, including its save/discard UI. */
-export function useShellNavigationGuard(guard: LeaveGuard) {
+export function useShellNavigationGuard(guard: LeaveGuard, enabled = true) {
   const shell = useGlobalTabs();
   const latest = useRef(guard);
   useLayoutEffect(() => { latest.current = guard; }, [guard]);
   const register = shell?.registerGuard;
-  useEffect(() => register?.(proceed => latest.current(proceed)), [register]);
+  useEffect(() => {
+    if (enabled) return register?.(proceed => latest.current(proceed));
+  }, [register, enabled]);
 }
 function RouteObserver({ onRoute }: { onRoute: (route: string) => void }) {
   const pathname = usePathname(), params = useSearchParams();
