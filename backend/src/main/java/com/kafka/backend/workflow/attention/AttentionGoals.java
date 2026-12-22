@@ -1,0 +1,351 @@
+package com.kafka.backend.workflow.attention;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.*;
+import java.util.regex.Pattern;
+import org.springframework.jdbc.core.JdbcTemplate;
+import tools.jackson.databind.ObjectMapper;
+import static com.kafka.backend.workflow.attention.AttentionTypes.*;
+
+/** Invoked inside the owner's queue transaction. Sources report observations only. */
+final class AttentionGoals {
+    private final AttentionService queue;
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final UUID user;
+
+    AttentionGoals(AttentionService queue, JdbcTemplate db, ObjectMapper json) {
+        this.queue=queue;
+        this.db=db;
+        this.json=json;
+        this.user=queue.owner();
+    }
+
+    record Change(String name,String state,String proof) {}
+    record Event(String phase,String fact,List<Change> changes,String reference,String url,
+                 List<String> performed,List<String> evidence,List<String> remaining) {}
+    record Log(UUID id,String origin,Instant occurred,Instant received,Event event) {}
+    record Step(String name,String state,String proof,String by) {}
+    record Link(String kind,String reference,String url) {}
+    record Command(UUID operationId,long expectedRevision,String action,String name,String state,
+                   String group,UUID beforeId,Long queueRevision) {}
+
+    private static final Pattern SENSITIVE=Pattern.compile(
+        "(?i)bearer\\s|password|secret|api[ _-]?key|token\\s*[:=]|private key|cookie|sk-[\\w-]+|[\\w.]+@|://|비밀번호|계좌번호|주민등록|(?:\\d[ .-]?){9}|[\\p{Cntrl}]");
+    static String safe(String value,int max) {
+        if(value==null || value.isBlank() || value.length()>max || SENSITIVE.matcher(value).find())
+            throw new AttentionException(400,"UNSAFE_GOAL_FIELD");
+        return value.strip();
+    }
+    static String key(String name) {return name.replaceAll("[\\s·._-]+","").toLowerCase(Locale.ROOT);}
+    static Integer percent(int done,int total) {return total==0?null:(int)Math.round(100.0*done/total);}
+
+    static final class View {
+        public String phase;
+        public String latest;
+        public Instant received;
+        public Long rank;
+        public boolean deleted;
+        public int done,total;
+        public Integer progress;
+        public final List<Step> steps=new ArrayList<>();
+        public final List<Link> links=new ArrayList<>();
+        public final List<Log> history=new ArrayList<>();
+        public final List<String> conflicts=new ArrayList<>();
+        public final Map<String,String> report=new LinkedHashMap<>();
+        private final Map<String,Step> index=new LinkedHashMap<>();
+        void apply(Log log) {
+            Event e=log.event();
+            boolean human="USER".equals(log.origin());
+            if(!human) {
+                phase=e.phase();
+                var link=new Link(log.origin(),e.reference(),e.url());
+                if(!links.contains(link)) links.add(link);
+                if("START".equals(phase))report.putIfAbsent("요청",e.fact());
+                if(!e.performed().isEmpty())report.put("수행",String.join(" · ",e.performed()));
+                if(Set.of("RESULT","FAILED","BLOCKED").contains(phase))report.put("결과",e.fact());
+                if(!e.evidence().isEmpty())report.put("보고된 근거",String.join(" · ",e.evidence()));
+                if(!e.remaining().isEmpty())report.put("다음 행동",String.join(" · ",e.remaining()));
+                else if(Set.of("RESUMED","RESULT","START").contains(phase))report.remove("다음 행동");
+            }
+            latest=e.fact();
+            if(received==null || received.isBefore(log.received()))received=log.received();
+            for(Change c:e.changes()){
+                var k=key(c.name());
+                var old=index.get(k);
+                if(old!=null && !human && "USER".equals(old.by())){
+                    if(!old.state().equals(c.state())&&!conflicts.contains(c.name()))conflicts.add(c.name());
+                    continue;
+                }
+                if(human)conflicts.remove(c.name());
+                index.put(k,new Step(c.name(),c.state(),c.proof(),log.origin()));
+            }
+            history.addFirst(log);
+            if(history.size()>40)history.removeLast();
+        }
+        void finish(){
+            steps.addAll(index.values());
+            for(var s:steps)if(!Set.of("CANCELLED","EXCLUDED").contains(s.state())){
+                total++;
+                if("DONE".equals(s.state()) && s.proof()!=null && !s.proof().isBlank())done++;
+            }
+            progress=percent(done,total);
+        }
+    }
+
+    Map<UUID,View> views(List<Item> items) {
+        var result=new LinkedHashMap<UUID,View>();
+        if(items.isEmpty())return result;
+        var ids=items.stream().map(Item::id).toArray(UUID[]::new);
+        db.query("select id,manual_rank,queue_deleted from attention_items where user_id=? and id=any(?)",
+            r->{var v=new View();v.rank=r.getObject(2,Long.class);v.deleted=r.getBoolean(3);result.put(r.getObject(1,UUID.class),v);},
+            user,ids);
+        db.query("""
+            select item_id,event_id,origin,occurred_at,received_at,payload::text from attention_goal_events
+            where user_id=? and item_id=any(?) order by occurred_at,version,received_at,event_id
+            """,r->{result.get(r.getObject(1,UUID.class)).apply(new Log(r.getObject(2,UUID.class),r.getString(3),
+                r.getTimestamp(4).toInstant(),r.getTimestamp(5).toInstant(),json.readValue(r.getString(6),Event.class)));},user,ids);
+        result.values().forEach(View::finish);
+        return result;
+    }
+
+    private void record(UUID item,String origin,UUID eventId,String stream,int version,Instant time,Event e,String hash){
+        safe(e.fact(),1200);
+        for(var s:List.of(e.performed(),e.evidence(),e.remaining()))for(String line:s)safe(line,600);
+        if(e.changes().size()>24)throw new AttentionException(400,"TOO_MANY_STEPS");
+        for(Change c:e.changes()){
+            if(key(safe(c.name(),160)).isEmpty() || !Set.of("OPEN","DONE","FAILED","EXCLUDED","CANCELLED").contains(c.state()))
+                throw new AttentionException(400,"INVALID_STEP");
+            if(c.proof()!=null || "DONE".equals(c.state()))safe(c.proof(),400);
+        }
+        db.update("""
+            insert into attention_goal_events(user_id,item_id,origin,event_id,stream,version,occurred_at,payload,fingerprint)
+            values(?,?,?,?,?,?,?,?::jsonb,?)
+            """,user,item,origin,eventId,stream,version,Timestamp.from(time),json.writeValueAsString(e),hash);
+        db.update("update attention_items set updated_at=clock_timestamp() where user_id=? and id=?",user,item);
+        queue.bumpForOwner(user);
+    }
+
+    private UUID bound(String origin,String stream){
+        return db.queryForList("select item_id from attention_goal_events where user_id=? and origin=? and stream=? limit 1",
+            UUID.class,user,origin,stream).stream().findFirst().orElse(null);
+    }
+
+    UUID observe(String origin,UUID eventId,String stream,int version,Instant time,UUID target,
+                 String title,UUID project,Event e,String hash){
+        queue.lock();
+        var prior=db.queryForList("""
+            select item_id,fingerprint from attention_goal_events where user_id=? and origin=?
+            and (event_id=? or (stream=? and version=?))
+            """,user,origin,eventId,stream,version);
+        if(!prior.isEmpty()){
+            if(prior.size()!=1 || !hash.equals(prior.getFirst().get("fingerprint")))
+                throw new AttentionException(409,"GOAL_REPLAY_MISMATCH");
+            return (UUID)prior.getFirst().get("item_id");
+        }
+        if(db.queryForObject("select exists(select 1 from attention_cutovers where user_id=? and boundary>=?)",
+            Boolean.class,user,Timestamp.from(time)))throw new AttentionException(409,"RETIRED_EVENT");
+        UUID id=bound(origin,stream);
+        if(id!=null && target!=null && !id.equals(target) && !"CODEX_DESKTOP".equals(origin))throw new AttentionException(409,"GOAL_CHANGED");
+        if(id==null)id=target;
+        if(id==null){
+            if(project==null && title!=null && title.startsWith("[") && title.indexOf(']')>1){
+                var matches=db.queryForList("select id from projects where user_id=? and name=? limit 2",
+                    UUID.class,user,title.substring(1,title.indexOf(']')));
+                if(matches.size()==1)project=matches.getFirst();
+            }
+            String generation="goal-"+UUID.randomUUID();
+            var source=new Source(origin,e.reference(),e.url(),"MANUAL","START",generation,"ACK_ONLY",
+                time,safe(e.fact(),1000),"LOCAL_EXTRACTIVE",safe(title,100));
+            id=queue.create(new Create(UUID.randomUUID(),UUID.randomUUID(),title,project,"",null,source,null)).item().id();
+        } else {
+            var current=queue.itemForOwner(user,id);
+            if(!current.source().generation().startsWith("goal-") || project!=null&&!project.equals(current.projectId()))
+                throw new AttentionException(409,"INVALID_GOAL");
+        }
+        record(id,origin,eventId,stream,version,time,e,hash);
+        return id;
+    }
+
+    Map<String,Object> chat(Map<String,Object> input){
+        if(!db.queryForObject("select chat_goals from attention_queues where user_id=?",Boolean.class,user))
+            throw new AttentionException(403,"GOAL_CONSENT_REQUIRED");
+        var in=json.convertValue(input,Chat.class);
+        String ref=in.conversationId();
+        if(ref==null || !ref.matches("[a-zA-Z0-9_-]{8,100}") || in.requestId()==null ||
+           !Set.of("START","PROGRESS","WAIT","REVIEW","BLOCKED","FAILED","VERIFY","RESULT","RESUMED").contains(in.phase()))
+            throw new AttentionException(400,"INVALID_CHAT_EVENT");
+        if(!"START".equals(in.phase()) && in.goalId()==null)throw new AttentionException(400,"GOAL_REQUIRED");
+        String url=ref.startsWith("anon_")?null:"https://chatgpt.com/c/"+ref;
+        var event=new Event(in.phase(),in.fact(),in.changes()==null?List.of():in.changes(),ref,url,
+            List.of(),List.of(),List.of());
+        UUID id=observe("CHATGPT",in.requestId(),in.requestId().toString(),0,Instant.now(),in.goalId(),
+            in.title(),in.projectId(),event,AttentionContent.digest(json.writeValueAsBytes(in)));
+        return Map.of("goalId",id,"handoff","WQ-GOAL="+id,"queueRevision",queue.revision());
+    }
+    record Chat(UUID requestId,UUID goalId,String conversationId,String title,UUID projectId,
+                String phase,String fact,List<Change> changes) {}
+
+    static List<Change> requirements(String text) {
+        var result=new LinkedHashMap<String,Change>();
+        for(String raw:text.split("(?:\\r?\\n|[,;]|\\s+및\\s+|\\s+그리고\\s+)")){
+            String name=raw.strip().replaceFirst("^[-*·]\\s*","").replaceFirst("^\\d+[.)]\\s*","");
+            var m=Pattern.compile("^(추가|제외|취소|철회|완료|실패|재개)\\s*[:：]\\s*(.+)$").matcher(name);
+            String state="OPEN";
+            if(m.matches()){
+                state=switch(m.group(1)){case "취소","철회"->"CANCELLED";case "제외"->"EXCLUDED";default->"OPEN";};
+                name=m.group(2);
+            }
+            if(!name.isBlank() && name.length()<=160 && result.size()<20)
+                result.put(key(name),new Change(name,state,null));
+        }
+        return List.copyOf(result.values());
+    }
+
+    UUID desktop(AttentionContentTypes.DesktopSubmission in,String hash) {
+        var report=in.report();
+        String session=in.sessionId().toString(),stream=session+"/"+in.turnId();
+        String request=report.request();
+        UUID target=null;
+        var marker=Pattern.compile("^WQ-GOAL=([0-9a-f-]{36})\\s+").matcher(request);
+        if(marker.find()){
+            target=UUID.fromString(marker.group(1));
+            request=request.substring(marker.end());
+        }
+        String phase=switch(in.observation()){
+            case "WAIT" -> report.remaining().stream().anyMatch(r->"APPROVAL".equals(r.kind()))?"REVIEW":"WAIT";
+            case "STOP" -> switch(report.outcome().state()){
+                case "FAILED","BLOCKED"->report.outcome().state();
+                default->"RESULT";
+            };
+            case "INTERRUPT"->"BLOCKED";
+            case "ANSWERED"->"RESUMED";
+            default->in.observation();
+        };
+        queue.lock();
+        // A continuation must explicitly refer back and have a unique preceding work stream.
+        if(target==null && bound("CODEX_DESKTOP",stream)==null &&
+                request.matches("(?is)^(이어서|이전 작업|방금 작업|계속|재시도|추가[:：]|취소[:：]|제외[:：]|철회[:：]|continue\\b).*")){
+            var ids=db.queryForList("""
+                select distinct item_id from attention_goal_events where user_id=? and origin='CODEX_DESKTOP'
+                and payload->>'reference'=? and occurred_at<=? limit 2
+                """,UUID.class,user,session,Timestamp.from(in.producedAt()));
+            if(ids.size()==1)target=ids.getFirst();
+        }
+        var changes=new ArrayList<Change>();
+        if(phase.equals("START"))changes.addAll(requirements(request));
+        if(phase.equals("RESULT")||phase.equals("FAILED")){
+            for(String s:report.performed()){
+                var m=Pattern.compile("^(완료|검증 통과|검증 실패|배포 확인)[:：]\\s*(.{1,160})$").matcher(s);
+                if(m.matches())changes.add(new Change(m.group(2),m.group(1).endsWith("실패")?"FAILED":"DONE",s));
+            }
+        }
+        var event=new Event(phase,phase.equals("START")?request:report.outcome().fact(),changes,session,null,
+            report.performed(),report.evidence().stream().map(AttentionContentTypes.Evidence::label).toList(),
+            report.remaining().stream().filter(r->"OPEN".equals(r.state())).map(AttentionContentTypes.Remaining::fact).toList());
+        return observe("CODEX_DESKTOP",in.operationId(),stream,in.expectedContentRevision(),in.producedAt(),
+            target,report.sourceTitle(),null,event,hash);
+    }
+
+    record Rebind(UUID operationId,UUID eventId,UUID targetId,long queueRevision) {}
+
+    // Move one observed Desktop turn as a unit. Never move personal notes or source work.
+    Mutation rebind(UUID from,Rebind input){
+        queue.lock();
+        if(input.operationId()==null||input.eventId()==null)throw new AttentionException(400,"INVALID_LINK");
+        String hash=AttentionContent.digest(json.writeValueAsBytes(List.of(from,input)));
+        var prior=db.queryForList("select fingerprint,item_id from attention_goal_events where user_id=? and origin='USER' and event_id=?",user,input.operationId());
+        if(!prior.isEmpty()){
+            if(!hash.equals(prior.getFirst().get("fingerprint")))throw new AttentionException(409,"GOAL_REPLAY_MISMATCH");
+            return new Mutation(input.operationId(),queue.revision(),queue.itemForOwner(user,from),null);
+        }
+        if(input.queueRevision()!=queue.revision())throw new AttentionException(409,"QUEUE_CHANGED");
+        var old=queue.itemForOwner(user,from);
+        var streams=db.queryForList("select stream from attention_goal_events where user_id=? and item_id=? and origin='CODEX_DESKTOP' and event_id=?",
+            String.class,user,from,input.eventId());
+        if(streams.isEmpty()||"DISMISSED".equals(old.status()))throw new AttentionException(404,"MISSING_STREAM");
+        var stream=streams.getFirst();
+        boolean hasOther=db.queryForObject("""
+            select exists(select 1 from attention_goal_events where user_id=? and item_id=?
+              and origin<>'USER' and (origin<>'CODEX_DESKTOP' or stream<>?))
+            """,Boolean.class,user,from,stream);
+        UUID target=input.targetId();
+        if(target==null){
+            if(!hasOther)throw new AttentionException(409,"ONLY_STREAM");
+            var first=db.queryForMap("""
+                select occurred_at,payload::text from attention_goal_events
+                where user_id=? and item_id=? and origin='CODEX_DESKTOP' and stream=? order by version limit 1
+                """,user,from,stream);
+            Event initial=json.readValue((String)first.get("payload"),Event.class);
+            String title=initial.fact().length()>96?initial.fact().substring(0,96):initial.fact();
+            var source=new Source("CODEX_DESKTOP",initial.reference(),null,"MANUAL","START","goal-"+UUID.randomUUID(),
+                "ACK_ONLY",((Timestamp)first.get("occurred_at")).toInstant(),initial.fact(),"LOCAL_EXTRACTIVE",title);
+            target=queue.create(new Create(UUID.randomUUID(),UUID.randomUUID(),title,null,"",null,source,null)).item().id();
+        }else{
+            var destination=queue.itemForOwner(user,target);
+            if(target.equals(from)||!destination.source().generation().startsWith("goal-")||"DISMISSED".equals(destination.status()))
+                throw new AttentionException(409,"INVALID_GOAL");
+        }
+        db.update("update attention_goal_events set item_id=? where user_id=? and item_id=? and origin='CODEX_DESKTOP' and stream=?",
+            target,user,from,stream);
+        if(!hasOther)queue.hide(from,new Action(UUID.randomUUID(),old.revision(),old.source().generation()));
+        record(from,"USER",input.operationId(),input.operationId().toString(),0,Instant.now(),
+            new Event("EDIT","Codex 작업 분리 → "+target,List.of(),null,null,List.of(),List.of(),List.of()),hash);
+        var linked=UUID.randomUUID();
+        record(target,"USER",linked,linked.toString(),0,Instant.now(),
+            new Event("EDIT","Codex 작업 연결 ← "+from,List.of(),null,null,List.of(),List.of(),List.of()),hash);
+        return new Mutation(input.operationId(),queue.revision(),queue.itemForOwner(user,from),null);
+    }
+
+    Mutation change(UUID id,Command c){
+        queue.lock();
+        Item item=queue.itemForOwner(user,id);
+        String hash=AttentionContent.digest(json.writeValueAsBytes(c));
+        var prior=db.queryForList("select item_id,fingerprint from attention_goal_events where user_id=? and origin='USER' and event_id=?",user,c.operationId());
+        if(!prior.isEmpty()){
+            if(!prior.getFirst().get("item_id").equals(id)||!prior.getFirst().get("fingerprint").equals(hash))
+                throw new AttentionException(409,"GOAL_REPLAY_MISMATCH");
+            return new Mutation(c.operationId(),queue.revision(),item,null);
+        }
+        if(item.revision()!=c.expectedRevision() || "DISMISSED".equals(item.status()))
+            throw new AttentionException(409,"REVISION_CONFLICT",item,queue.revision());
+        String fact;
+        List<Change> changes=List.of();
+        switch(c.action()){
+            case "STEP" -> {
+                String name=safe(c.name(),160);
+                Step old=views(List.of(item)).get(id).index.get(key(name));
+                fact=name+" · "+(old==null?"추가":old.state())+" → "+c.state();
+                changes=List.of(new Change(name,c.state(),"DONE".equals(c.state())?"사용자 직접 확인":null));
+            }
+            case "DELETE" -> {
+                queue.hide(id,new Action(UUID.randomUUID(),item.revision(),item.source().generation()));
+                db.update("update attention_items set queue_deleted=true where user_id=? and id=?",user,id);
+                fact="삭제 · 숨김 기록에서 복원 가능";
+            }
+            case "ORDER" -> {
+                if(!Objects.equals(c.queueRevision(),queue.revision()))throw new AttentionException(409,"ORDER_CHANGED");
+                queue.group(id,new Group(UUID.randomUUID(),item.revision(),item.source().generation(),c.group()));
+                List<UUID> order=db.queryForList("""
+                    select a.id from attention_items a join attention_lanes l on l.id=a.lane_id
+                    where a.user_id=? and a.id<>? and a.status<>'DISMISSED'
+                    and case when a.status='COMPLETED' then 'COMPLETED' else coalesce(a.active_group,l.queue_role) end=?
+                    order by manual_rank nulls last,created_at desc,a.id desc
+                    """,UUID.class,user,id,c.group());
+                int position=c.beforeId()==null?order.size():order.indexOf(c.beforeId());
+                if(position<0)throw new AttentionException(409,"ORDER_CHANGED");
+                order.add(position,id);
+                var batch=new ArrayList<Object[]>();
+                for(int i=0;i<order.size();i++)batch.add(new Object[]{i,user,order.get(i)});
+                db.batchUpdate("update attention_items set manual_rank=? where user_id=? and id=?",batch);
+                fact=item.queueGroup()+" → "+c.group()+" · "+(position+1)+"번째";
+            }
+            default -> throw new AttentionException(400,"INVALID_GOAL_COMMAND");
+        }
+        db.update("update attention_items set revision=revision+1 where user_id=? and id=?",user,id);
+        record(id,"USER",c.operationId(),c.operationId().toString(),0,Instant.now(),
+            new Event("EDIT",fact,changes,null,null,List.of(),List.of(),List.of()),hash);
+        return new Mutation(c.operationId(),queue.revision(),queue.itemForOwner(user,id),null);
+    }
+}

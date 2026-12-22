@@ -107,9 +107,10 @@ public class AttentionManagement {
         return envelope(out);
     }
     public Map<String,Object> command(String route,Map<String,Object> in){
-        Set<String> extra=switch(route){case "create"->Set.of("title","memo","projectId","sourceUrl");case "edit"->Set.of("id","fields","title","memo","expectedRevision","expectedMemoRevision");case "move"->Set.of("id","group","expectedRevision","expectedGeneration");case "hide","restore"->Set.of("id","expectedRevision","expectedGeneration");case "restore-connection"->Set.of("id","expectedName","possessionProofId");case "revoke-connection"->Set.of("id","expectedName");default->throw bad(404,"COMMAND_NOT_FOUND");};var allowed=new HashSet<>(extra);allowed.add("requestId");fields(in,allowed);
+        Set<String> extra=switch(route){case "observe"->Set.of("conversationId","goalId","title","projectId","phase","fact","changes");case "create"->Set.of("title","memo","projectId","sourceUrl");case "edit"->Set.of("id","fields","title","memo","expectedRevision","expectedMemoRevision");case "move"->Set.of("id","group","expectedRevision","expectedGeneration");case "hide","restore"->Set.of("id","expectedRevision","expectedGeneration");case "restore-connection"->Set.of("id","expectedName","possessionProofId");case "revoke-connection"->Set.of("id","expectedName");default->throw bad(404,"COMMAND_NOT_FOUND");};var allowed=new HashSet<>(extra);allowed.add("requestId");fields(in,allowed);
         return envelope(operation(route,in,()->{
             UUID request=id(in.get("requestId"));
+            if(route.equals("observe"))return service.goals().chat(in);
             if(route.endsWith("connection"))return connectionCommand(route,in);
             Item result;
             if(route.equals("create")){

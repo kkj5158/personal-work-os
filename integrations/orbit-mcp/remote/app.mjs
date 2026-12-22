@@ -102,7 +102,14 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:allTools.map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    try{
-    const study=studyDefinition(params.name),queue=queueDefinition(params.name),diary=diaryDefinition(params.name),money=definition(params.name),permission=study??queue??diary??money,args=params.arguments??{};
+    const study=studyDefinition(params.name),queue=queueDefinition(params.name),diary=diaryDefinition(params.name),money=definition(params.name),permission=study??queue??diary??money,args={...params.arguments};
+    if(params.name==='work_queue_observe' && !args.conversationId){
+     // This identifier is anonymized. It is neither an authority nor a deep link.
+     const session=params._meta?.['openai/session'];
+     if(typeof session==='string' && session.length>0 && session.length<=512){
+      args.conversationId='anon_'+createHash('sha256').update(session).digest('hex');
+     }
+    }
     if(study)validateStudy(params.name,args);else if(queue)validateQueue(params.name,args);else if(diary)validateDiary(params.name,args);else if(money)validateMoney(params.name,args);else validate(params.name,args);
     if(study&&!req.orbitScopes.has(study.scope))return {isError:true,content:[{type:'text',text:'STUDY consent required: '+study.scope}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="'+study.scope+'"']}};
     if(queue&&!req.orbitScopes.has(queue.scope))return {isError:true,content:[{type:'text',text:'FORBIDDEN: Fresh explicit orbit:write:work-queue consent required. Existing grants cannot manage the queue.'}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="orbit:write:work-queue"']}};

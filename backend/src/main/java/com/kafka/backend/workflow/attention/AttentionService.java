@@ -203,7 +203,7 @@ public class AttentionService {
                 params.add(search);
             }
         }
-        if(sourceKind!=null&&!sourceKind.isBlank()){where+=" and a.source::jsonb->>'kind'=?";params.add(sourceKind);}
+        if(sourceKind!=null&&!sourceKind.isBlank()){where+=" and (a.source::jsonb->>'kind'=? or exists (select 1 from attention_goal_events ge where ge.user_id=a.user_id and ge.item_id=a.id and ge.origin=?))";params.add(sourceKind);params.add(sourceKind);}
         if(event!=null&&!event.isBlank()){where+=" and a.source::jsonb->>'intent'=?";params.add(event);}
         if(incomplete)where+=" and ("+(contentRender?"not exists (select 1 from attention_content_heads ch join attention_content_reports cr using(item_id,content_revision) where ch.item_id=a.id and cr.content->>'quality'='REPORTED') and ":"")
                 +"(btrim(a.action) in ('GPT 응답 확인','응답 확인','작업 확인','ChatGPT 응답 확인','Codex 구현 결과 확인','Codex 질문 확인','Codex 차단사항 확인','Codex 실패 확인') or "
@@ -269,6 +269,29 @@ public class AttentionService {
     private void head(Item item){var stack=order("STACK",null);stack.remove(item.id());stack.addFirst(item.id());reorder("STACK",null,stack);var lane=order("LANE",item.laneId());lane.remove(item.id());lane.addFirst(item.id());reorder("LANE",item.laneId(),lane);}
     public record BrowserScope(UUID scopeId, UUID credentialId) {}
 
+    public boolean chatConsent(Boolean enabled){
+        requireOwnerSession();
+        lock();
+        if(enabled!=null)db.update("update attention_queues set chat_goals=? where user_id=?",enabled,owner());
+        return db.queryForObject("select chat_goals from attention_queues where user_id=?",Boolean.class,owner());
+    }
+    AttentionGoals goals(){return new AttentionGoals(this,db,json);}
+    public Mutation linkGoal(UUID item,AttentionGoals.Rebind input){
+        requireOwnerSession();
+        return goals().rebind(item,input);
+    }
+    public Mutation changeGoal(UUID item,AttentionGoals.Command input){
+        requireOwnerSession();
+        return goals().change(item,input);
+    }
+    public record Board(Feed feed,Map<UUID,AttentionGoals.View> goals,String tag) {}
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Board board(String cursor,String q,String kind,String intent,boolean incomplete,String previous){
+        requireOwnerSession();
+        var feed=feed(cursor,q,kind,intent,incomplete);
+        String tag=feedEtag(feed);
+        return new Board(feed,tag.equals(previous)?null:goals().views(feed.items()),tag);
+    }
     private void requireOwnerSession() {
         if(principal()!=null) throw error(403,"OWNER_AUTH_REQUIRED");
     }
@@ -403,7 +426,7 @@ public class AttentionService {
         Map<?,?> state=states.isEmpty()?Map.of("status","OPEN","activeGroup",Objects.requireNonNullElse(old.previousOpenGroup(),"ACTIVE")):decode(states.getFirst(),Map.class);
         String previous=Objects.toString(state.get("status"),"OPEN");if(previous.equals("OPEN"))capacity();
         Object completed=state.get("completedAt");
-        db.update("update attention_items set status=?,completed_at=?,dismissed_at=null,human_reopen_count=human_reopen_count+1,revision=revision+1,updated_at=current_timestamp where id=? and user_id=?",previous,completed==null?null:Timestamp.from(Instant.parse(completed.toString())),id,owner());
+        db.update("update attention_items set queue_deleted=false,status=?,completed_at=?,dismissed_at=null,human_reopen_count=human_reopen_count+1,revision=revision+1,updated_at=current_timestamp where id=? and user_id=?",previous,completed==null?null:Timestamp.from(Instant.parse(completed.toString())),id,owner());
         bump();return mutation(in.operationId(),ownedItem(id),false);
     }
     public Mutation seen(UUID id,Action in){human();return apply(in.operationId(),"seen:"+id,in,()->{var old=ownedItem(id);if(in.expectedGeneration()==null||!in.expectedGeneration().equals(old.source().generation()))throw new AttentionException(409,"GENERATION_CHANGED",old,revision());if(old.seenAt()==null){db.update("update attention_items set seen_at=current_timestamp,revision=revision+1,updated_at=current_timestamp where id=? and user_id=?",id,owner());bump();}return mutation(in.operationId(),ownedItem(id),false);});}

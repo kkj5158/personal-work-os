@@ -9,6 +9,26 @@ import static com.kafka.backend.workflow.attention.AttentionTypes.*;
 public class AttentionController {
     private final AttentionService service;
     public AttentionController(AttentionService service){this.service=service;}
+    @GetMapping("/chat-goals") public boolean consent(){return service.chatConsent(null);}
+    public record Consent(boolean enabled) {}
+    @PostMapping("/chat-goals") public boolean consent(@RequestBody Consent input){return service.chatConsent(input.enabled());}
+    @GetMapping("/board")
+    public ResponseEntity<AttentionService.Board> board(@RequestParam(required=false) String cursor,
+            @RequestParam(required=false) String q,@RequestParam(required=false) String kind,
+            @RequestParam(required=false) String intent,@RequestParam(defaultValue="false") boolean incomplete,
+            @RequestHeader(value="If-None-Match",required=false) String previous){
+        var board=service.board(cursor,q,kind,intent,incomplete,previous);
+        return ResponseEntity.status(board.goals()==null?304:200).cacheControl(CacheControl.noCache().cachePrivate())
+                .eTag(board.tag()).body(board.goals()==null?null:board);
+    }
+    @PostMapping("/items/{id}/link")
+    public Mutation link(@PathVariable UUID id,@RequestBody AttentionGoals.Rebind input){
+        return service.linkGoal(id,input);
+    }
+    @PostMapping("/items/{id}/goal")
+    public Mutation change(@PathVariable UUID id,@RequestBody AttentionGoals.Command input){
+        return service.changeGoal(id,input);
+    }
     @GetMapping("/feed") public ResponseEntity<Feed> feed(@RequestParam(required=false)String cursor,@RequestParam(required=false,name="q")String query,@RequestParam(required=false)String kind,@RequestParam(required=false)String intent,@RequestParam(defaultValue="false")boolean incomplete,@RequestHeader(value="If-None-Match",required=false)String previous){var result=service.feed(cursor,query,kind,intent,incomplete);String tag=service.feedEtag(result);return tag.equals(previous)?ResponseEntity.status(304).cacheControl(CacheControl.noCache().cachePrivate()).eTag(tag).build():ResponseEntity.ok().cacheControl(CacheControl.noCache().cachePrivate()).eTag(tag).body(result);}
     @PostMapping("/items/{id}/group") public Mutation group(@PathVariable UUID id,@RequestBody Group in){return service.group(id,in);}
     @GetMapping("/snapshot") public ResponseEntity<Snapshot> snapshot(@RequestHeader(value="If-None-Match",required=false)String previous){var read=service.conditionalSnapshot(previous);return read.snapshot()==null?ResponseEntity.status(304).cacheControl(CacheControl.noCache().cachePrivate()).eTag(read.etag()).build():ResponseEntity.ok().cacheControl(CacheControl.noCache().cachePrivate()).eTag(read.etag()).body(read.snapshot());}

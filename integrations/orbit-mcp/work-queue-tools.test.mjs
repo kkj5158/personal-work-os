@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {queueTools,validateQueue,callQueue} from './work-queue-tools.mjs';
 const id='00000000-0000-0000-0000-000000000001';
 test('bounded queue schemas distinguish reads, reversible writes, secrets and field masks',()=>{
- assert.equal(queueTools.length,14);assert.equal(new Set(queueTools.map(t=>t.name)).size,14);
+ assert.equal(queueTools.length,15);assert.equal(new Set(queueTools.map(t=>t.name)).size,15);
  assert.ok(queueTools.filter(t=>!t.annotations.readOnlyHint).every(t=>t.securitySchemes[0].scopes.includes('orbit:write:work-queue')));
  assert.throws(()=>validateQueue('work_queue_list',{ownerId:id}));assert.throws(()=>validateQueue('work_queue_create_item',{requestId:id,title:'x',token:'secret'}));assert.throws(()=>validateQueue('work_queue_execute_bulk_change',{requestId:id,previewId:id,fingerprint:'0'.repeat(64),confirmed:false}));
  assert.throws(()=>validateQueue('work_queue_preview_bulk_change',{requestId:id,action:'DELETE'}));assert.throws(()=>validateQueue('work_queue_list',{limit:101}));
@@ -18,4 +18,11 @@ test('queue calls bind exact fixed origin, query and JSON body to the signed ent
 test('conflicts retain actionable canonical codes and do not become a success or automatic retry',async()=>{
  let requests=0;
  await assert.rejects(callQueue('work_queue_execute_bulk_change',{requestId:id,previewId:id,fingerprint:'0'.repeat(64),confirmed:true},{origin:'https://personal-work-os-prod-production.up.railway.app',token:'memory',proof:async()=>'proof',fetcher:async()=>{requests++;return new Response('{"code":"BULK_REVISION_CONFLICT"}',{status:409,headers:{'Content-Type':'application/json'}});}}),e=>e.message==='CONFLICT'&&e.queueResult.code==='BULK_REVISION_CONFLICT');assert.equal(requests,1);
+});
+
+test('minimal stage can use host session metadata without manual user identifiers',()=>{
+ const stage={requestId:id,phase:'START',title:'독서 기록',fact:'검색 설계',changes:[{name:'날짜 필터',state:'OPEN'}]};
+ assert.equal(validateQueue('work_queue_observe',stage).route,'observe');
+ assert.throws(()=>validateQueue('work_queue_observe',{...stage,transcript:'private'}));
+ assert.throws(()=>validateQueue('work_queue_observe',{...stage,phase:'APPROVE'}));
 });

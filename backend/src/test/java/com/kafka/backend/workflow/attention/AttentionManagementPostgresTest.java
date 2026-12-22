@@ -26,13 +26,16 @@ class AttentionManagementPostgresTest {
   SecurityContextHolder.clearContext();String url=System.getenv("QA_ATTENTION_PG_URL");admin=new JdbcTemplate(new DriverManagerDataSource(url,"attention_snapshot_synthetic","synthetic-loopback-only"));
   assertThat(admin.queryForObject("select shobj_description(oid,'pg_database') from pg_database where datname=current_database()",String.class)).isEqualTo("owned-work-queue-snapshot-qa");assertThat(admin.queryForObject("select inet_server_port()",Integer.class)).isEqualTo(55443);
   schema="qa_attention_management_"+UUID.randomUUID().toString().replace("-","");admin.execute("create schema "+schema);admin.update("insert into auth.users(id) values(?),(?)",owner,other);
-  db=new JdbcTemplate(new DriverManagerDataSource(url+"?currentSchema="+schema+",public","attention_snapshot_synthetic","synthetic-loopback-only"));
+  var pool=new com.zaxxer.hikari.HikariDataSource();
+  pool.setJdbcUrl(url+"?currentSchema="+schema+",public");pool.setUsername("attention_snapshot_synthetic");
+  pool.setPassword("synthetic-loopback-only");pool.setMinimumIdle(0);pool.setMaximumPoolSize(5);
+  db=new JdbcTemplate(pool);
   db.execute("create table projects(id uuid primary key,user_id uuid,name varchar,status varchar default 'ACTIVE',revision bigint default 0)");db.execute("create table work_tasks(id uuid primary key,user_id uuid,project_id uuid,status varchar default 'WAITING',revision bigint default 0)");
-  for(String file:List.of("V72__workflow_attention_queue.sql","V82__workflow_attention_memo.sql","V111__attention_unified_groups.sql","V115__attention_persistent_credentials.sql","V117__attention_management.sql","V122__attention_managed_content.sql","V124__attention_source_attestation.sql","V126__attention_desktop_capture.sql","V130__attention_browser_scopes.sql"))for(String sql:Files.readString(Path.of("src/main/resources/db/migration",file)).replaceAll("(?m)--.*$","").split(";"))if(!sql.isBlank())db.execute(sql);
+  for(String file:List.of("V72__workflow_attention_queue.sql","V82__workflow_attention_memo.sql","V111__attention_unified_groups.sql","V115__attention_persistent_credentials.sql","V117__attention_management.sql","V122__attention_managed_content.sql","V124__attention_source_attestation.sql","V126__attention_desktop_capture.sql","V130__attention_browser_scopes.sql","V147__attention_goal_events.sql","V148__attention_generation_guard.sql"))db.execute(Files.readString(Path.of("src/main/resources/db/migration",file)));
   var json=JsonMapper.builder().build();service=proxy(new AttentionService(db,()->owner,json));credentials=proxy(new AttentionCredentials(db,()->owner));console=proxy(new AttentionManagement(service,credentials,db,json));
   var foreignService=proxy(new AttentionService(db,()->other,json));foreign=proxy(new AttentionManagement(foreignService,proxy(new AttentionCredentials(db,()->other)),db,json));
  }
- @AfterEach void clean(){SecurityContextHolder.clearContext();admin.execute("drop schema "+schema+" cascade");}
+ @AfterEach void clean(){SecurityContextHolder.clearContext();if(db!=null)((com.zaxxer.hikari.HikariDataSource)db.getDataSource()).close();admin.execute("drop schema "+schema+" cascade");}
  Map<String,Object> data(Map<String,Object> envelope){return (Map<String,Object>)envelope.get("data");}
  Map<String,Object> command(String route,Map<String,Object> input){var in=new LinkedHashMap<>(input);in.putIfAbsent("requestId",UUID.randomUUID().toString());return data(console.command(route,in));}
  Item create(String title){var response=command("create",Map.of("title",title));return service.item(UUID.fromString(((Map<?,?>)response.get("item")).get("id").toString()));}
@@ -370,5 +373,147 @@ class AttentionManagementPostgresTest {
   }catch(java.security.GeneralSecurityException e){throw new AssertionError(e);}
  }
 
-}
+ @Test void goalLifecycle() {
+  UUID request=UUID.randomUUID();
+  var start=Map.<String,Object>of("requestId",request.toString(),"phase","START","conversationId","synthetic-room",
+   "fact","주간 독서 기록을 검색하기","title","독서 기록 검색","changes",List.of(Map.of("name","검색","state","OPEN")));
+  assertThatThrownBy(()->command("observe",start)).hasMessage("GOAL_CONSENT_REQUIRED");
+  service.chatConsent(true);
+  var response=command("observe",start);
+  UUID id=UUID.fromString(response.get("goalId").toString());
+  assertThat(command("observe",start).get("goalId").toString()).isEqualTo(id.toString());
+  assertThatThrownBy(()->foreign.command("observe",Map.of("requestId",UUID.randomUUID().toString(),"goalId",id,"phase","WAIT","conversationId","synthetic-room","fact","choose"))).hasMessage("GOAL_CONSENT_REQUIRED");
+  foreign.command("create",Map.of("requestId",UUID.randomUUID().toString(),"title","owner B"));
+  db.update("update attention_queues set chat_goals=true where user_id=?",other);
+  assertThatThrownBy(()->foreign.command("observe",Map.of("requestId",UUID.randomUUID().toString(),"goalId",id,"phase","WAIT","conversationId","synthetic-room","fact","choose"))).hasMessage("ITEM_NOT_FOUND");
+  assertThatThrownBy(()->command("observe",Map.of("phase","START","conversationId","synthetic-room","title","test","fact","Bearer dummy"))).hasMessage("UNSAFE_GOAL_FIELD");
+  Item item=service.item(id);
+  var step=new AttentionGoals.Command(UUID.randomUUID(),item.revision(),"STEP","검색","DONE",null,null,null);
+  service.changeGoal(id,step);
+  service.changeGoal(id,step);
+  assertThatThrownBy(()->service.changeGoal(id,new AttentionGoals.Command(UUID.randomUUID(),step.expectedRevision(),"STEP","검색","OPEN",null,null,null))).hasMessage("REVISION_CONFLICT");
+  for(int n=0;n<10;n++)command("observe",Map.of("phase","PROGRESS","goalId",id,"conversationId","synthetic-room","fact","수정 "+n,"changes",List.of(Map.of("name","검색","state","OPEN"))));
+  var board=service.board(null,null,null,null,false,null);
+  assertThat(board.feed().items()).hasSize(1);
+  var view=board.goals().get(id);
+  assertThat(view.history).hasSize(12);
+  assertThat(view.progress).isEqualTo(100);
+  assertThat(view.conflicts).containsExactly("검색");
+  assertThat(view.steps.getFirst().by()).isEqualTo("USER");
+  assertThat(service.board(null,null,null,null,false,board.tag()).goals()).isNull();
+  var second=create("직접 추가");
+  service.changeGoal(second.id(),new AttentionGoals.Command(UUID.randomUUID(),second.revision(),"ORDER",null,null,"ACTIVE",id,service.revision()));
+  assertThat(service.board(null,null,null,null,false,null).goals().get(second.id()).rank).isZero();
+  item=service.item(id);
+  var removed=service.changeGoal(id,new AttentionGoals.Command(UUID.randomUUID(),item.revision(),"DELETE",null,null,null,null,null)).item();
+  assertThat(removed.status()).isEqualTo("DISMISSED");
+  assertThat(service.status(id,"OPEN",new Action(UUID.randomUUID(),removed.revision(),removed.source().generation())).item().status()).isEqualTo("OPEN");
+  assertThat(service.board(null,null,null,null,false,null).goals().get(id).progress).isEqualTo(100);
+ }
 
+ @Test void progressAndReopening(){
+  service.chatConsent(true);
+  var v=new AttentionGoals.View();
+  assertThat(AttentionGoals.percent(0,0)).isNull();
+  int[] expected={50,63,75,75,88,78,89,100,89};
+  int[] counts={4,5,6,6,7,7,8,9,8};
+  for(int p=0;p<expected.length;p++){
+   List<Map<String,String>> changes=new ArrayList<>();
+   for(int i=1;i<=(p>=5?9:8);i++)
+    changes.add(i<=counts[p]?Map.of("name","항목"+i,"state","DONE","proof","수행 보고 "+i)
+       : Map.of("name","항목"+i,"state",p==8?"FAILED":"OPEN"));
+   Map<String,Object> in=new HashMap<>(Map.of("conversationId","synthetic-room","fact","단계 "+p,"phase",p==0?"START":p==3?"RESULT":"PROGRESS","title","진행률 회귀","changes",changes));
+   if(p>0)in.put("goalId",service.feed(null,null,null,null,false).items().getFirst().id());
+   command("observe",in);
+   v=service.board(null,null,null,null,false,null).goals().values().iterator().next();
+   assertThat(v.progress).isEqualTo(expected[p]);
+  }
+  assertThat(v.history).hasSize(9);
+ }
+
+ @Test void desktopConsentRetryAndReverseDelivery() throws Exception {
+  var json=JsonMapper.builder().build();
+  var raw=new AttentionContent(db,service,json,"DEV",true,true);
+  var flag=AttentionContent.class.getDeclaredField("desktopCapture");flag.setAccessible(true);flag.set(raw,true);
+  var content=proxy(raw);
+  UUID device=UUID.randomUUID(),scope=UUID.randomUUID(),session=UUID.randomUUID();
+  db.update("insert into attention_credentials(id,user_id,kind,device_name,namespace,token_hash,expires_at) values(?,?,'DEVICE','fixture','fixture',?,now()+interval '1 day')",device,owner,"2".repeat(64));
+  content.authorizeDesktop(new AttentionContentTypes.DesktopConsent(scope,device));
+  SecurityContextHolder.getContext().setAuthentication(new AttentionAuthentication(owner,device,"paired","DEVICE"));
+  Instant now=Instant.now();
+  UUID card=null;
+  for(int n:new int[]{0,2,1}){
+   var report=new AttentionContentTypes.Report("검색 구현","검색, 날짜 필터",List.of(),new AttentionContentTypes.Outcome("UNKNOWN","수행 관측 "+n),List.of(),List.of(),List.of());
+   var event=new AttentionContentTypes.DesktopSubmission("work-goal.v2",scope,UUID.randomUUID(),session,"turn-1",new String[]{"START","PROGRESS","STOP"}[n],n,now.plusSeconds(n),true,false,report,null,null);
+   byte[] body=json.writeValueAsBytes(event);
+   var receipt=content.submitDesktop(body);
+   assertThat(content.submitDesktop(body).itemId()).isEqualTo(receipt.itemId());
+   if(card!=null)assertThat(receipt.itemId()).isEqualTo(card);
+   card=receipt.itemId();
+  }
+  SecurityContextHolder.clearContext();
+  var view=service.board(null,null,null,null,false,null).goals().get(card);
+  assertThat(view.history).hasSize(3);
+  assertThat(view.phase).isEqualTo("RESULT");assertThat(view.progress).isZero();assertThat(view.total).isEqualTo(2);
+  service.chatConsent(true);
+  var planned=command("observe",Map.of("phase","START","conversationId","planning-room","fact","검색 기획","title","검색"));
+  UUID plannedId=UUID.fromString(planned.get("goalId").toString());
+  var transfer=new AttentionGoals.Rebind(UUID.randomUUID(),view.history.getFirst().id(),plannedId,service.revision());
+  service.linkGoal(card,transfer);
+  var merged=service.board(null,null,null,null,false,null);
+  assertThat(merged.goals().get(plannedId).links).hasSize(2);
+  assertThat(merged.feed().items()).hasSize(1);
+  assertThat(service.feed(null,null,"CODEX_DESKTOP",null,false).items()).extracting(Item::id).containsExactly(plannedId);
+  assertThat(service.feed(null,null,"CHATGPT",null,false).items()).extracting(Item::id).containsExactly(plannedId);
+  service.linkGoal(plannedId,new AttentionGoals.Rebind(UUID.randomUUID(),view.history.getFirst().id(),null,service.revision()));
+  assertThat(service.board(null,null,null,null,false,null).feed().items()).hasSize(2);
+  content.revokeDesktop(scope);
+  SecurityContextHolder.getContext().setAuthentication(new AttentionAuthentication(owner,device,"paired","DEVICE"));
+  assertThatThrownBy(()->content.requireDesktopConsent(scope)).hasMessage("DESKTOP_CONSENT_REQUIRED");
+ }
+ @Test void ownerScopedBoundary() throws Exception {
+  var first=create("a");
+  var second=create("b");
+  service.hide(second.id(),new Action(UUID.randomUUID(),second.revision(),second.source().generation()));
+  var completed=create("c");
+  service.group(completed.id(),new Group(UUID.randomUUID(),completed.revision(),completed.source().generation(),"COMPLETED"));
+  foreign.command("create",Map.of("title","other","requestId",UUID.randomUUID().toString()));
+  String cutover=Files.readString(Path.of("../ops/attention-cutover.sql"));
+  service.chatConsent(true);
+  UUID project=UUID.randomUUID(),task=UUID.randomUUID();
+  db.update("insert into projects(id,user_id,name) values(?,?,?)",project,owner,"독서");
+  db.update("insert into work_tasks(id,user_id,project_id) values(?,?,?)",task,owner,project);
+  db.update("update attention_items set project_id=?,work_task_id=? where id=?",project,task,first.id());
+  long revision=service.revision();
+  var tx=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(db.getDataSource()));
+  Runnable apply=()->{
+   db.execute("set local wq.database='postgres';set local wq.schema='"+schema+"';set local wq.owner='"+owner+"';set local wq.mode='verified-cutover-v2';set local wq.revision='"+revision+"';set local wq.counts='{\"OPEN\":1,\"COMPLETED\":1,\"DISMISSED\":1}'");
+   db.execute(cutover);
+  };
+  tx.executeWithoutResult(s->{apply.run();s.setRollbackOnly();});
+  assertThat(service.item(first.id()).action()).isEqualTo("a");
+  var waiting=new java.util.concurrent.CountDownLatch(1);
+  var writer=tx.execute(s->{
+   apply.run();
+   var future=java.util.concurrent.CompletableFuture.supplyAsync(()->{
+    waiting.countDown();
+    return command("observe",Map.of("conversationId","new-room","title","[독서] new","fact","new task","phase","START"));
+   });
+   try{assertThat(waiting.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();}catch(InterruptedException ex){throw new AssertionError(ex);}
+   assertThat(service.feed(null,null,null,null,false).items()).isEmpty();
+   assertThat(future.isDone()).isFalse();
+   return future;
+  });
+  var fresh=writer.get(20,java.util.concurrent.TimeUnit.SECONDS);
+  assertThat(service.item(UUID.fromString(fresh.get("goalId").toString())).projectId()).isEqualTo(project);
+  assertThat(db.queryForObject("select status from work_tasks where id=?",String.class,task)).isEqualTo("WAITING");
+  assertThat(db.queryForObject("select status from projects where id=?",String.class,project)).isEqualTo("ACTIVE");
+  assertThat(service.history("DISMISSED",null,null).items()).isEmpty();
+  assertThatThrownBy(()->service.item(first.id())).hasMessage("ITEM_NOT_FOUND");
+  assertThat(db.queryForObject("select count(*) from attention_items where user_id=?",Long.class,other)).isEqualTo(1);
+  assertThatThrownBy(()->service.create(new Create(UUID.randomUUID(),first.id(),first.action(),null,"",null,first.source(),null))).isInstanceOf(org.springframework.dao.DataAccessException.class);
+  assertThat(service.chatConsent(null)).isTrue();
+  tx.executeWithoutResult(s->apply.run());
+  assertThat(service.feed(null,null,null,null,false).items()).extracting(Item::id).containsExactly(UUID.fromString(fresh.get("goalId").toString()));
+ }
+}
