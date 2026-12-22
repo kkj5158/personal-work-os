@@ -33,8 +33,9 @@ class LearningController {
     @GetMapping("/learning-context") JsonNode context(@RequestParam(defaultValue="3") int recentLimit,@RequestParam(defaultValue="") String topic){return read.context(recentLimit,topic);}
     @GetMapping("/learning-sessions")
     JsonNode list(@RequestParam LocalDate from,@RequestParam LocalDate to,@RequestParam(defaultValue="") String cursor,
-                  @RequestParam(defaultValue="20") int limit,@RequestParam(defaultValue="false") boolean includeDeleted){
-        return read.list(from,to,cursor,limit,includeDeleted);
+                  @RequestParam(defaultValue="20") int limit,@RequestParam(defaultValue="false") boolean includeDeleted,
+                  @RequestParam(defaultValue="false") boolean includeTopics){
+        return read.list(from,to,cursor,limit,includeDeleted,includeTopics);
     }
     @GetMapping("/statistics")
     JsonNode stats(@RequestParam(required=false) String month,@RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to){

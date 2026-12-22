@@ -35,7 +35,7 @@ class LearningQueries {
         return out;
     }
     static void range(LocalDate from,LocalDate to){require(from!=null && to!=null && to.isAfter(from) && !to.isAfter(from.plusDays(93)));}
-    public JsonNode list(LocalDate from,LocalDate to,String cursor,int limit,boolean includeDeleted){
+    public JsonNode list(LocalDate from,LocalDate to,String cursor,int limit,boolean includeDeleted,boolean includeTopics){
         range(from,to);require(limit>0 && limit<=50);
         long start=Long.MAX_VALUE; UUID last=new UUID(-1,-1);
         if(!cursor.isEmpty()){
@@ -50,10 +50,26 @@ class LearningQueries {
             and (effective_start,id)<(?,?) order by effective_start desc,id desc limit ?
             """,includeDeleted,LearningTime.midnight(to),LearningTime.midnight(from),from,to,start,last,limit+1);
         var out=JSON.createObjectNode();var list=out.putArray("items");
-        for(var s:rows.stream().limit(limit).toList()){
+        var page=rows.subList(0,Math.min(rows.size(),limit));
+        var seconds=new HashMap<UUID,Long>();
+        if(!page.isEmpty()){
+            var args=new ArrayList<Object>(List.of(owner,from,to));
+            page.forEach(s->args.add(s.id()));
+            var placeholders=String.join(",",Collections.nCopies(page.size(),"?"));
+            records.db.query("""
+                select session_id,sum(seconds) from study_learning_day
+                where owner_id=? and day>=? and day<? and session_id in (%s)
+                group by session_id
+                """.formatted(placeholders),r->{seconds.put(r.getObject(1,UUID.class),r.getLong(2));},args.toArray());
+        }
+        for(var s:page){
             var item=LearningRecords.header(s);
-            var total=records.db.queryForObject("select coalesce(sum(seconds),0) from study_learning_day where owner_id=? and session_id=? and day>=? and day<?",Long.class,owner,s.id(),from,to);
-            item.put("sliceSeconds",total);list.add(item);
+            item.put("sliceSeconds",seconds.getOrDefault(s.id(),0L));
+            if(includeTopics){
+                var topics=item.putArray("topics");
+                s.summary().path("topics").forEach(topic->{if(topic.isString())topics.add(topic.asString());});
+            }
+            list.add(item);
         }
         if(rows.size()>limit){var s=rows.get(limit-1);out.put("nextCursor",s.effectiveStart()+"/"+s.id());}
         return out;

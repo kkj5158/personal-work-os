@@ -4,7 +4,7 @@ export type Summary = {title:string; summary:string; topics:string[]; keyTakeawa
   userInsights:string[]; openQuestions:string[]; nextStudyPoint?:string; summaryCoverage:"AVAILABLE_CONTEXT"|"PARTIAL_CONTEXT"};
 export type Allocation = {date:string;effectiveSeconds:number};
 export type RecordHeader = {sessionId:string;status:string;source:string;revision:number;deleted:boolean;title:string;
-  startedAt:string;endedAt:string|null;effectiveStart:string;effectiveEnd:string|null;provenance:string;sliceSeconds:number};
+  startedAt:string;endedAt:string|null;effectiveStart:string;effectiveEnd:string|null;provenance:string;sliceSeconds:number;topics?:string[]};
 type Measurement = {measuredSeconds?:number;idleSeconds?:number;awaySeconds?:number;manualPausedSeconds?:number;
   unobservedSeconds?:number;elapsedSeconds?:number;measurementCoverage:string};
 export type LearningRecord = RecordHeader & {summary:Summary;effectiveSeconds:number;allocations:Allocation[];
@@ -15,8 +15,13 @@ export function learningPort(owner:string){
   const call=<T>(path:string,method="GET",body?:unknown)=>apiClient.scoped<T>(owner,"/api/study/"+path,method,body);
   return {
     stats:(month:string)=>call<Stats>("statistics?month="+encodeURIComponent(month)),
+    rangeStats:(from:string,to:string)=>call<Stats>("statistics?"+new URLSearchParams({from,to})),
     current:()=>call<{session:LearningRecord|null}>("learning-sessions/current"),
-    page:(from:string,to:string,deleted:boolean,cursor="")=>call<{items:RecordHeader[];nextCursor?:string}>("learning-sessions?"+new URLSearchParams({from,to,includeDeleted:String(deleted),cursor,limit:"20"})),
+    page:(from:string,to:string,deleted:boolean,cursor="",includeTopics=false)=>{
+      const query=new URLSearchParams({from,to,includeDeleted:String(deleted),cursor,limit:includeTopics?"50":"20"});
+      if(includeTopics)query.set("includeTopics","true");
+      return call<{items:RecordHeader[];nextCursor?:string}>("learning-sessions?"+query);
+    },
     detail:(id:string)=>call<LearningRecord>("learning-sessions/"+id),
     pair:(id:string,deviceHash:string)=>call<{challenge:string}>("learning-sessions/"+id+"/pairing-challenge","POST",{deviceHash}),
     async write(path:string,method:string,payload:Record<string,unknown>,key:string,uncertain:boolean){
