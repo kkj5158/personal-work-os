@@ -53,6 +53,48 @@ public class CalendarActualEditorService {
         return creationOperations.execute(operationId,"ACTUAL:"+type.name(),CalendarActualEditorDto.class,
             ()->saveInternal(type,null,r,false),value->true);
     }
+    public CalendarActualEditorDto toWork(UUID id, ActualSourceType target, UUID category, UUID operationId) {
+        if (target != ActualSourceType.WORK_TIME_ENTRY && target != ActualSourceType.SUPPLEMENTAL_WORK_ENTRY)
+            throw new InvalidRequestException("업무 기록 종류를 선택하세요.");
+        if (category == null) throw new InvalidRequestException("업무 카테고리를 선택하세요.");
+        // Scope the receipt to this exact conversion, including the original source.
+        UUID receipt = UUID.nameUUIDFromBytes((operationId + ":" + id + ":" + target + ":" + category)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return creationOperations.execute(receipt, "LIFE_TO_WORK", CalendarActualEditorDto.class,
+                () -> transferLife(id, target, category), result -> true);
+    }
+
+    // Called under the per-owner lock and the same transaction as the replay receipt.
+    CalendarActualEditorDto transferLife(UUID id, ActualSourceType target, UUID category) {
+        UUID user = users.getCurrentUserId();
+        var source = (LifeTimeEntry) owned(ActualSourceType.LIFE_TIME_ENTRY, id);
+        var before = dto(ActualSourceType.LIFE_TIME_ENTRY, source);
+        var request = new CalendarActualEditRequest(before.date(), category, before.title(),
+                before.durationMinutes(), before.startTime(), before.endTime(), before.memo(), null);
+        if (source.getStartAt() != null) {
+            overlap.assertNoConflict(user, before.date(), source.getStartAt(), source.getEndAt(),
+                    ActualSourceType.LIFE_TIME_ENTRY, id,
+                    new ActualOverlapChecker.Content(before.title(), category, before.durationMinutes(), before.memo(), null));
+        }
+        // The interval was checked above excluding only this LIFE row.
+        var saved = saveInternal(target, null, request, true);
+        var retained = planRows.findByUserIdAndConvertedSourceTypeAndConvertedSourceId(user,
+                ActualSourceType.LIFE_TIME_ENTRY.name(), id);
+        if (retained.isEmpty()) {
+            // Older Plans use the legacy FK, which cascades on LIFE deletion.
+            var ids = entityManager.createNativeQuery(
+                    "select plan_id from calendar_plan_executions where user_id = ?1 and life_id = ?2", UUID.class)
+                    .setParameter(1, user).setParameter(2, id).getResultList();
+            if (ids.size() > 1) throw new InvalidRequestException("여러 계획에 연결된 실행 블록입니다.");
+            if (!ids.isEmpty()) retained = Optional.of(planRows.findByIdAndUserId((UUID) ids.getFirst(), user)
+                    .orElseThrow(() -> new ResourceNotFoundException("Plan not found")));
+        }
+        retained.ifPresent(plan -> plan.convertToActual(target.name(), saved.id()));
+        life.delete(source);
+        entityManager.flush();
+        return saved;
+    }
+
     public CalendarActualEditorDto saveAllowOverlap(ActualSourceType type, UUID id, CalendarActualEditRequest r) {return saveInternal(type,id,r,true);}
     private CalendarActualEditorDto saveInternal(ActualSourceType type, UUID id, CalendarActualEditRequest r, boolean allowOverlap) {
         UUID user=users.getCurrentUserId();

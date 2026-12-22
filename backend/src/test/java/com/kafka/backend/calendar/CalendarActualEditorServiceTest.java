@@ -189,4 +189,46 @@ class CalendarActualEditorServiceTest {
         service.save(ActualSourceType.WORK_TIME_ENTRY,null,request(ActualSourceType.WORK_TIME_ENTRY));
         verify(manager).lock(target,jakarta.persistence.LockModeType.OPTIMISTIC_FORCE_INCREMENT);
     }
+
+    @ParameterizedTest
+    @EnumSource(value=ActualSourceType.class, names={"WORK_TIME_ENTRY","SUPPLEMENTAL_WORK_ENTRY"})
+    void lifeToWorkKeepsContentAndRepointsTheRetainedPlan(ActualSourceType type) {
+        var start=AppTimeZone.toStored(day.plusDays(1).atTime(19,30));
+        var end=AppTimeZone.toStored(day.plusDays(1).atTime(23,59));
+        var source=new LifeTimeEntry(user,day.plusDays(1),null,"POS KEEP",269,start,end,"note");
+        when(life.findByIdAndUserId(source.getId(),user)).thenReturn(Optional.of(source));
+        var plans=mock(com.kafka.backend.plannedtimeblock.PlannedTimeBlockRepository.class);
+        var plan=mock(com.kafka.backend.plannedtimeblock.PlannedTimeBlock.class);
+        var em=mock(jakarta.persistence.EntityManager.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"planRows",plans);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"entityManager",em);
+        when(plans.findByUserIdAndConvertedSourceTypeAndConvertedSourceId(user,"LIFE_TIME_ENTRY",source.getId()))
+                .thenReturn(Optional.of(plan));
+        var saved=service.transferLife(source.getId(),type,category.getId());
+        assertThat(saved.sourceType()).isEqualTo(type);
+        assertThat(saved.categoryId()).isEqualTo(category.getId());
+        assertThat(saved.date()).isEqualTo(day.plusDays(1));
+        assertThat(saved.title()).isEqualTo("POS KEEP");
+        assertThat(saved.memo()).isEqualTo("note");
+        assertThat(saved.startTime()).isEqualTo(LocalTime.of(19,30));
+        assertThat(saved.endTime()).isEqualTo(LocalTime.of(23,59));
+        assertThat(saved.durationMinutes()).isEqualTo(269);
+        verify(overlap).assertNoConflict(eq(user),eq(saved.date()),eq(start),eq(end),
+                eq(ActualSourceType.LIFE_TIME_ENTRY),eq(source.getId()),any());
+        verify(plan).convertToActual(type.name(),saved.id());
+        verify(life).delete(source);
+        verify(em).flush();
+    }
+
+    @Test void rejectedLifeToWorkNeverDeletesTheOriginal() {
+        var id=existing(ActualSourceType.LIFE_TIME_ENTRY);
+        assertThatThrownBy(()->service.transferLife(id,ActualSourceType.WORK_TIME_ENTRY,UUID.randomUUID()))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(()->service.transferLife(UUID.randomUUID(),ActualSourceType.WORK_TIME_ENTRY,category.getId()))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(()->service.toWork(id,ActualSourceType.WORK_TIME_ENTRY,null,UUID.randomUUID()))
+                .isInstanceOf(InvalidRequestException.class);
+        verify(life,never()).delete(any());
+        verify(work,never()).save(any());
+    }
 }

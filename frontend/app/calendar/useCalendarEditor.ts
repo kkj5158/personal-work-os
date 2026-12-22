@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { WorkDestination } from "./CalendarEditor";
 import { apiClient, ApiError } from "@/lib/api/client";
 import { createPlannedBlock, updatePlannedBlock } from "@/lib/api/plannedBlocks";
 import { rememberTitle, rememberQuickBlock } from "./creationPresets";
@@ -133,6 +134,48 @@ export function useCalendarEditor(refresh:()=>Promise<void>, notify:(toast:Calen
     }
   },[assign,cancelTimer,save]);
 
+  const domainAttempt=useRef<{signature:string;key:string}|null>(null);
+  async function toWork(destination:WorkDestination) {
+    const initial=current.current;
+    if(!initial?.id || initial.kind!=="actual" || initial.sourceType!=="LIFE_TIME_ENTRY" ||
+        transitionLock.current || !destination.categoryId) return;
+    cancelTimer();
+    transitionLock.current=true;
+    setTransitioning(true);
+    let converted:{kind:"ACTUAL";id:string;sourceType:WorkDestination["targetType"]}|undefined;
+    const pending=Promise.resolve().then(async()=>{
+      if(!await save(true,true))return false;
+      const before=current.current;
+      if(!before || before.key!==initial.key || before.id!==initial.id || before.sourceType!=="LIFE_TIME_ENTRY")return false;
+      const signature=JSON.stringify([before.id,destination.targetType,destination.categoryId]);
+      if(domainAttempt.current?.signature!==signature) domainAttempt.current={signature,key:crypto.randomUUID()};
+      setBusy(true);setError(null);setStatus("변경 중…");
+      try {
+        const saved=await apiClient.post<{id:string;sourceType:WorkDestination["targetType"]}>(
+          `/api/calendar/actual/LIFE_TIME_ENTRY/${before.id}/to-work`,destination,
+          {"Idempotency-Key":domainAttempt.current.key});
+        converted={kind:"ACTUAL",id:saved.id,sourceType:saved.sourceType};
+        domainAttempt.current=null;
+        const next:CalendarEditorValue={...before,key:`${saved.sourceType}:${saved.id}`,id:saved.id,
+          domainType:"WORK",sourceType:saved.sourceType,preferredActualSourceType:saved.sourceType,
+          categoryId:destination.categoryId,phaseId:null,dirty:false,
+          transitionFrom:{id:initial.id!,sourceType:"LIFE_TIME_ENTRY"}};
+        assign(next);
+        try {
+          await refreshRef.current();
+          if(current.current?.key===next.key)assign({...next,transitionFrom:undefined});
+        } catch {notifyRef.current({message:"변경되었지만 시간표를 새로고침하지 못했습니다."});}
+        setStatus("저장됨");return true;
+      } catch(e) {
+        setStatus("변경 실패");setError(e instanceof Error ? e.message : "도메인을 변경하지 못했습니다.");
+        return false;
+      }
+    });
+    transition.current=pending;
+    try {await pending;return converted;}
+    finally {transition.current=null;transitionLock.current=false;setTransitioning(false);setBusy(false);}
+  }
+
   async function changeState(kind:"plan"|"actual") {
     cancelTimer();
     // Resolve a possibly committed Actual before converting it, so the selector
@@ -220,5 +263,5 @@ export function useCalendarEditor(refresh:()=>Promise<void>, notify:(toast:Calen
     window.addEventListener("beforeunload",beforeUnload);
     return () => { cancelTimer(); window.removeEventListener("beforeunload",beforeUnload); };
   },[cancelTimer,hasMeaningfulDraft]);
-  return {value,status,error,busy,transitioning,guard,removingId,change,changeState,save,leave,select,discard,continueEditing,remove,assign,isCurrent:(id:string,sourceType?:CalendarEditorValue["sourceType"])=>current.current?.id===id && current.current?.sourceType===sourceType};
+  return {value,status,error,busy,transitioning,guard,removingId,change,changeState,toWork,save,leave,select,discard,continueEditing,remove,assign,isCurrent:(id:string,sourceType?:CalendarEditorValue["sourceType"])=>current.current?.id===id && current.current?.sourceType===sourceType};
 }

@@ -271,6 +271,65 @@ test("category tree child, parent and system toggles propagate and expose indete
     await act(()=>checkbox("WORK OS").click());
     assert.equal(prefs.hidden["WORK:uncategorized"],true);
     assert.equal(categoryVisible("WORK","child",categories,prefs),false);
-    assert.equal(checkbox("LIFE CODE").checked,true);
+    assert.equal(checkbox("LIFE OS").checked,true);
   } finally { await act(()=>root.unmount());dom.window.close(); }
+});
+
+test("saved LIFE to WORK drains edits, serializes clicks and reuses the operation key after a lost response",async t=>{
+  const h=await mountEditor();t.after(h.close);
+  const calls:string[]=[],keys:string[]=[];
+  t.mock.method(apiClient,"put",async(path:string)=>{calls.push(path);return {id:"life"};});
+  t.mock.method(apiClient,"post",async(path:string,body:unknown,headers:Record<string,string>)=>{
+    calls.push(path);keys.push(headers["Idempotency-Key"]);
+    assert.deepEqual(body,{targetType:"WORK_TIME_ENTRY",categoryId:"work-category"});
+    if(keys.length===1)throw new Error("lost response");
+    return {id:"work",sourceType:"WORK_TIME_ENTRY"};
+  });
+  await act(()=>h.editor.assign({...newEditor("actual","2026-12-22",1170,1439),id:"life",
+      title:"POS KEEP",domainType:"LIFE",sourceType:"LIFE_TIME_ENTRY"}));
+  const destination={targetType:"WORK_TIME_ENTRY" as const,categoryId:"work-category"};
+  await act(()=>h.editor.change({memo:"note"}));
+  await act(async()=>{await Promise.all([h.editor.toWork(destination),h.editor.toWork(destination)]);});
+  assert.deepEqual(calls,["/api/calendar/actual/LIFE_TIME_ENTRY/life","/api/calendar/actual/LIFE_TIME_ENTRY/life/to-work"]);
+  assert.equal(h.editor.isCurrent("life","LIFE_TIME_ENTRY"),true);
+  assert.equal(h.editor.error,"lost response");
+  await act(async()=>{await h.editor.toWork(destination);});
+  assert.ok(keys[0]);assert.equal(keys[1],keys[0]);
+  assert.equal(h.editor.isCurrent("work","WORK_TIME_ENTRY"),true);
+  assert.equal(h.editor.value?.domainType,"WORK");
+  assert.equal(h.editor.value?.duration,269);
+  assert.equal(h.editor.value?.memo,"note");
+  assert.equal(h.editor.value?.categoryId,"work-category");
+  assert.equal(h.editor.error,null);
+});
+
+import { CalendarEditor } from "./CalendarEditor";
+test("saved LIFE Domain selector stages a WORK category without editing the source",async()=>{
+  const dom=new JSDOM("<div id='root'></div>",{url:"http://localhost"});
+  Object.assign(globalThis,{React,window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement,IS_REACT_ACT_ENVIRONMENT:true});
+  const root=createRoot(document.getElementById("root")!);
+  const moves:unknown[]=[],edits:unknown[]=[];
+  const noop=()=>{};
+  try {
+    await act(()=>root.render(React.createElement(CalendarEditor,{
+      value:{...newEditor("actual","2026-12-22",1170,1439),id:"life",sourceType:"LIFE_TIME_ENTRY",domainType:"LIFE",title:"POS KEEP"},
+      date:"2026-12-22",categories,status:"",error:null,guard:false,busy:false,onChange:p=>edits.push(p),
+      onSave:noop,onFlush:noop,onDelete:noop,onClose:noop,onDiscard:noop,onContinue:noop,onToWork:d=>moves.push(d)
+    })));
+    const field=(name:string)=>document.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`)!;
+    const button=(name:string)=>[...document.querySelectorAll("button")].find(b=>b.textContent===name)!;
+    async function select(name:string,id:string){
+      const input=field(name);assert.equal(input.disabled,false);
+      await act(()=>{input.value=id;input.dispatchEvent(new dom.window.Event("change",{bubbles:true}));});
+    }
+    await select("Domain","WORK");
+    assert.equal(button("도메인 변경 적용").disabled,true);
+    await select("대분류","parent");
+    await act(()=>button("취소").click());
+    assert.equal(field("Domain").value,"LIFE");assert.equal(moves.length,0);
+    await select("Domain","WORK");await select("대분류","parent");await select("중분류","child");
+    await act(()=>button("도메인 변경 적용").click());
+    assert.deepEqual(moves,[{targetType:"WORK_TIME_ENTRY",categoryId:"child"}]);
+    assert.deepEqual(edits,[]);
+  } finally {await act(()=>root.unmount());dom.window.close();}
 });

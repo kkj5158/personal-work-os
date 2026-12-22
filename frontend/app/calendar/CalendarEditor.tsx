@@ -7,7 +7,8 @@ import { editorCategories, timeMinutes, type CalendarEditorValue } from "./edito
 import { TITLE_KEY,PRESET_KEY,RECENT_BLOCK_KEY,readQuickBlocks,rememberQuickBlock,titleSuggestions,presetPatch,type TitleUse,type CalendarPreset } from "./creationPresets";
 import { formatDuration } from "./duration";
 
-export function CalendarEditor({ value, date, categories, status, error, guard, busy, onChange, onSave, onFlush, onDelete, onClose, onDiscard, onContinue, presentationColor="", onStateChange, transitioning=false }: {
+export function CalendarEditor({ value, date, categories, status, error, guard, busy, onChange, onSave, onFlush, onDelete, onClose, onDiscard, onContinue, presentationColor="", onStateChange, onToWork, transitioning=false }: {
+  onToWork?: (destination: WorkDestination) => void;
   onStateChange?:(kind:"plan"|"actual")=>void;transitioning?:boolean;
   /** The category's server color, recorded on a saved quick block for display only; applying a preset never recolors a category. */
   presentationColor?:string;
@@ -21,7 +22,7 @@ export function CalendarEditor({ value, date, categories, status, error, guard, 
   useEffect(()=>{try {setTitles(JSON.parse(localStorage.getItem(TITLE_KEY) ?? "[]"));setPresets(readQuickBlocks(localStorage.getItem(PRESET_KEY)));setRecent(readQuickBlocks(localStorage.getItem(RECENT_BLOCK_KEY)));}catch{}},[value?.key]);
   function saveQuickBlock(){if(!value?.title.trim())return;const next=[...presets,{id:crypto.randomUUID(),title:value.title,domainType:value.domainType,categoryId:value.categoryId,duration:value.unscheduled?value.duration:timeMinutes(value.end)-timeMinutes(value.start),color:presentationColor}];setPresets(next);try{localStorage.setItem(PRESET_KEY,JSON.stringify(next));}catch{}}
 
-  const category = value ? editorCategories(categories, value.domainType, value.categoryId) : null;
+
   const duration = value ? timeMinutes(value.end)-timeMinutes(value.start) : NaN;
   // Selection key stays stable through the first-title commit; do not refocus on every keystroke.
   useEffect(() => { if(!value?.id)title.current?.focus(); }, [value?.key,value?.id]);
@@ -36,22 +37,65 @@ export function CalendarEditor({ value, date, categories, status, error, guard, 
       <label className="cal-inline-label"><input type="checkbox" checked={value.unscheduled} onChange={e => onChange({unscheduled:e.target.checked})}/>시간 미지정</label>
       {!value.unscheduled && <div className="cal-time-fields"><label>시작<input type="time" step="300" value={value.start} onChange={e => onChange({start:e.target.value})}/></label><label>종료<input type={value.end === "24:00" ? "text" : "time"} step="300" value={value.end} onChange={e => onChange({end:e.target.value})}/></label></div>}
       {value.unscheduled && value.kind === "plan" ? <p>시간 미지정 · 기본 {formatDuration(value.duration)}</p> : value.unscheduled && value.kind === "actual" ? <label>소요 시간 (분)<input type="number" min="1" value={value.duration} onChange={e => onChange({duration:Number(e.target.value)})}/></label> : <p className="cal-duration">{Number.isFinite(duration) ? formatDuration(duration) : "시간을 입력하세요"}</p>}
-        <label>Domain<select value={value.domainType} disabled={value.kind === "actual" && (!!value.id || busy)} onChange={e => onChange({domainType:e.target.value as "WORK"|"LIFE",categoryId:null,phaseId:null})}><option value="WORK">WORK OS</option><option value="LIFE">LIFE OS</option></select></label>
-        {value.kind === "actual" && value.domainType === "WORK" && <label>기록 종류<select value={value.sourceType ?? "WORK_TIME_ENTRY"} disabled={!!value.id || busy} onChange={e => onChange({sourceType:e.target.value as CalendarEditorValue["sourceType"]})}><option value="WORK_TIME_ENTRY">정규 업무</option><option value="SUPPLEMENTAL_WORK_ENTRY">추가 업무</option></select></label>}{category && <div className="cal-time-fields cal-category-fields">
-          <label>대분류<select aria-label="대분류" value={category.rootId} onChange={e => onChange({categoryId:e.target.value || null})}>
-            <option value="">카테고리 없음</option>
-            {category.root && !category.root.isActive && <option disabled value={category.root.id}>{category.root.name} (비활성)</option>}
-            {category.roots.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select></label>
-          <label>중분류<select aria-label="중분류" value={category.childId} disabled={!category.root?.isActive || category.children.length === 0} onChange={e => onChange({categoryId:e.target.value || category.rootId || null})}>
-            <option value="">대분류로 기록</option>
-            {category.selected?.parentId && !category.children.some(c => c.id === category.childId) && <option disabled value={category.childId}>{category.selected.name} (비활성)</option>}
-            {category.children.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select></label>
-        </div>}
+      <DomainFields key={value.kind + ":" + (value.id ?? value.key)} value={value} categories={categories}
+        busy={busy} onChange={onChange} onToWork={onToWork}/>
       <label>메모<textarea rows={6} value={value.memo} onChange={e => onChange({memo:e.target.value})} placeholder="메모를 남겨보세요"/></label>
       {error && <p className="cal-error" role="alert">{error}</p>}
       <footer>{value.id && <button className="cal-delete" disabled={busy} onClick={onDelete}><Trash2 size={14}/>삭제</button>}<span role="status">{status}</span>{status === "저장 실패" && <button disabled={busy} onClick={onSave}>다시 저장</button>}</footer>
     </fieldset>}
   </aside>;
+}
+
+export type WorkDestination = {
+  targetType:"WORK_TIME_ENTRY"|"SUPPLEMENTAL_WORK_ENTRY";
+  categoryId:string;
+};
+
+// A saved Actual changes source only on explicit confirmation. Until then,
+// blur/autosave, close and delete still refer to the original LIFE entry.
+function DomainFields({value,categories,busy,onChange,onToWork}:{
+  value:CalendarEditorValue;
+  categories:CalendarCategory[];
+  busy:boolean;
+  onChange:(patch:Partial<CalendarEditorValue>)=>void;
+  onToWork?:(destination:WorkDestination)=>void;
+}) {
+  const [draft,setDraft]=useState<WorkDestination|null>(null);
+  const persisted=value.kind==="actual" && !!value.id;
+  const canMove=persisted && value.sourceType==="LIFE_TIME_ENTRY" && !!onToWork;
+  const domain=draft ? "WORK" : value.domainType;
+  const category=editorCategories(categories,domain,draft ? draft.categoryId || null : value.categoryId);
+  function pickCategory(categoryId:string|null) {
+    if(draft) setDraft({...draft,categoryId:categoryId ?? ""});
+    else onChange({categoryId});
+  }
+  return <>
+    <label>Domain<select aria-label="Domain" value={domain}
+      disabled={value.kind==="actual" && (busy || (persisted && !canMove))}
+      onChange={e=>{
+        const domainType=e.target.value as "WORK"|"LIFE";
+        if(canMove) setDraft(domainType==="WORK" ? {targetType:"WORK_TIME_ENTRY",categoryId:""} : null);
+        else onChange({domainType,categoryId:null,phaseId:null});
+      }}>
+      <option value="WORK">WORK OS</option><option value="LIFE">LIFE OS</option>
+    </select></label>
+        {value.kind === "actual" && domain === "WORK" && <label>기록 종류<select value={draft?.targetType ?? value.sourceType ?? "WORK_TIME_ENTRY"} disabled={busy || (!!value.id && !draft)} onChange={e => draft ? setDraft({...draft,targetType:e.target.value as WorkDestination["targetType"]}) : onChange({sourceType:e.target.value as CalendarEditorValue["sourceType"]})}><option value="WORK_TIME_ENTRY">정규 업무</option><option value="SUPPLEMENTAL_WORK_ENTRY">추가 업무</option></select></label>}{category && <div className="cal-time-fields cal-category-fields">
+          <label>대분류<select aria-label="대분류" value={category.rootId} onChange={e => pickCategory(e.target.value || null)}>
+            <option value="">카테고리 없음</option>
+            {category.root && !category.root.isActive && <option disabled value={category.root.id}>{category.root.name} (비활성)</option>}
+            {category.roots.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select></label>
+          <label>중분류<select aria-label="중분류" value={category.childId} disabled={!category.root?.isActive || category.children.length === 0} onChange={e => pickCategory(e.target.value || category.rootId || null)}>
+            <option value="">대분류로 기록</option>
+            {category.selected?.parentId && !category.children.some(c => c.id === category.childId) && <option disabled value={category.childId}>{category.selected.name} (비활성)</option>}
+            {category.children.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select></label>
+        </div>}
+    {draft && <div className="cal-domain-actions">
+      {!draft.categoryId && <p role="status">업무 카테고리를 선택하세요.</p>}
+      <button type="button" disabled={busy || !category.selected?.isActive}
+        onClick={()=>onToWork?.(draft)}>도메인 변경 적용</button>
+      <button type="button" disabled={busy} onClick={()=>setDraft(null)}>취소</button>
+    </div>}
+  </>;
 }
