@@ -1,6 +1,7 @@
 "use client";
 import { ApiError } from "@/lib/api/client";
 import { MAX_LOG_TEXT, nextPartDisabled, submittedParts } from "@/lib/log/threadParts";
+import { LogPhotoPicker } from "./LogPhotoPicker";
 import { useLogScope, LogScopeContext } from "@/lib/log/scope";
 import { usePathname, useSearchParams } from "next/navigation";
 import { createPortal } from "react-dom";
@@ -165,7 +166,7 @@ function Timeline({
     editorGuards = useRef(new Map<string, () => Promise<boolean>>()),
     alive = useRef(true),
     requestSequence = useRef(0),
-    file = useRef<HTMLInputElement>(null),
+    [pickerOpen, setPickerOpen] = useState(false),
     publishAttempt = useRef<DraftPublish | null>(null),
     groupLoad = useRef(new Set<string>()),
     draftConflict = useRef(false),
@@ -971,7 +972,7 @@ function Timeline({
                             attachments.items.length >= attachments.limit ||
                             !draft.revision
                           }
-                          onClick={() => file.current?.click()}
+                          onClick={() => setPickerOpen(true)}
                         >
                           <Icon name="image" />
                         </button>
@@ -1022,17 +1023,14 @@ function Timeline({
                       </div>
                     </div>
                   </div>
-                  <input
-                    ref={file}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    multiple
-                    hidden
-                    onChange={(e) => {
-                      attachments.add(Array.from(e.target.files ?? []));
-                      e.target.value = "";
-                    }}
-                  />
+                  {pickerOpen && (
+                    <LogPhotoPicker
+                      key={owner + pid}
+                      owner={owner}
+                      queue={attachments}
+                      onClose={() => setPickerOpen(false)}
+                    />
+                  )}
                 </section>
               )}
             </>
