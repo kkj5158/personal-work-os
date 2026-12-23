@@ -47,6 +47,27 @@ final class MoneyStatisticalLedgerCoverage {
             owner,account,currency);
     }
 
+    static Result historicalBalance(JdbcTemplate db,UUID owner,UUID account,String currency,Instant cutoff) {
+        var at=Timestamp.from(cutoff);
+        var values=db.queryForList("""
+            select distinct latest.balance_after
+            from money_bank_statements s
+            join lateral (select r.balance_after from money_statement_rows r
+                where r.user_id=s.user_id and r.statement_id=s.id and r.account_id=s.account_id
+                  and (case r.time_precision when 'DAY' then
+                      ((date_trunc('day',r.occurred_at at time zone 'Asia/Seoul')+interval '1 day') at time zone 'Asia/Seoul')-interval '1 microsecond'
+                    when 'MINUTE' then r.occurred_at+interval '1 minute'-interval '1 microsecond'
+                    else r.occurred_at end)<=?
+                order by r.row_number limit 1) latest on true
+            where s.user_id=? and s.account_id=? and s.currency=?
+              and s.verification in ('BANK_PDF_TABLE','OWNER_ATTESTED_NATIVE_REPLAY')
+              and s.date_from<=(?::timestamptz at time zone 'Asia/Seoul')::date
+              and s.date_to>(?::timestamptz at time zone 'Asia/Seoul')::date
+            """,BigDecimal.class,at,owner,account,currency,at,at);
+        if(values.size()!=1)return unknown(values.isEmpty()?"STATEMENT_WINDOW_MISSING":"STATEMENT_WINDOWS_DISAGREE");
+        return new Result(values.getFirst(),null,null);
+    }
+
     static boolean unsupportedCurrency(JdbcTemplate db, UUID owner, UUID account, Instant cutoff) {
         return Boolean.TRUE.equals(db.queryForObject("""
             SELECT EXISTS (SELECT 1 FROM money_transactions t

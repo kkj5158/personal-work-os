@@ -78,7 +78,7 @@ public class MoneyStatisticalAccountService {
                         int estimatedCount, int membershipUnknownCount, String displaySubtotal, boolean partial) {}
     public record Unresolved(UUID accountId, String displayName, String reason, List<String> possibleGroups) {}
     public record Snapshot(Instant asOfCutoff, String currency, Group savings, Group installment, List<Unresolved> unresolved) {}
-    private record Account(UUID id, String name, String color, String purpose, boolean membershipUnknown,
+    private record Account(UUID id, String name, String color, String purpose, boolean membershipUnknown, boolean membershipEstimated,
                            List<String> possibleGroups) {}
     private record Evidence(Instant at, BigDecimal amount, String source, boolean exact) {
         Evidence(Instant at, BigDecimal amount, String source) { this(at,amount,source,true); }
@@ -142,8 +142,9 @@ public class MoneyStatisticalAccountService {
         Instant cutoff = cutoff(to, asOf == null ? now : asOf);
         Timestamp at = Timestamp.from(cutoff);
         var accounts = db.query("""
-            SELECT a.id,a.display_name,purpose.purpose,membership.archived IS NULL,
-              purpose.fund_group,purpose.subtype,purpose.savings_tracked,purpose.installment_tracked
+            SELECT a.id,a.display_name,purpose.purpose,coalesce(membership.archived,estimate.archived) IS NULL,
+              purpose.fund_group,purpose.subtype,purpose.savings_tracked,purpose.installment_tracked,
+              membership.archived IS NULL AND estimate.account_id IS NOT NULL
             FROM money_accounts a
             """ + PURPOSE_JOIN + """
             LEFT JOIN LATERAL (
@@ -151,8 +152,11 @@ public class MoneyStatisticalAccountService {
               WHERE m.account_id=a.id AND m.user_id=a.user_id AND m.effective_at<=?
               ORDER BY m.effective_at DESC LIMIT 1
             ) membership ON true
+            LEFT JOIN money_integrity_membership_estimates estimate ON estimate.user_id=a.user_id AND estimate.account_id=a.id
+              AND estimate.undone_at IS NULL AND estimate.valid_from<=cutoff.at_time AND cutoff.at_time<estimate.valid_until
             WHERE a.user_id=? AND a.created_at<=?
-              AND (membership.archived IS NULL OR (NOT membership.archived AND membership.include_in_statistics))
+              AND coalesce(NOT coalesce(membership.archived,estimate.archived)
+                  AND coalesce(membership.include_in_statistics,estimate.include_in_statistics),true)
             ORDER BY a.fund_order,a.id
             """, (r,n) -> {
                 var id = r.getObject(1,UUID.class);
@@ -174,7 +178,7 @@ public class MoneyStatisticalAccountService {
                     if (r.getBoolean(7)) possible.add("SAVINGS");
                     if (r.getBoolean(8)) possible.add("INSTALLMENT");
                 }
-                return new Account(id,r.getString(2),color,purpose,missingMembership,List.copyOf(possible));
+                return new Account(id,r.getString(2),color,purpose,missingMembership,r.getBoolean(9),List.copyOf(possible));
             },
             at, at, owner, at).stream().filter(a -> selected == null || selected.contains(a.id())).toList();
         var unresolved = accounts.stream().filter(a -> a.membershipUnknown() || a.purpose().equals("UNASSIGNED"))
@@ -225,6 +229,8 @@ public class MoneyStatisticalAccountService {
                     .thenComparing(MoneyStatisticalLedgerCoverage.Statement::id))
                 .forEach(s -> evidence.add(new Evidence(s.start(),s.opening(),"BANK_STATEMENT_OPENING")));
         }
+        var statementBoundary=MoneyStatisticalLedgerCoverage.historicalBalance(db,owner,account.id(),currency,cutoff);
+        if (evidence.isEmpty()&&statementBoundary.amount()!=null) return boundary(account,currency,cutoff,statementBoundary.amount());
         if (evidence.isEmpty()) {
             return result(account,currency,cutoff,null,null,Confidence.UNKNOWN,null,null,null,"NO_ANCHOR");
         }
@@ -261,12 +267,19 @@ public class MoneyStatisticalAccountService {
         }
         var calculation = MoneyStatisticalLedgerCoverage.calculate(db,owner,account.id(),latest.at(),latest.amount(),cutoff,statements);
         if (calculation.reason()!=null) {
+            if(calculation.difference()==null&&statementBoundary.amount()!=null)
+                return boundary(account,currency,cutoff,statementBoundary.amount());
             return projected(account,currency,cutoff,latest,bankObservedAt,calculation.difference(),calculation.reason());
         }
         if (product.hasPendingStatisticalEvidence(account.id(),latest.at(),cutoff)) {
             return result(account,currency,cutoff,calculation.amount(),latest,Confidence.ESTIMATED,latest.at(),bankObservedAt,null,"PENDING_SOURCE_EVIDENCE");
         }
         return result(account,currency,cutoff,calculation.amount(),latest,Confidence.ESTIMATED,latest.at(),bankObservedAt,null,null);
+    }
+
+    private Member boundary(Account account,String currency,Instant cutoff,BigDecimal amount) {
+        var proof=new Evidence(cutoff,amount,"BANK_STATEMENT_WINDOW");
+        return result(account,currency,cutoff,amount,proof,Confidence.VERIFIED,cutoff,null,null,"STATEMENT_WINDOW");
     }
 
     private Member projected(Account account, String currency, Instant cutoff, Evidence anchor, Instant bankObservedAt,
@@ -284,6 +297,10 @@ public class MoneyStatisticalAccountService {
 
     private static Member result(Account a, String currency, Instant cutoff, BigDecimal balance, Evidence anchor,
                                  Confidence confidence, Instant observed, Instant bankObserved, BigDecimal difference, String reason) {
+        if(a.membershipEstimated()&&confidence==Confidence.VERIFIED){
+            confidence=Confidence.ESTIMATED;
+            reason="HISTORICAL_MEMBERSHIP_ESTIMATED";
+        }
         String source = anchor==null ? null : anchor.source();
         String status = switch (confidence) {
             case VERIFIED -> source.startsWith("BANK_") ? "BANK_OBSERVED" : "OWNER_CHECKED";

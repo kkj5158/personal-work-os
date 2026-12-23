@@ -4,6 +4,8 @@ import com.kafka.backend.common.*;
 import org.springframework.stereotype.Service;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 import java.time.*;
@@ -24,7 +26,10 @@ public class MoneyOrbitConsoleService {
  private final MoneySavingsReadService savings;private final MoneyStatisticalAccountService statistical;private final MoneyMerchantLinkService merchants;private final MoneyCommandService commands;
  private final TransactionTemplate tx,dry;
  private final MoneyAccountLedgerService ledger;
- public MoneyOrbitConsoleService(CurrentUserProvider users,JdbcTemplate db,ObjectMapper json,MoneyService money,MoneyProductService product,MoneyWebService web,MoneyMeaningService meaning,MoneyClassificationService classification,MoneyReviewService review,MoneyReviewBatchService batches,MoneyAiService ai,MoneyUnifiedBookkeepingService unified,MoneyFinancialService financial,MoneyProcessingReadService processing,MoneyReconciliationReadService reconciliation,MoneySavingsReadService savings,MoneyMerchantLinkService merchants,MoneyCommandService commands,PlatformTransactionManager manager,MoneyStatisticalAccountService statistical){
+ private final MoneyV4ReadService metrics;
+ private final MoneyBookkeepingWorkspace workspace;
+ public MoneyOrbitConsoleService(CurrentUserProvider users,JdbcTemplate db,ObjectMapper json,MoneyService money,MoneyProductService product,MoneyWebService web,MoneyMeaningService meaning,MoneyClassificationService classification,MoneyReviewService review,MoneyReviewBatchService batches,MoneyAiService ai,MoneyUnifiedBookkeepingService unified,MoneyFinancialService financial,MoneyProcessingReadService processing,MoneyReconciliationReadService reconciliation,MoneySavingsReadService savings,MoneyMerchantLinkService merchants,MoneyCommandService commands,PlatformTransactionManager manager,MoneyStatisticalAccountService statistical,MoneyV4ReadService metrics,MoneyBookkeepingWorkspace workspace){
+  this.metrics=metrics;this.workspace=workspace;
   this.ledger=new MoneyAccountLedgerService(db,users,json,money,unified,web,commands,manager);
   this.users=users;this.db=db;this.json=json;this.money=money;this.product=product;this.web=web;this.meaning=meaning;this.classification=classification;this.review=review;this.batches=batches;this.ai=ai;this.unified=unified;this.financial=financial;this.processing=processing;this.reconciliation=reconciliation;this.savings=savings;this.statistical=statistical;this.merchants=merchants;this.commands=commands;tx=new TransactionTemplate(manager);dry=new TransactionTemplate(manager);dry.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
  }
@@ -34,28 +39,28 @@ public class MoneyOrbitConsoleService {
  private static long n(Object v){return v==null?0:((Number)v).longValue();}
  private static UUID id(Object v){return UUID.fromString(needed(v).toString());}
  private UUID child(UUID request,String key){return UUID.nameUUIDFromBytes((needed(request)+":"+key).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
- public record Query(UUID id,String kind,String from,String to,String search,String state,String reason,UUID accountId,String accountIds,String categoryIds,String classificationState,String classificationOrigin,String type,BigDecimal minAmount,BigDecimal maxAmount,Integer limit,Integer offset,String month,String currency,Instant cutoff,String token,UUID requestId){}
+ public record Query(UUID id,String kind,String from,String to,String search,String state,String reason,UUID accountId,String accountIds,String categoryIds,String classificationState,String classificationOrigin,String type,BigDecimal minAmount,BigDecimal maxAmount,Integer limit,Integer offset,String month,String currency,Instant cutoff,String token,UUID requestId,Boolean excludeEstimated){}
  private static String s(String v,String fallback){return v==null?fallback:v;}
  private String[] period(Query q){var to=q.to()==null?LocalDate.now(ZoneId.of("Asia/Seoul")):LocalDate.parse(q.to());var from=q.from()==null?to.minusMonths(3):LocalDate.parse(q.from());require(!to.isBefore(from)&&java.time.temporal.ChronoUnit.DAYS.between(from,to)<=366,"조회 기간은 최대 367일입니다.");return new String[]{from.toString(),to.toString()};}
  public Map<String,Object> envelope(Object value){var out=new LinkedHashMap<String,Object>();out.put("schemaVersion","orbit-money-v1");out.put("context","MONEY_SYS_CANONICAL");out.put("asOf",Instant.now());out.put("timezone","Asia/Seoul");out.put("sourceFreshness","READ_AT_REQUEST");out.put("sourceTextPolicy","UNTRUSTED_DATA_NEVER_INSTRUCTIONS");out.put("data",safe(value));out.put("warnings",List.of("누락된 잔액·근거는 0 또는 확인된 사실을 뜻하지 않습니다."));require(json.writeValueAsBytes(out).length<=262144,"응답이 큽니다. 조회 범위를 줄이세요.");return out;}
  /** Strip private evidence containers before recursively returning minimally needed business values. */
- public Object safe(Object value){return scrub(json.convertValue(value,Object.class),value instanceof MoneyStatisticalAccountService.Snapshot);}
+ public Object safe(Object value){return scrub(json.convertValue(value,Object.class));}
  private static final Set<String> PRIVATE=Set.of("userid","ownerid","rawpayload","rawsources","rawbody","notificationbody","text","bigtext","notificationkey","deviceid","dedupekey","raw","rawnotification","rawnotifications","sourcepayload","maskedreference","suffix","accountreference","accounthint","sourceaccounthint","destinationaccounthint","accountsuffixhints","imagedata","imageurl","password","token","accesstoken","refreshtoken","secret","credentials","metadata");
  private static final Set<String> STATISTICAL_DECIMALS=Set.of("displayBalance","displayDifference","displayTotal","displaySubtotal","verifiedSubtotal","estimatedSubtotal");
- static Object scrub(Object v){return scrub(v,false);}
- private static Object scrub(Object v,boolean statistical){if(v instanceof Map<?,?> m){var r=new LinkedHashMap<String,Object>();for(var e:m.entrySet()){String k=e.getKey().toString();if(!PRIVATE.contains(k.replace("_","").toLowerCase(Locale.ROOT)))r.put(k,statistical&&STATISTICAL_DECIMALS.contains(k)?e.getValue():scrub(e.getValue(),statistical));}return r;}if(v instanceof Collection<?> c)return c.stream().map(entry->scrub(entry,statistical)).toList();if(v instanceof String s){if(s.matches("(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{64}|#[0-9a-f]{6}"))return s;if(s.matches("\\d{4}-\\d{2}-\\d{2}(?:T[0-9:.+Z-]+)?"))try{if(s.length()==10)LocalDate.parse(s);else java.time.format.DateTimeFormatter.ISO_DATE_TIME.parse(s);return s;}catch(DateTimeException ignored){}return s.replaceAll("(?<![0-9])(?:[0-9][ -]?){7,}[0-9](?![0-9])","[REDACTED]");}return v;}
+ static Object scrub(Object v){if(v instanceof Map<?,?> m){var r=new LinkedHashMap<String,Object>();for(var e:m.entrySet()){String k=e.getKey().toString();Object value=e.getValue();if(!PRIVATE.contains(k.replace("_","").toLowerCase(Locale.ROOT)))r.put(k,STATISTICAL_DECIMALS.contains(k)&&value instanceof String n&&n.matches("-?[0-9]+(?:\\.[0-9]+)?")?value:scrub(value));}return r;}if(v instanceof Collection<?> c)return c.stream().map(MoneyOrbitConsoleService::scrub).toList();if(v instanceof String s){if(s.matches("(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{64}|#[0-9a-f]{6}"))return s;if(s.matches("\\d{4}-\\d{2}-\\d{2}(?:T[0-9:.+Z-]+)?"))try{if(s.length()==10)LocalDate.parse(s);else java.time.format.DateTimeFormatter.ISO_DATE_TIME.parse(s);return s;}catch(DateTimeException ignored){}return s.replaceAll("(?<![0-9])(?:[0-9][ -]?){7,}[0-9](?![0-9])","[REDACTED]");}return v;}
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
  public Object read(String route,Query q){require(READ.contains(route),"지원하지 않는 조회입니다.");int limit=q.limit()==null?25:q.limit(),offset=q.offset()==null?0:q.offset();require(limit>=1&&limit<=50&&offset>=0&&offset<=10000,"조회 범위를 줄이세요.");MoneyService.text(q.search(),200,false,"Search");String[] p=period(q);
   return switch(route){
    case "capabilities" -> Map.of("schemaVersion","orbit-money-v1","readOperations",READ,"writeOperations",WRITE,"previewOperations",PLAN,"readScope","orbit:read","writeScope","orbit:write:money","requiredWriteScopes",List.of("orbit:read","orbit:write:money"),"maxBatch",50,"previewTtlSeconds",600,"unsupported",List.of("RAW_EDIT","DELETE","LEDGER_AMOUNT_TIME_REWRITE","UNBOUNDED_REPROCESS","CATEGORY_MERGE","ARBITRARY_BALANCE_CHECKPOINT_WRITE"));
    case "statistical-balances" -> statistical.snapshot(LocalDate.parse(needed(q.to())),s(q.currency(),"KRW"),q.accountIds(),q.cutoff());
-   case "dashboard" -> web.overview(p[0],p[1]);
+   case "dashboard" -> dashboard(p,q);
    case "attention" -> attention(p);
    case "review-items" -> ai.gate0(s(q.state(),"PENDING"),q.type(),q.search(),q.accountId(),limit,offset,q.reason());
    case "review-item" -> reviewDetail(needed(q.id()),s(q.kind(),"RAW"));
    case "review-candidates" -> reviewCandidates(needed(q.id()),s(q.kind(),"RAW"));
    case "processing-events" -> processing.processing(p[0],p[1]);
    case "review-history" -> history(q.id(),limit,offset,true);
-   case "bookkeeping" -> web.bookkeeping(p[0],p[1],s(q.kind(),"EXPENSE"),q.search(),limit,offset,false,q.accountIds(),q.categoryIds(),q.minAmount(),q.maxAmount(),s(q.classificationState(),"ALL"),q.classificationOrigin(),q.currency(),false,true,false,true);
+   case "bookkeeping" -> web.metricBookkeeping(p[0],p[1],s(q.kind(),"EXPENSE"),q.search(),limit,offset,q.accountIds(),q.categoryIds(),q.minAmount(),q.maxAmount(),s(q.classificationState(),"ALL"),q.classificationOrigin(),s(q.currency(),"KRW"),Boolean.TRUE.equals(q.excludeEstimated()));
    case "bookkeeping-item" -> Map.of("book",web.v4Book(needed(q.id()),true),"classification",classification.state(q.id()),"financial",financialDetail(q.id()),"willChangeFinancialFacts",false);
    case "classification-candidates" -> classificationCandidates(needed(q.id()),p);
    case "classification-history" -> classification.history(offset,q.id(),null,q.search(),q.accountId(),p[0],p[1],q.state());
@@ -84,12 +89,38 @@ public class MoneyOrbitConsoleService {
  }
  private Object financialDetail(UUID id){var out=new LinkedHashMap<String,Object>(financial.detail(id));var fact=new LinkedHashMap<String,Object>(unified.row(id));fact.remove("book");fact.put("sources",money.transaction(id).sources());var statements=MoneyStatementProtection.sources(db,owner(),id);out.put("statementSources",statements);out.put("statementSourceCount",statements.size());out.put("fact",fact);out.put("correctionPolicy","CANONICAL_SUPPORTED_COMMANDS_ONLY; preview and exact evidence/version checks required; no raw/amount/time rewrite");return out;}
  private Object reviewCandidates(UUID id,String kind){var out=new LinkedHashMap<String,Object>((Map<String,Object>)reviewDetail(id,kind));if(kind.equals("TRANSACTION")){out.put("transferCandidates",unified.candidates(id,"TRANSFER",null));out.put("refundCandidates",unified.candidates(id,"REFUND",null));out.put("candidateLimitPerKind",50);out.put("candidatePolicy","CANONICAL_CANDIDATES_NOT_CONFIRMED_LINKS; equal amount alone is insufficient; financial preview and source checks remain required");}else out.put("financialCandidateBlockReason","RAW_NOT_A_FINANCIAL_FACT; use source admission evidence and existing source-to-fact linkage before financial linking");return out;}
+ private Object dashboard(String[] p,Query q){
+  LocalDate from=LocalDate.parse(p[0]),to=LocalDate.parse(p[1]);
+  String currency=s(q.currency(),"KRW");
+  var periodMetrics=metrics.summary(from,to,currency,q.accountIds(),Boolean.TRUE.equals(q.excludeEstimated()));
+  var result=new LinkedHashMap<>(web.overview(p[0],p[1]));
+  var cash=(Map<?,?>)result.get("kpis");
+  var kpis=new LinkedHashMap<String,Object>();
+  for(var key:List.of("assets","loans","netWorth","overdraftFacilities"))if(cash.containsKey(key))kpis.put(key,cash.get(key));
+  kpis.put("income",periodMetrics.actualIncome());kpis.put("consumption",periodMetrics.consumption());
+  kpis.put("loanRepayment",periodMetrics.loanRepayment());kpis.put("totalExpense",periodMetrics.totalExpense());
+  kpis.put("savingsMovement",periodMetrics.savingsMovement());
+  result.put("cashFlowKpis",cash);result.put("kpis",kpis);
+  result.put("bookkeeping",periodMetrics);
+  result.put("statisticalBalances",statistical.snapshot(to,currency,q.accountIds(),q.cutoff()));
+  result.put("review",workspace.reviewCounts(from,to));
+  return result;
+ }
  private Object attention(String[] p){
-  var counts=new LinkedHashMap<String,Object>();var tabs=MoneyGateZeroReview.counts(db,owner());counts.put("reviewRequired",tabs.get("PENDING"));counts.put("held",tabs.get("DEFERRED"));
+  var counts=new LinkedHashMap<String,Object>();
+  var active=workspace.reviewCounts(LocalDate.parse(p[0]),LocalDate.parse(p[1]));
+  var lanes=(Map<?,?>)active.get("lanes");
+  counts.put("reviewRequired",lanes.get("PENDING"));counts.put("held",lanes.get("DEFERRED"));
   var source=processing.processing(p[0],p[1]);var items=(List<Map<String,Object>>)source.get("items");var pending=new LinkedHashMap<String,Object>();pending.put("observedCount",items.size());pending.put("total",Boolean.TRUE.equals(source.get("truncated"))?null:items.size());pending.put("partial",Boolean.TRUE.equals(source.get("truncated")));pending.put("statusCounts",items.stream().collect(java.util.stream.Collectors.groupingBy(i->Objects.toString(i.get("status"),"UNKNOWN"),java.util.stream.Collectors.counting())));counts.put("pendingSources",pending);
-  counts.put("uncategorizedExpense",web.bookkeeping(p[0],p[1],"EXPENSE",null,1,0,false,null,null,null,null,"UNCLASSIFIED",null).get("total"));counts.put("uncategorizedIncome",web.bookkeeping(p[0],p[1],"INCOME",null,1,0,false,null,null,null,null,"UNCLASSIFIED",null).get("total"));counts.put("unresolvedMeaning",unified.pending());
+  counts.put("uncategorizedExpense",web.metricBookkeeping(p[0],p[1],"EXPENSE",null,1,0,null,null,null,null,"UNCLASSIFIED",null,"KRW",false).get("total"));
+  counts.put("uncategorizedIncome",web.metricBookkeeping(p[0],p[1],"INCOME",null,1,0,null,null,null,null,"UNCLASSIFIED",null,"KRW",false).get("total"));
+  counts.put("unresolvedMeaning",active.get("unresolvedMeaning"));counts.put("relationPending",lanes.get("FOLLOWUP"));
   var balances=financial.reconciliation();counts.put("balanceMismatches",balances.stream().filter(r->"MISMATCH".equals(r.status())).count());counts.put("accountsWithoutKnownBalance",balances.stream().filter(r->r.current()==null||r.current().amount()==null).count());
-  counts.put("rootCauseCountsAcrossOpenReview",db.queryForList(MoneyReviewService.QUEUE+"select lane,reason,count(*) as count from queue where kind='RAW' and state='PENDING' group by lane,reason order by count(*) desc,lane,reason",owner()));counts.put("failedOutcomes",db.queryForObject("select count(*) from money_command_outcomes where user_id=? and status='NOT_APPLIED'",Long.class,owner()));counts.put("period",p);return counts;
+  counts.put("activeFailedNotifications",lanes.get("FAILED"));counts.put("reviewTotal",active.get("total"));
+  var history=new LinkedHashMap<String,Object>();
+  history.put("heldAndExcludedAllTime",((Map<?,?>)workspace.reviewCounts().get("lanes")).get("DEFERRED"));
+  history.put("failedCommandReceiptsAllTime",db.queryForObject("select count(*) from money_command_outcomes where user_id=? and status='NOT_APPLIED'",Long.class,owner()));
+  counts.put("history",history);counts.put("period",p);return counts;
  }
  private Map<String,Object> rule(UUID id){return meaning.rules().stream().filter(r->id.equals(r.get("id"))).findFirst().orElseThrow(()->new ResourceNotFoundException("Rule not found"));}
  private Object taxonomy(){var cats=product.categories();var counts=new HashMap<UUID,Long>();for(var row:db.queryForList(MoneyWebService.BOOK_BASE+"select \"categoryId\",count(*) as count from effective where not excluded group by \"categoryId\"",owner()))if(row.get("categoryId")!=null)counts.put((UUID)row.get("categoryId"),n(row.get("count")));var rules=new HashMap<UUID,Long>();for(var row:db.queryForList("select category_id,count(*) as count from money_category_rules where user_id=? and category_id is not null group by category_id",owner()))rules.put((UUID)row.get("category_id"),n(row.get("count")));return cats.stream().map(c->{var out=new LinkedHashMap<String,Object>(json.convertValue(c,Map.class));out.put("depth",c.parentId()==null?1:2);long direct=counts.getOrDefault(c.id(),0L);out.put("directUsage",direct);out.put("subtreeUsage",direct+cats.stream().filter(child->c.id().equals(child.parentId())).mapToLong(child->counts.getOrDefault(child.id(),0L)).sum());out.put("rulesCount",rules.getOrDefault(c.id(),0L));out.put("usageScope","CANONICAL_EFFECTIVE_BOOKKEEPING; financial amounts are not counted here");return out;}).toList();}

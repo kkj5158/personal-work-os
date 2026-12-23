@@ -107,6 +107,7 @@ Existing 20 tools in server.mjs are preserved unchanged. 93 additions; 113 hoste
 | `get_diet_context` | GET `/api/orbit/context/get_diet_context` | orbit:read | READ | Preserved read |
 | `get_diet_daily_context` | GET `/api/orbit/context/get_diet_daily_context` | orbit:read | READ | Preserved read |
 | `get_diet_progress_context` | GET `/api/orbit/context/get_diet_progress_context` | orbit:read | READ | Preserved read |
+| `get_diet_strategy_context` | GET `/api/orbit/context/get_diet_strategy_context` | orbit:read | READ | Preserved read |
 | `get_calendar_context` | GET `/api/orbit/context/get_calendar_context` | orbit:read | READ | Preserved read |
 | `get_work_records_context` | GET `/api/orbit/context/get_work_records_context` | orbit:read | READ | Preserved read |
 | `get_checklist_catalog_context` | GET `/api/orbit/context/get_checklist_catalog_context` | orbit:read | READ | Preserved read |

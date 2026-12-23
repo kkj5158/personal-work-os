@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.web.bind.annotation.*;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import static com.kafka.backend.money.MoneyFinancialEngineService.*;
 
@@ -14,7 +16,8 @@ import static com.kafka.backend.money.MoneyFinancialEngineService.*;
 public class MoneyFinancialEngineOrbitController {
     private static final List<String> LEDGER_FIELDS = List.of("id", "version", "type", "meaning_state", "display_type",
             "occurred_at", "amount", "currency", "direction", "from_account_id", "to_account_id", "sourceCount",
-            "baseFinancialType", "declaredFinancialType", "relationStatus", "meaningApplied", "categoryEligible");
+            "baseFinancialType", "declaredFinancialType", "relationStatus", "meaningApplied", "categoryEligible",
+            "autoEstimated", "estimateReason", "meaningOrigin", "observed_direction");
     private final MoneyV4ReadService metrics;
     private final MoneyStatisticalAccountService statisticalAccounts;
     private final MoneyFinancialEngineService engine;
@@ -41,12 +44,14 @@ public class MoneyFinancialEngineOrbitController {
     public Object savingsBalance(@RequestParam(defaultValue="KRW") String currency) { return console.envelope(metrics.savingsBalance(currency)); }
 
     @GetMapping("/composition")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Object composition(@RequestParam java.time.LocalDate from, @RequestParam java.time.LocalDate to,
             @RequestParam(defaultValue="KRW") String currency, @RequestParam(required=false) String accountIds,
-            @RequestParam(required=false) java.time.Instant asOf) {
+            @RequestParam(required=false) java.time.Instant asOf,
+            @RequestParam(defaultValue="false") boolean excludeEstimated) {
         MoneyService.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=366,"조회 기간을 확인하세요.");
-        return console.envelope(Map.of("flows",metrics.summary(from,to,currency,accountIds),
-            "incomeComposition",metrics.incomeComposition(from,to,currency,accountIds),
+        return console.envelope(Map.of("flows",metrics.summary(from,to,currency,accountIds,excludeEstimated),
+            "incomeComposition",metrics.incomeComposition(from,to,currency,accountIds,excludeEstimated),
             "balances",statisticalAccounts.snapshot(to,currency,accountIds,asOf)));
     }
 

@@ -4,7 +4,8 @@ SELECT user_id, transaction_id, actor_id, request_id, version, declared_type, re
 FROM money_owner_financial_decisions
 UNION ALL
 SELECT t.user_id, t.id, NULL::uuid, NULL::uuid, NULL::bigint, inferred.declared_type,
-       CASE WHEN inferred.declared_type='LOAN_PAYMENT' THEN 'LOAN_SPLIT_PENDING' ELSE 'SAVINGS_ROUTE_PENDING' END,
+       CASE inferred.declared_type WHEN 'LOAN_PAYMENT' THEN 'LOAN_SPLIT_PENDING'
+            WHEN 'LOAN_RECEIPT' THEN 'LOAN_LINK_PENDING' ELSE 'SAVINGS_ROUTE_PENDING' END,
        NULL::uuid
 FROM money_transactions t
 JOIN LATERAL (
@@ -12,7 +13,7 @@ JOIN LATERAL (
     FROM money_meaning_audit a
     WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_RELATION_ESTIMATE'
       AND a.next_value->>'version'=t.version::text AND a.next_value->>'inferredRelation'='true'
-      AND a.next_value->>'reason' IN ('SAVINGS','SAVINGS_WITHDRAWAL','LOAN_PAYMENT')
+      AND a.next_value->>'reason' IN ('SAVINGS','SAVINGS_WITHDRAWAL','LOAN_PAYMENT','LOAN_RECEIPT')
       AND NOT EXISTS (SELECT 1 FROM money_meaning_audit u
         WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id AND u.action='INTEGRITY_UNDO'
           AND u.next_value->>'changeId'=a.next_value->>'changeId')

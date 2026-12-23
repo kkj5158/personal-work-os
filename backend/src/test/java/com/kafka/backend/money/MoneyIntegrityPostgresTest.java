@@ -3,6 +3,7 @@ package com.kafka.backend.money;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import java.sql.Timestamp;
 import tools.jackson.databind.json.JsonMapper;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -46,6 +47,76 @@ class MoneyIntegrityPostgresTest {
 
     private MoneyIntegrityService.Change policy(boolean enabled,long version) {
         return new MoneyIntegrityService.Change(enabled,true,true,true,FROM,version);
+    }
+
+    private UUID nativeStatement(MoneyUnifiedBookkeepingPostgresTest.Env e,UUID owner,UUID account,int rows) {
+        UUID upload=UUID.randomUUID(),statement=UUID.randomUUID();
+        e.db().update("""
+            insert into money_statement_uploads(id,user_id,account_id,provider,format,expected_hash,byte_length,expires_at)
+            values(?,?,?,'KAKAO','NATIVE_JSON',?,16,now()+interval '1 hour')
+            """,upload,owner,account,"c".repeat(64));
+        e.db().update("""
+            insert into money_bank_statements(id,user_id,account_id,upload_id,fingerprint,normalized_fingerprint,provider,
+              currency,verification,date_from,date_to,row_count,outflow,inflow,opening_balance,final_balance,original_source_hash)
+            values(?,?,?,?,?,?,'KAKAO','KRW','OWNER_ATTESTED_NATIVE_REPLAY','2026-09-01','2026-10-01',?,0,2000,0,2000,?)
+            """,statement,owner,account,upload,UUID.randomUUID().toString(),"d".repeat(64),rows,"e".repeat(64));
+        return statement;
+    }
+
+    private UUID bankCredit(MoneyUnifiedBookkeepingPostgresTest.Env e,UUID owner,UUID account,UUID statement,
+            int order,Instant at,int amount,int balance) {
+        UUID id=UUID.randomUUID();
+        e.db().update("""
+            insert into money_statement_rows(id,user_id,statement_id,account_id,row_number,source_page,occurred_at,
+            direction,amount,balance_after,description,cash_key,bank_row_hash,time_precision)
+            values(?,?,?,?,?,1,?,'IN',?,?,'합성 은행 원문',?,?,'SECOND')
+            """,id,owner,statement,account,order,Timestamp.from(at),amount,balance,id.toString(),
+            (order==1?"a":"b").repeat(64));
+        return id;
+    }
+
+    @Test void verifiedStatementTailPostsOnceAndKeepsItsBankEvidence() {
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var account=account(e.money(),"9842");
+            var statement=nativeStatement(e,owner,account.id(),2);
+            var first=bankCredit(e,owner,account.id(),statement,2,AT,900,900);
+            var next=bankCredit(e,owner,account.id(),statement,1,AT.plusSeconds(150),1100,2000);
+            e.money().recordStatementCash(first);
+            var sut=service(e,owner);
+            sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,0L,true));
+            assertThat(sut.inspectNow()).containsEntry("statementRowsAppended",1);
+            assertThat(sut.inspectNow()).containsEntry("statementRowsAppended",0);
+            assertThat(e.db().queryForObject("select count(*) from money_reconciliation_changes where user_id=? and row_id=? and action='REGISTER_CASH'",
+                    Integer.class,owner,next)).isEqualTo(1);
+            assertThat(e.product().balance(account.id()).amount()).isEqualByComparingTo("2000");
+        });
+    }
+
+    @Test void exactAnnotatedDisbursementIsNeverOrdinaryIncomeOrAnInventedLoan() {
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var account=account(e.money(),"9842");
+            var fact=admit(e.money(),account,false,990,"합성 참조",AT,false,"합성 참조","입출금통장(9842)");
+            var statement=nativeStatement(e,owner,account.id(),1);
+            var row=bankCredit(e,owner,account.id(),statement,1,AT.plusSeconds(2),990,990);
+            var sut=service(e,owner);
+            var policy=sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,0L,true));
+            var command=new MoneyIntegrityService.AnnotateBank(UUID.randomUUID(),policy.version(),
+                    List.of(new MoneyIntegrityService.BankAnnotation(row,"a".repeat(64),"e".repeat(64),"LOAN_RECEIPT")));
+            assertThat(sut.annotateBank(command)).containsEntry("status","APPLIED");
+            assertThat(sut.annotateBank(command)).containsEntry("status","APPLIED");
+            var run=sut.inspectNow();
+            assertThat(run).containsEntry("applied",1);
+            assertThat(new MoneyOwnerFinancialDecision(e.db(),owner).fact(fact.id(),false))
+                    .containsEntry("display_type","LOAN_RECEIPT").containsEntry("relationStatus","LOAN_LINK_PENDING")
+                    .containsEntry("loan_id",null);
+            assertThat(e.money().transaction(fact.id()).sources()).isEqualTo(fact.sources());
+            assertThat(e.money().transaction(fact.id()).type()).isEqualTo(TransactionType.INCOME);
+            assertThat(sut.undo((UUID)run.get("id"),true,new MoneyIntegrityService.Undo(UUID.randomUUID())))
+                    .containsEntry("status","APPLIED");
+            assertThat(sut.inspectNow()).containsEntry("applied",0);
+        });
     }
 
     @Test void ownerOptInQueueUndoAndPausePreserveCashAndDoNotReplayUndoneEvidence(){

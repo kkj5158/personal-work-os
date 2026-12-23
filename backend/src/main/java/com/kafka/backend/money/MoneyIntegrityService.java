@@ -30,6 +30,7 @@ public class MoneyIntegrityService {
           and (t.meaning_state='UNRESOLVED' and t.type in ('INCOME','EXPENSE')
                or ? and t.meaning_state='CONFIRMED' and
                    (t.type in ('INCOME','EXPENSE') and t.category_id is null or t.type='REFUND' and t.refund_of is null
+                    or t.type='INCOME' and t.counterparty_text ~ '긴급출금|적금[[:space:]]*해지|세이프박스[[:space:]]*출금'
                     or t.type='INCOME' and t.refund_of is null and exists(select 1 from money_owner_financial_decisions d
                           where d.user_id=t.user_id and d.transaction_id=t.id and d.declared_type='REFUND')))
           and not t.excluded and t.merged_into is null
@@ -59,6 +60,8 @@ public class MoneyIntegrityService {
         public Trial(LocalDate from,Boolean confirm,Boolean direction,Boolean transfers) {this(from,confirm,direction,transfers,false);}
     }
     public record Undo(UUID requestId) {}
+    public record BankAnnotation(UUID rowId,String rowHash,String originalHash,String kind) {}
+    public record AnnotateBank(UUID requestId,Long policyVersion,List<BankAnnotation> rows) {}
     private record Plan(String action,String reason,UUID proofRef,String fingerprint,UUID related) {
         static Plan review(String reason) { return new Plan(null,reason,null,null,null); }
     }
@@ -178,8 +181,53 @@ public class MoneyIntegrityService {
             lock(owner);
             var p=policy(owner);
             require(p.enabled(),"자동 처리 정책이 일시정지 또는 미설정 상태입니다.");
+            int appended=appendStatements(owner,p);
             enqueue(owner,p,true);
-            return run(owner,p,"OWNER_SCAN");
+            var result=new LinkedHashMap<>(run(owner,p,"OWNER_SCAN"));
+            result.put("statementRowsAppended",appended);
+            return result;
+        });
+    }
+
+    public Map<String,Object> annotateBank(AnnotateBank input) {
+        require(input!=null&&input.requestId()!=null&&input.policyVersion()!=null&&input.rows()!=null
+                && !input.rows().isEmpty()&&input.rows().size()<=BATCH,"원본 행과 실행 버전을 확인하세요.");
+        UUID owner=owner();
+        return commands.execute(owner,input.requestId(),"MONEY_INTEGRITY_BANK_ANNOTATION",input,()->{
+            var current=policy(owner);
+            require(current.enabled()&&current.estimate(),"자동 추정 정책을 확인하세요.");
+            MoneyMeaningService.version(current.version(),input.policyVersion());
+            var distinct=new HashSet<UUID>();
+            int imported=0;
+            for(var row:input.rows()){
+                require(row!=null&&row.rowId()!=null&&distinct.add(row.rowId())
+                        && Set.of("LOAN_RECEIPT","SAVINGS_WITHDRAWAL","PAYROLL").contains(Objects.toString(row.kind(),""))
+                        && row.rowHash()!=null&&row.originalHash()!=null,"유효한 원본 행 해석을 확인하세요.");
+                require(Boolean.TRUE.equals(db.queryForObject("""
+                    select exists(select 1 from money_statement_rows r join money_bank_statements s
+                      on s.user_id=r.user_id and s.id=r.statement_id and s.account_id=r.account_id
+                      where r.user_id=? and r.id=? and r.direction='IN' and r.amount>0
+                        and r.bank_row_hash=? and s.original_source_hash=?
+                        and s.verification='OWNER_ATTESTED_NATIVE_REPLAY')
+                    """,Boolean.class,owner,row.rowId(),row.rowHash(),row.originalHash())),"검증된 동일 원본 행이 필요합니다.");
+                imported+=db.update("""
+                    insert into money_integrity_bank_annotations(user_id,row_id,kind,request_id,policy_version)
+                      values(?,?,?,?,?) on conflict(user_id,row_id) do nothing
+                    """,owner,row.rowId(),row.kind(),input.requestId(),current.version());
+                require(row.kind().equals(db.queryForObject("select kind from money_integrity_bank_annotations where user_id=? and row_id=?",
+                        String.class,owner,row.rowId())),"동일 원본 행에 다른 해석이 기록돼 있습니다.");
+                db.update("""
+                    insert into money_integrity_work(user_id,transaction_id)
+                    select t.user_id,t.id from money_statement_rows r join money_transactions t on t.user_id=r.user_id
+                      and t.to_account_id=r.account_id and t.amount=r.amount and t.currency='KRW'
+                      and t.occurred_at between r.occurred_at-interval '59 seconds' and r.occurred_at+interval '59 seconds'
+                      and t.type='INCOME' and not t.excluded and t.merged_into is null
+                    where r.user_id=? and r.id=? and t.occurred_at>=?
+                    on conflict(user_id,transaction_id) do update set status='READY',due_at=now(),attempts=0,updated_at=now()
+                      where money_integrity_work.status<>'UNDONE'
+                    """,owner,row.rowId(),start(current.fromDate()));
+            }
+            return Map.of("annotated",imported,"cashDelta",BigDecimal.ZERO);
         });
     }
 
@@ -188,6 +236,7 @@ public class MoneyIntegrityService {
         UUID owner=owner();
         return commands.execute(owner,input.requestId(),"MONEY_INTEGRITY_TRACKING_UNDO",List.of("TRACKING_ESTIMATES"),()->{
             int undone=db.update("update money_integrity_tracking_estimates set undone_at=now() where user_id=? and undone_at is null",owner);
+            undone+=db.update("update money_integrity_membership_estimates set undone_at=now() where user_id=? and undone_at is null",owner);
             return Map.of("undone",undone,"cashDelta",BigDecimal.ZERO);
         });
     }
@@ -198,11 +247,17 @@ public class MoneyIntegrityService {
                 if(!tryLock(owner))return;
                 var p=policy(owner);
                 if(p.enabled()){
+                    appendStatements(owner,p);
                     enqueue(owner,p,daily);
                     run(owner,p,daily?"DAILY":"INCREMENTAL");
                 }
             });
         }
+    }
+
+    private int appendStatements(UUID owner,Policy p) {
+        return p.estimate()?MoneyStatementAutoAdmission.append(db,json,new MoneyService(db,()->owner,json),
+                owner,start(p.fromDate()).toInstant(),BATCH):0;
     }
 
     void processDue() {
@@ -299,6 +354,13 @@ public class MoneyIntegrityService {
         if(fact.excluded()||fact.mergedInto()!=null||!fact.currency().equals("KRW")
                 ||fact.occurredAt().isBefore(start(p.fromDate()).toInstant())||fact.occurredAt().isAfter(Instant.now()))
             return Plan.review("OUTSIDE_SCOPE");
+        var activeAccount=accounts.stream().filter(a->a.id().equals(account)&&!a.archived()).findFirst().orElse(null);
+        if(p.estimate()&&direction==Direction.IN&&activeAccount!=null&&!fact.manual()
+                && !estimation.existingRelation(id)&&!MoneyFinancialEvidence.ownerProtected(db,owner,id)) {
+            var bankRelation=estimation.statementCreditRelation(fact,activeAccount);
+            if(bankRelation!=null)return new Plan("RELATION_ESTIMATE",bankRelation.kind(),bankRelation.row(),
+                    commands.fingerprint(List.of("STATEMENT_CREDIT_RELATION",bankRelation,cash(fact))),id);
+        }
         boolean declaredRefund=p.estimate()&&fact.toAccountId()!=null&&fact.refundOf()==null&&estimation.declaredRefund(id);
         if(p.estimate()&&fact.refundOf()==null&&fact.toAccountId()!=null
                 && (declaredRefund||fact.type()==TransactionType.REFUND||direction==Direction.IN&&estimation.refundHint(fact))){
@@ -316,6 +378,14 @@ public class MoneyIntegrityService {
             UUID category=estimation.category(fact,false);
             if(category!=null)return new Plan("CATEGORY","CATEGORY_REFERENCE_OR_FALLBACK",category,
                    commands.fingerprint(List.of("CATEGORY",cash(fact),category)),category);
+            if(direction==Direction.IN&&activeAccount!=null&&!fact.manual()&&fact.categoryId()==null
+                    && !estimation.existingRelation(id)&&!estimation.estimatedIncome(id)&&!estimation.reserved(fact)
+                    && !MoneyFinancialEvidence.ownerProtected(db,owner,id)
+                    && MoneyFinancialEvidence.reviewConflict(db,owner,fact)==null
+                    && MoneyFinancialEvidence.transfer(db,owner,money,fact,accounts)==null
+                    && (estimation.cashBacked(fact,direction)||MoneyFinancialEvidence.primaryAttempt(money,fact)!=null))
+                return new Plan("ESTIMATE","OBSERVED_EXTERNAL_RECEIPT",id,
+                        commands.fingerprint(List.of("INCOME_ESTIMATE",cash(fact))),null);
             return Plan.review("OUTSIDE_SCOPE");
         }
         if(!"UNRESOLVED".equals(fact.meaningState())||direction==null||fact.manual()
@@ -324,7 +394,6 @@ public class MoneyIntegrityService {
         String ownerRelation=p.estimate()?estimation.ownerRelation(id,direction):null;
         if(ownerRelation!=null)return new Plan("RELATION_ESTIMATE",ownerRelation,id,
                 commands.fingerprint(List.of("RELATION_ESTIMATE",ownerRelation,cash(fact))),null);
-        var activeAccount=accounts.stream().filter(a->a.id().equals(account)&&!a.archived()).findFirst().orElse(null);
         if(activeAccount==null||MoneyFinancialEvidence.ownerProtected(db,owner,id))
             return Plan.review("OWNER_OR_ACCOUNT_PROTECTED");
         String conflict=MoneyFinancialEvidence.reviewConflict(db,owner,fact);
@@ -422,7 +491,8 @@ public class MoneyIntegrityService {
         var before=state(owner,id);
         var cash=cash(fact);
         boolean categoryOnly="CATEGORY".equals(plan.action());
-        boolean estimate="ESTIMATE".equals(plan.action());
+        boolean displayedIncome="ESTIMATE".equals(plan.action())&&"OBSERVED_EXTERNAL_RECEIPT".equals(plan.reason());
+        boolean estimate="ESTIMATE".equals(plan.action())||displayedIncome;
         boolean refund="REFUND_LINK".equals(plan.action());
         boolean refundEstimate="REFUND_ESTIMATE".equals(plan.action());
         boolean relationEstimate="RELATION_ESTIMATE".equals(plan.action());
@@ -447,12 +517,13 @@ public class MoneyIntegrityService {
             updated=db.update("""
                 update money_transactions set version=version+1,meaning_state=?,
                     observed_direction=case when ? then observed_direction else type end
-                 where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'
+                 where user_id=? and id=? and version=? and meaning_state=?
                   and not excluded and merged_into is null
-                """,confirm?"CONFIRMED":"UNRESOLVED",confirm&&!estimate,owner,id,before.version());
+                """,confirm?"CONFIRMED":"UNRESOLVED",confirm&&!estimate,owner,id,before.version(),
+                displayedIncome||relationEstimate&&"CONFIRMED".equals(before.meaning())?"CONFIRMED":"UNRESOLVED");
         }
         if(updated!=1)throw new OptimisticLockConflictException("자동 처리 중 거래가 변경되었습니다.");
-        if(confirm&&!relationEstimate){
+        if(confirm&&!relationEstimate&&!displayedIncome){
             money.applyConfirmedBookkeepingRules(id);
             if(estimate){
                 UUID category=new MoneyIntegrityEstimation(db,owner).category(money.transaction(id),true);
