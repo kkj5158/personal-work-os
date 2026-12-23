@@ -48,7 +48,31 @@ export default function AttentionPage(){
    if(!changedOwner&&(holds.current.size||drag.current||working.current)){setIncoming(next);}else{install(next);setIncoming(null);}
   }catch(e){if(request<applied.current||key!==filterKey.current)return;tag.current=undefined;if(e instanceof ApiError&&e.status===409){setError('목록 변경을 감지했습니다. 다음 조회 때 자동으로 갱신합니다.');}else setOffline(true);}
  },[filters,install]);
- useEffect(()=>{void refresh();const timer=setInterval(()=>{if(!document.hidden)void refresh();},4000),focus=()=>void refresh();window.addEventListener('focus',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',focus);};},[refresh]);
+ useEffect(()=>{
+  let running=false,disposed=false,wakePending=false;
+  const poll=async(wake=false)=>{
+   if(disposed||document.hidden)return;
+   if(running){wakePending ||= wake;return;}
+   running=true;
+   try{await refresh();}
+   finally{
+    running=false;
+    if(wakePending){wakePending=false;void poll();}
+   }
+  };
+  const wake=()=>void poll(true);
+  // Conditional reads only while visible. Never overlap slow paginated reads.
+  void poll();
+  const timer=setInterval(()=>void poll(),2000);
+  window.addEventListener('focus',wake);
+  document.addEventListener('visibilitychange',wake);
+  return()=>{
+   disposed=true;
+   clearInterval(timer);
+   window.removeEventListener('focus',wake);
+   document.removeEventListener('visibilitychange',wake);
+  };
+ },[refresh]);
  const accept=useCallback((result:AttentionMutation)=>{const old=current.current;if(!old||!result.item)return;const item=result.item;const next={...old,queueRevision:Math.max(old.queueRevision,result.queueRevision),items:old.items.map(value=>value.id===item.id&&value.revision<=item.revision?{...item,goal:value.goal,content:value.content??item.content}:value)};install(next);setIncoming(value=>value&&value.queueRevision>result.queueRevision?value:null);setEdit(value=>value?.id===item.id&&value.revision<=item.revision?{...item,goal:value.goal,content:value.content??item.content}:value);tag.current=undefined;},[install]);
  async function mutate(work:()=>Promise<AttentionMutation>){if(working.current||offline)return null;working.current=true;setBusy(true);setError('');try{const result=await work();accept(result);return result;}catch(e){setError(e instanceof ApiError&&e.status===409?'다른 곳에서 바뀌었습니다. 입력 내용은 유지됩니다. 최신 항목을 확인해 주세요.':'저장하지 못했습니다. 입력 내용은 유지됩니다.');if(e instanceof ApiError&&e.details.latest)setEdit(value=>value?.id===(e.details.latest as AttentionItem).id?e.details.latest as AttentionItem:value);return null;}finally{working.current=false;setBusy(false);tag.current=undefined;void refresh(true);}}
  const transition=useCallback(async(item:AttentionItem,group:AttentionGroup,replay?:{body:object;conflict:boolean})=>{
