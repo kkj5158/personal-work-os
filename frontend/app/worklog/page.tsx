@@ -12,15 +12,11 @@ import { listCategories } from "@/lib/api/categories";
 import { listStartTimeCriteria } from "@/lib/api/startTimeCriteria";
 import { getLeaveMonthSummary } from "@/lib/api/leaveAllowances";
 import { listWorkChartReferenceLines } from "@/lib/api/workChartReferenceLines";
-import type { LeaveMonthSummaryDto, WorkChartReferenceLineDto } from "@/lib/api/types";
+import type { LeaveMonthSummaryDto, WorkChartReferenceLineDto, WorkRecordReadDto } from "@/lib/api/types";
 import {
-  clearClockTimes as clearClockTimesApi,
-  clockIn as clockInApi,
-  clockOut as clockOutApi,
-  correctAbsence,
   getWorkRecord,
   listWorkRecords,
-  upsertWorkRecord,
+  subscribeWorkRecords,
 } from "@/lib/api/workRecords";
 import type { ActivityCategory } from "@/lib/api/types";
 import { WorkLogToolbar, type PeriodUnit } from "./WorkLogToolbar";
@@ -56,8 +52,9 @@ import {
   type WorkTimeDraftEntry,
   type WorkTimeRowErrors,
 } from "./workTimeEntry";
-import { buildDraftRecord, isDraftRecord, mapCriterionFromDto, mapWorkRecordFromDto, mapWorkRecordToInput, toApiDateKey } from "./mapping";
+import { buildDraftRecord, isDraftRecord, mapCriterionFromDto, mapWorkRecordFromDto, toApiDateKey } from "./mapping";
 import type { AppliedStartTime, StartTimeCriterion } from "./startTimeCriterion";
+import { canChangeTodayClock, isStillToday, saveClockAction, saveWorkRecord, type ClockAction } from "./workRecordActions";
 
 // Local calendar-month arithmetic (no date library, no UTC conversion —
 // matches the style already used throughout lib/date.ts).
@@ -94,7 +91,7 @@ type WorkLogModalState =
   // (no draft) status change — see attendanceTransition.ts. Nothing is sent
   // to the server until the user explicitly confirms.
   | { type: "todayStatusConfirm"; status: AttendanceStatus }
-  | { type: "clockInCancelConfirm" }
+  | { type: "clockInCancelConfirm"; record: WorkLogRecord }
   | { type: "clockInCancelBlocked" }
   | { type: "dailyDiscardConfirm" };
 
@@ -177,19 +174,33 @@ export default function WorkLogPage() {
   }, [setDailyDate, setPeriodUnit]);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [workReadRevision, setWorkReadRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => {
+      workRecordRangeRequestsRef.current.clear();
+      setWorkReadRevision(value => value + 1);
+    };
+    const unsubscribe = subscribeWorkRecords(refresh);
+    const visible = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, []);
 
   // Multiple sections intentionally own different WorkRecord datasets, but
   // some of their ranges are exactly equal on the current week/month. Share
   // only an identical in-flight request; once it settles, later refreshes
   // remain independent and preserve each section's existing lifecycle.
-  const workRecordRangeRequestsRef = useRef(new Map<string, ReturnType<typeof listWorkRecords>>());
+  const workRecordRangeRequestsRef = useRef(new Map<string, Promise<WorkRecordReadDto[]>>());
 
   function listWorkRecordsDeduplicated(from: string, to: string) {
     const key = `${from}|${to}`;
     const existing = workRecordRangeRequestsRef.current.get(key);
     if (existing) return existing;
 
-    const request = listWorkRecords(from, to);
+    const request = listWorkRecords(from, to, true);
     workRecordRangeRequestsRef.current.set(key, request);
     const clearRequest = () => {
       if (workRecordRangeRequestsRef.current.get(key) === request) {
@@ -260,7 +271,7 @@ export default function WorkLogPage() {
   // rollover means "today" is a genuinely different record, so it must be
   // re-fetched, not just relabeled.
   async function reloadTodayRecord() {
-    const dto = await getWorkRecord(toClockDateKey(now));
+    const dto = await getWorkRecord(toClockDateKey(now), true);
     setTodayRecord(dto ? mapWorkRecordFromDto(dto, now) : buildDraftRecord(now));
   }
 
@@ -310,7 +321,7 @@ export default function WorkLogPage() {
       await Promise.resolve();
       await reloadWeekRecords(weekStart);
     })();
-  }, [weekStart]);
+  }, [weekStart, workReadRevision]);
 
   // --- Monthly table records ---
   async function reloadMonthRecords(anchor: Date) {
@@ -332,7 +343,7 @@ export default function WorkLogPage() {
       await Promise.resolve();
       await reloadMonthRecords(monthAnchor);
     })();
-  }, [monthAnchor]);
+  }, [monthAnchor, workReadRevision]);
 
   // --- Donut dataset: always the real current month, independent of
   // monthAnchor navigation. Keyed on `now` so a rollover that crosses a
@@ -370,7 +381,7 @@ export default function WorkLogPage() {
   async function reloadDailyRecord(date: Date) {
     setDailyRecordLoading(true);
     try {
-      const dto = await getWorkRecord(toClockDateKey(date));
+      const dto = await getWorkRecord(toClockDateKey(date), true);
       const mapped = dto ? mapWorkRecordFromDto(dto, date) : null;
       setDailyRecord(mapped);
       setDailyDraftEntries((mapped?.workTimeEntries ?? []).map((entry) => toWorkTimeDraftEntry(entry, formatHoursMinutes, categories)));
@@ -503,7 +514,7 @@ export default function WorkLogPage() {
     const date = conflictDate;
     setConflictLoading(true); setConflictError("");
     try {
-      const dto = await getWorkRecord(toClockDateKey(date));
+      const dto = await getWorkRecord(toClockDateKey(date), true);
       const mapped = dto ? mapWorkRecordFromDto(dto, date) : buildDraftRecord(date);
       applyRecordEverywhere(mapped);
       if (todayRecord && isSameDay(date, todayRecord.date)) setTodayDraft({ score: mapped.score, memo: mapped.memo });
@@ -541,12 +552,8 @@ export default function WorkLogPage() {
       supplementalWorkEntries: WorkLogRecord["supplementalWorkEntries"];
     },
   ): Promise<WorkLogRecord | null> {
-    const input = mapWorkRecordToInput({ ...next, location: baseline.location, version: baseline.version });
-    const dateKey = toClockDateKey(baseline.date);
     try {
-      const dto =
-        baseline.status === "결근" && !isDraftRecord(baseline) ? await correctAbsence(dateKey, input) : await upsertWorkRecord(dateKey, input);
-      const mapped = mapWorkRecordFromDto(dto, baseline.date);
+      const mapped = await saveWorkRecord(baseline, next);
       applyRecordEverywhere(mapped);
       setErrorBanner(null);
       return mapped;
@@ -872,32 +879,25 @@ export default function WorkLogPage() {
   const clockLockRef = useRef(false);
   const [clockActionPending, setClockActionPending] = useState(false);
 
-  async function handleClockIn() {
-    if (!todayRecord || clockLockRef.current || !isWorkdayStatus(todayRecord.status) || todayRecord.clockIn) return;
-    clockLockRef.current = true;
-    setClockActionPending(true);
-    try {
-      const dto = await clockInApi(toClockDateKey(todayRecord.date), { expectedVersion: todayRecord.version });
-      applyRecordEverywhere(mapWorkRecordFromDto(dto, todayRecord.date));
-      setErrorBanner(null);
-    } catch (error) {
-      handleMutationError(error, todayRecord.date);
-    } finally {
-      setClockActionPending(false);
-      clockLockRef.current = false;
+  async function handleClockAction(action: ClockAction, record = todayRecord) {
+    if (!record || clockLockRef.current || !canChangeTodayClock(record, action, startTimeCriteria)) return;
+    if (!isStillToday(record)) {
+      setNow(seoulToday());
+      setErrorBanner("서울 날짜가 바뀌었습니다. 오늘 근무 기록을 확인해 주세요.");
+      return;
     }
-  }
-
-  async function handleClockOut() {
-    if (!todayRecord || clockLockRef.current || !isWorkdayStatus(todayRecord.status) || !todayRecord.clockIn || todayRecord.clockOut) return;
     clockLockRef.current = true;
     setClockActionPending(true);
     try {
-      const dto = await clockOutApi(toClockDateKey(todayRecord.date), { expectedVersion: todayRecord.version });
-      applyRecordEverywhere(mapWorkRecordFromDto(dto, todayRecord.date));
+      applyRecordEverywhere(await saveClockAction(record, action));
       setErrorBanner(null);
     } catch (error) {
-      handleMutationError(error, todayRecord.date);
+      if (!(error instanceof ApiError) || error.status >= 500) {
+        setConflictDate(record.date);
+        setConflictError("");
+      } else {
+        handleMutationError(error, record.date);
+      }
     } finally {
       setClockActionPending(false);
       clockLockRef.current = false;
@@ -910,24 +910,14 @@ export default function WorkLogPage() {
       setModalState({ type: "clockInCancelBlocked" });
       return;
     }
-    setModalState({ type: "clockInCancelConfirm" });
+    setModalState({ type: "clockInCancelConfirm", record: todayRecord });
   }
 
   async function handleClockInCancelConfirm() {
-    if (clockLockRef.current || !todayRecord) return;
-    clockLockRef.current = true;
-    setClockActionPending(true);
-    try {
-      const dto = await clearClockTimesApi(toClockDateKey(todayRecord.date), { expectedVersion: todayRecord.version });
-      applyRecordEverywhere(mapWorkRecordFromDto(dto, todayRecord.date));
-      setErrorBanner(null);
-    } catch (error) {
-      handleMutationError(error, todayRecord.date);
-    } finally {
-      setClockActionPending(false);
-      clockLockRef.current = false;
-      setModalState({ type: "none" });
-    }
+    if (clockLockRef.current || modalState.type !== "clockInCancelConfirm") return;
+    const { record } = modalState;
+    setModalState({ type: "none" });
+    await handleClockAction("cancel", record);
   }
 
   // Shared wrapper for every "immediate" (no separate Save step) today-panel
@@ -1053,7 +1043,7 @@ export default function WorkLogPage() {
           <div className="border-t border-border-default" />
           <div className="grid grid-cols-1 items-start gap-6 min-[1400px]:grid-cols-[38%_1fr]">
             <div className="flex flex-col gap-4">
-              <MonthlyAttendanceDonut records={monthRecords} monthAnchor={now} referenceDate={now} />
+              <MonthlyAttendanceDonut records={monthRecords.filter(record => !isDraftRecord(record))} monthAnchor={now} referenceDate={now} />
               <div className="flex items-center justify-between rounded-md border border-border-default bg-surface-default px-4 py-3 text-sm">
                 <span className="text-xs font-medium text-fg-muted">이번 달 연차</span>
                 {leaveSummary ? (
@@ -1078,8 +1068,8 @@ export default function WorkLogPage() {
                 location={todayRecord.location}
                 clockIn={todayRecord.clockIn}
                 clockOut={todayRecord.clockOut}
-                onClockIn={handleClockIn}
-                onClockOut={handleClockOut}
+                onClockIn={() => void handleClockAction("in")}
+                onClockOut={() => void handleClockAction("out")}
                 onClockInCancelRequest={handleClockInCancelRequest}
                 onClockInEdit={handleTodayClockInEdit}
                 onClockOutEdit={handleTodayClockOutEdit}

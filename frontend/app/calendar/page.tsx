@@ -1,4 +1,5 @@
 "use client";
+import { notifyWorkRecordsChanged } from "@/lib/api/workRecords";
 import { apiClient } from "@/lib/api/client";
 import { pasteOverlapCount } from "./clipboard";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -106,7 +107,11 @@ function CalendarWorkspace() {
     if(toastTimer.current) clearTimeout(toastTimer.current);
     setToast(next);toastTimer.current=setTimeout(()=>setToast(null),8000);
   },[]);
-  const editor=useCalendarEditor(refresh,notify);
+  const refreshAfterWrite=useCallback(async()=>{
+    notifyWorkRecordsChanged();
+    await refresh();
+  },[refresh]);
+  const editor=useCalendarEditor(refreshAfterWrite,notify);
   const groups=useVisualGroups(from,to,notify);
   const writes=useCalendarWriteQueue();
   const {leave:leaveEditor}=editor,{leave:leaveGroups}=groups,{flush:flushWrites}=writes;
@@ -181,7 +186,7 @@ function CalendarWorkspace() {
       } catch { legacyImport.current=false; }
     })();
   },[categoriesReady,prefs,categories]);
-  const clipboard=useCalendarClipboard({leave,run:writes.run,refresh:async()=>{await Promise.all([refresh(),groups.refresh()]);},notify,ordered:[...range.planBlocks.map(b=>({kind:"PLAN" as const,id:b.id,at:b.startAt})),...range.actualBlocks.map(b=>({kind:"ACTUAL" as const,id:b.sourceId,sourceType:b.sourceType,at:b.startAt})),...range.unscheduledActual.map(b=>({kind:"ACTUAL" as const,id:b.sourceId,sourceType:b.sourceType,at:`${b.date}T23:59:59`})),...(range.unscheduledPlans ?? []).map(b=>({kind:"PLAN" as const,id:b.id,at:`${b.date}T23:59:59`}))].sort((a,b)=>a.at.localeCompare(b.at)),collisions:items=>pasteOverlapCount(items,[...range.planBlocks,...range.actualBlocks]),disabled:reflection || editor.guard || groups.guard});
+  const clipboard=useCalendarClipboard({leave,run:writes.run,refresh:async()=>{await Promise.all([refreshAfterWrite(),groups.refresh()]);},notify,ordered:[...range.planBlocks.map(b=>({kind:"PLAN" as const,id:b.id,at:b.startAt})),...range.actualBlocks.map(b=>({kind:"ACTUAL" as const,id:b.sourceId,sourceType:b.sourceType,at:b.startAt})),...range.unscheduledActual.map(b=>({kind:"ACTUAL" as const,id:b.sourceId,sourceType:b.sourceType,at:`${b.date}T23:59:59`})),...(range.unscheduledPlans ?? []).map(b=>({kind:"PLAN" as const,id:b.id,at:`${b.date}T23:59:59`}))].sort((a,b)=>a.at.localeCompare(b.at)),collisions:items=>pasteOverlapCount(items,[...range.planBlocks,...range.actualBlocks]),disabled:reflection || editor.guard || groups.guard});
   const blockRef=(block:GridBlock):CalendarRef=>({kind:block.sourceType ? "ACTUAL" : "PLAN",id:block.id,sourceType:block.sourceType});
   const unscheduledRef=(item:CalendarUnscheduledActualDto):CalendarRef=>({kind:"ACTUAL",id:item.sourceId,sourceType:item.sourceType});
   function pasteTarget(date:string,minute?:number){void leave(()=>{clipboard.clear();clipboard.setTarget({date,minute});});}

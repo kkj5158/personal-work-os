@@ -395,3 +395,17 @@ applies unchanged.
 The real Work Log frontend (`feature/worklog-mvp-integration`) consumes
 this API — see `docs/project/work-log-roadmap.md` for the full list of
 what's connected. No known Work Log MVP gap remains deferred.
+
+### Web actual-work projection
+
+The Work Record and Work LOG screens opt in with `includeCalendarActuals=true` on the
+existing range and date reads. `calendarActuals` contains completed standalone
+WORK sources grouped by their original calendar date. Source type and ID identify
+each item. A date with standalone time and no attendance has null `id`, `status` and
+`version`. Reading it leaves attendance and the calendar source unchanged.
+
+Linked rows remain in their editable arrays. Their `actualPending` flag excludes
+scheduled time from actual-work totals until the interval ends. Calendar-only rows
+are edited through Calendar. They are never submitted as part of a work-record
+replacement. Clients that omit the query parameter retain the attendance-only
+shape and the missing-date 204 behavior.

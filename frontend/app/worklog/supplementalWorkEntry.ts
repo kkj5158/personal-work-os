@@ -14,6 +14,7 @@
 import type { ActivityCategory } from "@/lib/api/types";
 
 export interface SupplementalWorkEntry {
+  actualPending?: boolean;
   id: string;
   /** Same canonical shared ActivityCategory child id convention as
    *  WorkTimeEntry.categoryId — see workTimeEntry.ts. */

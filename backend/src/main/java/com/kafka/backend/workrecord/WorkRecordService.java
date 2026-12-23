@@ -309,7 +309,8 @@ public class WorkRecordService {
      */
     @Transactional
     public WorkRecord clockIn(LocalDate workDate, WorkRecordActionRequest action) {
-        requireToday(workDate, "Clock-in");
+        OffsetDateTime now = OffsetDateTime.now(AppTimeZone.ZONE);
+        requireToday(workDate, "Clock-in", now.toLocalDate());
         UUID userId = currentUserProvider.getCurrentUserId();
         WorkRecord record = findExistingOrThrow(userId, workDate);
         checkVersion(record, action.expectedVersion(), workDate);
@@ -320,18 +321,20 @@ public class WorkRecordService {
         if (record.getClockInAt() != null) {
             throw new InvalidRequestException("Already clocked in for this date");
         }
-        if (record.getAppliedCriterionId() == null) {
+        if (record.getAppliedCriterionId() == null || criterionRepository.findByIdAndUserId(record.getAppliedCriterionId(), userId)
+                .filter(StartTimeCriterion::isSelectableForNewUse).isEmpty()) {
             throw new InvalidRequestException("An active start-time criterion must be applied before clocking in");
         }
 
-        record.recordClockIn(OffsetDateTime.now(AppTimeZone.ZONE));
+        record.recordClockIn(now);
         return repository.save(record);
     }
 
     /** Server-timestamped clock-out for the current date. See {@link #clockIn}. */
     @Transactional
     public WorkRecord clockOut(LocalDate workDate, WorkRecordActionRequest action) {
-        requireToday(workDate, "Clock-out");
+        OffsetDateTime now = OffsetDateTime.now(AppTimeZone.ZONE);
+        requireToday(workDate, "Clock-out", now.toLocalDate());
         UUID userId = currentUserProvider.getCurrentUserId();
         WorkRecord record = findExistingOrThrow(userId, workDate);
         checkVersion(record, action.expectedVersion(), workDate);
@@ -346,7 +349,10 @@ public class WorkRecordService {
             throw new InvalidRequestException("Already clocked out for this date");
         }
 
-        OffsetDateTime now = OffsetDateTime.now(AppTimeZone.ZONE);
+        if (now.isBefore(record.getClockInAt())) {
+            throw new InvalidRequestException("Clock-out cannot precede the recorded clock-in");
+        }
+        validateClockCombination(toComparableMinute(record.getClockInAt()).toLocalTime(), toComparableMinute(now).toLocalTime());
         int basicWorkMinutes = (int) Duration.between(record.getClockInAt(), now).toMinutes();
         record.recordClockOut(now, basicWorkMinutes);
         return repository.save(record);
@@ -392,8 +398,8 @@ public class WorkRecordService {
         }
     }
 
-    private void requireToday(LocalDate workDate, String action) {
-        if (!workDate.equals(LocalDate.now(AppTimeZone.ZONE))) {
+    private void requireToday(LocalDate workDate, String action, LocalDate today) {
+        if (!workDate.equals(today)) {
             throw new InvalidRequestException(action + " is only allowed for the current date");
         }
     }
