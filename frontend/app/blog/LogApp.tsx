@@ -2,6 +2,7 @@
 import { ApiError } from "@/lib/api/client";
 import { MAX_LOG_TEXT, nextPartDisabled, submittedParts } from "@/lib/log/threadParts";
 import { LogPhotoPicker } from "./LogPhotoPicker";
+import "./log-photo-picker.css";
 import { useLogScope, LogScopeContext } from "@/lib/log/scope";
 import { usePathname, useSearchParams } from "next/navigation";
 import { createPortal } from "react-dom";
@@ -401,12 +402,12 @@ function Timeline({
     return () => clearTimeout(timer);
   }, [draft.text, draft.images, draft.parts, saveDraft]);
   const guard = useCallback(async () => {
-    if (uploading || publishingRef.current || publishAttempt.current || threadPost) return false;
+    if (uploading || publishingRef.current || publishAttempt.current || threadPost || pickerOpen) return false;
     for (const save of editorGuards.current.values())
       if (!(await save())) return false;
     const ok = await saveDraft();
     return ok && !dirty.current;
-  }, [saveDraft, uploading, threadPost]);
+  }, [saveDraft, uploading, threadPost, pickerOpen]);
   useEffect(() => {
     register(guard);
     return () => register(null);
@@ -1025,7 +1026,6 @@ function Timeline({
                   </div>
                   {pickerOpen && (
                     <LogPhotoPicker
-                      key={owner + pid}
                       owner={owner}
                       queue={attachments}
                       onClose={() => setPickerOpen(false)}

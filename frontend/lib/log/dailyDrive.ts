@@ -17,6 +17,7 @@ const tokenEndpoint = "https://oauth2.googleapis.com/token";
 const validId = (id: string) => /^[\w-]{1,160}$/.test(id);
 const year = /^20\d\d$/;
 const week = /^20\d\d-W(?:0[1-9]|[1-4]\d|5[0-3])(?:\s*\(.*\))?$/;
+const weeksPerPage = 2;
 const encode = (data: unknown) =>
   Buffer.from(JSON.stringify(data)).toString("base64url");
 let cache: { email: string; access: string; until: number } | undefined;
@@ -75,6 +76,17 @@ export function fromDailyFile(file: Entry): LibraryItem | null {
   return { source: "daily", id: file.id, date, time };
 }
 
+export function dailyWeek(date: string) {
+  if (!/^20\d{2}-\d{2}-\d{2}$/.test(date)) return null;
+  const day = new Date(date + "T00:00:00Z");
+  if (!Number.isFinite(+day) || day.toISOString().slice(0, 10) !== date) return null;
+  // The ISO week belongs to the year of its Thursday.
+  day.setUTCDate(day.getUTCDate() + 4 - (day.getUTCDay() || 7));
+  const year = day.getUTCFullYear();
+  const week = Math.ceil(((+day - Date.UTC(year, 0, 1)) / 86400000 + 1) / 7);
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
 export async function openDailyDrive(
   root: string,
   credentials: string,
@@ -82,13 +94,14 @@ export async function openDailyDrive(
 ) {
   if (!validId(root)) throw Error("Invalid folder");
   const access = await accessToken(credentials);
-  async function read(url: string) {
+  async function read(url: string, allowMissing = false) {
     const res = await fetch(url, {
       headers: { Authorization: "Bearer " + access },
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
     });
+    if (allowMissing && res.status === 404) return res;
     if (!res.ok) {
       if (res.status === 401) cache = undefined;
       throw Error("Drive unavailable");
@@ -110,59 +123,73 @@ export async function openDailyDrive(
         q: query,
         pageSize: "1000",
         fields:
-          "nextPageToken,incompleteSearch,files(id,name,mimeType,trashed)",
+          "nextPageToken,incompleteSearch,files(id,name,mimeType,trashed,parents)",
       });
       for (;;) {
         const page = await (await read(endpoint + "?" + params)).json();
         if (page.incompleteSearch) throw Error("Incomplete Drive results");
-        results.push(...page.files);
+        results.push(...page.files.filter((entry: Entry) =>
+          entry.parents?.some((parent) => ids.includes(parent)),
+        ));
         if (!page.nextPageToken) break;
         params.set("pageToken", page.nextPageToken);
       }
     }
     return results;
   }
-  async function details(id: string): Promise<Entry> {
+  async function details(id: string): Promise<Entry | null> {
     if (!validId(id)) throw Error("Invalid id");
-    return (
-      await read(
+    const response = await read(
         endpoint +
           "/" +
           id +
           "?fields=id,name,mimeType,parents,size,trashed,thumbnailLink",
-      )
-    ).json();
+        true,
+    );
+    return response.status === 404 ? null : response.json();
   }
   return {
-    async list() {
+    async list(through = "", older = "") {
       const base = await details(root);
-      if (base.trashed || base.mimeType !== folder)
+      if (!base || base.trashed || base.mimeType !== folder)
         throw Error("Folder missing");
+      const latestWeek = through ? dailyWeek(through) : null;
       const years = (await children([root], folder)).filter((f) =>
-        year.test(f.name),
+        year.test(f.name) && (!latestWeek || f.name <= latestWeek.slice(0, 4)),
       );
+      const yearNames = new Map(years.map((entry) => [entry.id, entry.name]));
       const weeks = (
         await children(
           years.map((f) => f.id),
           folder,
         )
-      ).filter((f) => week.test(f.name));
+      ).filter((f) =>
+        week.test(f.name) &&
+        f.parents?.some((id) => yearNames.get(id) === f.name.slice(0, 4)) &&
+        (!latestWeek || f.name.slice(0, 8) <= latestWeek) &&
+        (!older || f.name.slice(0, 8) < older),
+      );
+      const orderedWeeks = [...new Set(weeks.map((f) => f.name.slice(0, 8)))].sort().reverse();
+      const pageWeeks = orderedWeeks.slice(0, weeksPerPage);
       const photos = await children(
-        weeks.map((f) => f.id),
+        weeks.filter((f) => pageWeeks.includes(f.name.slice(0, 8))).map((f) => f.id),
         "image/jpeg",
       );
-      return photos
-        .map(fromDailyFile)
-        .filter((item): item is LibraryItem => !!item);
+      return {
+        items: photos.map(fromDailyFile).filter((item): item is LibraryItem =>
+          !!item && (!through || item.date <= through),
+        ),
+        older: orderedWeeks.length > weeksPerPage ? pageWeeks.at(-1)! : null,
+      };
     },
     async image(id: string, small: boolean) {
       // Check membership on every file request, including when the user supplied an arbitrary ID.
       if (!validId(id)) return null;
       const file = await details(id);
-      if (!fromDailyFile(file) || !file.parents?.[0]) return null;
+      if (!file || !fromDailyFile(file) || !file.parents?.[0]) return null;
       const w = await details(file.parents[0]);
       if (
-        w.trashed ||
+        !w || w.trashed ||
         w.mimeType !== folder ||
         !week.test(w.name) ||
         !w.parents?.[0]
@@ -170,14 +197,14 @@ export async function openDailyDrive(
         return null;
       const y = await details(w.parents[0]);
       if (
-        y.trashed ||
+        !y || y.trashed ||
         y.mimeType !== folder ||
-        !year.test(y.name) ||
+        !year.test(y.name) || y.name !== w.name.slice(0, 4) ||
         y.parents?.[0] !== root
       )
         return null;
       const base = await details(root);
-      if (base.trashed || base.mimeType !== folder) return null;
+      if (!base || base.trashed || base.mimeType !== folder) return null;
       let url = endpoint + "/" + id + "?alt=media";
       if (small) {
         if (!file.thumbnailLink) return null;
@@ -190,7 +217,7 @@ export async function openDailyDrive(
         )
           return null;
         url = thumb.href;
-      } else if (!file.size || !(Number(file.size) <= 18 * 1024 * 1024))
+      } else if (!file.size || !(Number(file.size) > 0 && Number(file.size) <= 18 * 1024 * 1024))
         return null;
       const res = await read(url);
       const type = res.headers.get("content-type")?.split(";")[0];

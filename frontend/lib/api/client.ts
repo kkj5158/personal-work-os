@@ -28,7 +28,13 @@ async function authHeader(expectedOwner?: string): Promise<Record<string, string
   return session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {};
 }
 
-async function request<T>(path: string, init?: RequestInit, expectedOwner?: string, conditional = false): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  expectedOwner?: string,
+  conditional = false,
+  redirectOnUnauthorized = true,
+): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
@@ -45,7 +51,7 @@ async function request<T>(path: string, init?: RequestInit, expectedOwner?: stri
     return undefined as T;
   }
 
-  if (response.status === 401 && isAuthRequired() && typeof window !== "undefined") {
+  if (response.status === 401 && redirectOnUnauthorized && isAuthRequired() && typeof window !== "undefined") {
     // Expired/invalid session — the backend rejected authentication itself
     // (never a business-logic 401 today, since every endpoint requires
     // authentication uniformly). Return the user to login rather than
@@ -81,6 +87,8 @@ async function scopedBlob(path: string, owner?: string, signal?: AbortSignal) {
 export const apiClient = {
   blob: (path: string) => scopedBlob(path),
   scopedBlob,
+  scopedRead: <T>(owner: string, path: string, signal: AbortSignal) =>
+    request<T>(path, { method: "GET", signal, redirect: "error" }, owner, false, false),
   scoped: <T>(owner: string, path: string, method = "GET", body?: unknown, signal?: AbortSignal) => request<T>(path, { method, signal, body: body === undefined ? undefined : JSON.stringify(body) }, owner),
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: "GET", signal }),
   conditional: <T>(path: string, etag?: string) => request<{data:T|null;etag:string|null}>(path, {method:'GET', headers:etag?{'If-None-Match':etag}:{}}, undefined, true),

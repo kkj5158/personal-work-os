@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useLogScope } from "@/lib/log/scope";
+import { LogPhotoSourceContext } from "@/lib/log/scope";
 import type { AttachmentQueue } from "@/lib/log/attachments";
 import {
   addLocal,
@@ -14,8 +14,8 @@ import {
   type Pick,
   type Source,
   type LibraryItem,
+  type LibraryPage,
 } from "@/lib/log/photoLibrary";
-import "./log-photo-picker.css";
 
 const tabs = { daily: "일상", diet: "다이어트", all: "전체" };
 type Tab = keyof typeof tabs;
@@ -24,26 +24,65 @@ const describe = (p: Pick) =>
   p.source === "pc"
     ? p.file.name
     : tabs[p.source] + " " + p.date + " " + p.time;
+
+function createThumbnailLoader() {
+  const waiting: (() => void)[] = [];
+  let running = 0;
+  const next = () => {
+    if (running < 4) waiting.shift()?.();
+  };
+  return (owner: string, photo: LibraryItem, signal: AbortSignal) =>
+    new Promise<Blob>((resolve, reject) => {
+      waiting.push(() => {
+        running++;
+        void Promise.resolve()
+          .then(() => {
+            signal.throwIfAborted();
+            return photoBlob(owner, photo, true, signal);
+          })
+          .then(resolve, reject)
+          .finally(() => {
+            running--;
+            next();
+          });
+      });
+      next();
+    });
+}
+
 function Photo({
   owner,
   item,
+  loadThumbnail,
   large = false,
 }: {
   owner: string;
   item: Pick;
+  loadThumbnail: ReturnType<typeof createThumbnailLoader>;
   large?: boolean;
 }) {
   const [src, setSrc] = useState<string>();
   const target = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    const controller = new AbortController();
+    let request: AbortController | undefined;
     let url: string | undefined;
+    const release = () => {
+      request?.abort();
+      request = undefined;
+      if (url) URL.revokeObjectURL(url);
+      url = undefined;
+    };
     const show = async () => {
+      if (request) return;
+      const controller = new AbortController();
+      request = controller;
       try {
         const blob =
           item.source === "pc"
             ? item.file
-            : await photoBlob(owner, item, !large, controller.signal);
+            : await (large
+              ? photoBlob(owner, item, false, controller.signal)
+              : loadThumbnail(owner, item, controller.signal));
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
         setSrc(url);
@@ -55,19 +94,19 @@ function Photo({
     if (large || !window.IntersectionObserver) void show();
     else {
       observer = new IntersectionObserver(([entry]) => {
-        if (entry.isIntersecting) {
-          observer?.disconnect();
-          void show();
+        if (entry.isIntersecting) void show();
+        else if (request) {
+          release();
+          setSrc(undefined);
         }
       });
       observer.observe(target.current!);
     }
     return () => {
-      controller.abort();
       observer?.disconnect();
-      if (url) URL.revokeObjectURL(url);
+      release();
     };
-  }, [owner, item, large]);
+  }, [owner, item, large, loadThumbnail]);
   return (
     <span className="lp-source" ref={target}>
       {src ? (
@@ -82,30 +121,53 @@ function Photo({
   );
 }
 
-function usePhotos(owner: string, source: Source, active: boolean) {
-  const [items, setItems] = useState<LibraryItem[]>();
-  const [error, setError] = useState<string>();
+function usePhotos(owner: string, source: Source, active: boolean, through = "", older = "") {
+  const [result, setResult] = useState<{ through: string; cursor: string; page: LibraryPage }>();
+  const [failure, setFailure] = useState<{ through: string; cursor: string; message: string }>();
+  const finished = result?.through === through && result.cursor === older;
+  const error = failure?.through === through && failure.cursor === older
+    ? failure.message
+    : undefined;
   useEffect(() => {
-    if (!active || items || error) return;
+    if (!active || finished || error) return;
     const request = new AbortController();
     const { signal } = request;
-    loadLibrary(owner, source, signal)
-      .then((rows) => {
-        if (!signal.aborted) setItems(rows);
+    loadLibrary(owner, source, signal, through, older)
+      .then((page) => {
+        if (signal.aborted) return;
+        setResult((previous) => ({
+          through,
+          cursor: older,
+          page: {
+            ...page,
+            items: older && previous?.through === through
+              ? [...previous.page.items, ...page.items]
+              : page.items,
+          },
+        }));
       })
       .catch((e) => {
         if (!signal.aborted)
-          setError(
-            source === "daily" &&
+          setFailure({
+            through,
+            cursor: older,
+            message: source === "daily" &&
               e instanceof Error &&
               e.message.includes("연결 설정")
               ? e.message
               : tabs[source] + " 갤러리에 연결할 수 없습니다.",
-          );
+          });
       });
     return () => request.abort();
-  }, [active, owner, source, items, error]);
-  return { items, error, retry: () => setError(undefined) };
+  }, [active, owner, source, through, older, finished, error]);
+  const current = result?.through === through ? result.page : undefined;
+  return {
+    items: current?.items,
+    older: current?.older,
+    waiting: !finished && !error,
+    error,
+    retry: () => setFailure(undefined),
+  };
 }
 
 export function LogPhotoPicker({
@@ -117,13 +179,15 @@ export function LogPhotoPicker({
   queue: AttachmentQueue;
   onClose: () => void;
 }) {
-  const scope = useLogScope();
-  const [tab, setTab] = useState<Tab>(scope === "diet" ? "diet" : "daily");
+  const initialTab = useContext(LogPhotoSourceContext);
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [through, setThrough] = useState("");
+  const [older, setOlder] = useState("");
+  const [loadThumbnail] = useState(createThumbnailLoader);
   const library = {
-    daily: usePhotos(owner, "daily", tab !== "diet"),
+    daily: usePhotos(owner, "daily", tab !== "diet", through, older),
     diet: usePhotos(owner, "diet", tab !== "daily"),
   };
-  const [through, setThrough] = useState("");
   const [count, setCount] = useState(6);
   const [picked, setPicked] = useState<Pick[]>([]);
   const [preview, setPreview] = useState<Pick | null>(null);
@@ -133,11 +197,13 @@ export function LogPhotoPicker({
   const input = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
+  const previewTrigger = useRef<HTMLButtonElement>(null);
+  const previewBack = useRef<HTMLButtonElement>(null);
   const transfer = useRef<AbortController | null>(null);
-  const available = queue.limit - queue.items.length;
+  const available = Math.max(0, queue.limit - queue.items.length);
   const visible = tab === "all" ? sources : [tab];
   const waiting = visible.some(
-    (source) => !library[source].items && !library[source].error,
+    (source) => library[source].waiting,
   );
   const groups = groupPhotos(
     visible.flatMap((source) => library[source].items ?? []),
@@ -146,12 +212,20 @@ export function LogPhotoPicker({
   const positions = new Map(picked.map((p, i) => [pickKey(p), i + 1]));
   useEffect(() => {
     const dialog = modal.current!;
+    const trigger = document.activeElement;
     dialog.showModal();
     return () => {
       transfer.current?.abort();
       dialog.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
     };
   }, []);
+  useEffect(() => {
+    if (preview) previewBack.current?.focus();
+    else previewTrigger.current?.focus();
+  }, [preview]);
   useEffect(() => {
     if (!more.current || !window.IntersectionObserver) return;
     const observer = new IntersectionObserver(
@@ -167,6 +241,11 @@ export function LogPhotoPicker({
     setCount(6);
     setMessage("");
     if (scroll.current) scroll.current.scrollTop = 0;
+  }
+  function chooseDate(date: string) {
+    setOlder("");
+    setThrough(date);
+    reset();
   }
   function select(action: () => Pick[]) {
     if (transfer.current) return;
@@ -278,20 +357,16 @@ export function LogPhotoPicker({
             type="date"
             aria-label="이 날짜부터 이전 사진 보기"
             value={through}
-            onChange={(e) => {
-              setThrough(e.target.value);
-              reset();
-            }}
+            onChange={(e) => chooseDate(e.target.value)}
           />
           <button
             type="button"
             onClick={() => {
-              setThrough(
+              chooseDate(
                 new Intl.DateTimeFormat("sv-SE", {
                   timeZone: "Asia/Seoul",
                 }).format(new Date()),
               );
-              reset();
             }}
           >
             오늘
@@ -299,10 +374,7 @@ export function LogPhotoPicker({
           {through && (
             <button
               type="button"
-              onClick={() => {
-                setThrough("");
-                reset();
-              }}
+              onClick={() => chooseDate("")}
             >
               전체 날짜
             </button>
@@ -358,7 +430,7 @@ export function LogPhotoPicker({
                           select(() => toggleGroup(picked, [p], available))
                         }
                       >
-                        <Photo item={p} owner={owner} />
+                        <Photo item={p} owner={owner} loadThumbnail={loadThumbnail} />
                         <span className="lp-time">
                           {tab === "all" && tabs[p.source] + " "}
                           {p.time.slice(0, 5)}
@@ -368,7 +440,10 @@ export function LogPhotoPicker({
                       <button
                         type="button"
                         aria-label={describe(p) + " 확대"}
-                        onClick={() => setPreview(p)}
+                        onClick={(event) => {
+                          previewTrigger.current = event.currentTarget;
+                          setPreview(p);
+                        }}
                       >
                         ⤢
                       </button>
@@ -385,6 +460,18 @@ export function LogPhotoPicker({
               onClick={() => setCount((c) => c + 6)}
             >
               이전 사진 더 보기
+            </button>
+          )}
+          {tab !== "diet" && library.daily.older && !library.daily.error && (
+            <button
+              type="button"
+              disabled={library.daily.waiting}
+              onClick={() => {
+                setOlder(library.daily.older!);
+                setCount((current) => Math.max(current, groups.length + 6));
+              }}
+            >
+              이전 일상 사진 불러오기
             </button>
           )}
         </div>
@@ -429,11 +516,11 @@ export function LogPhotoPicker({
         <div className="lp-preview">
           <header>
             <strong>{describe(preview)}</strong>
-            <button type="button" onClick={() => setPreview(null)}>
+            <button ref={previewBack} type="button" onClick={() => setPreview(null)}>
               돌아가기
             </button>
           </header>
-          <Photo owner={owner} item={preview} large />
+          <Photo owner={owner} item={preview} loadThumbnail={loadThumbnail} large />
         </div>
       )}
     </dialog>,

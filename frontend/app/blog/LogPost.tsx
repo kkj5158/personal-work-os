@@ -783,12 +783,11 @@ export function LogPost({
           )}
           {editing && pickerOpen && (
             <LogPhotoPicker
-              key={owner + profile.id + p.id}
               owner={owner}
               queue={attachments}
               onClose={() => {
-                picking.current = false;
                 setPickerOpen(false);
+                requestAnimationFrame(() => { picking.current = false; });
               }}
             />
           )}

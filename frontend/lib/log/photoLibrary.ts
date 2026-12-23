@@ -10,6 +10,7 @@ export type LibraryItem = {
 };
 export type LocalItem = { source: "pc"; file: File };
 export type Pick = LibraryItem | LocalItem;
+export type LibraryPage = { items: LibraryItem[]; older: string | null };
 export const pickKey = (p: Pick) =>
   p.source === "pc"
     ? JSON.stringify([
@@ -21,10 +22,10 @@ export const pickKey = (p: Pick) =>
     : p.source + ":" + p.id;
 
 export function toggleGroup(current: Pick[], group: Pick[], available: number) {
-  const keys = new Set(group.map(pickKey));
+  const unique = new Map(group.map((item) => [pickKey(item), item]));
   const existing = new Set(current.map(pickKey));
-  const add = group.filter((p) => !existing.has(pickKey(p)));
-  if (!add.length) return current.filter((p) => !keys.has(pickKey(p)));
+  const add = [...unique].flatMap(([key, item]) => existing.has(key) ? [] : [item]);
+  if (!add.length) return current.filter((p) => !unique.has(pickKey(p)));
   if (current.length + add.length > available)
     throw Error("추가 가능한 사진은 " + available + "장입니다.");
   return [...current, ...add];
@@ -63,7 +64,8 @@ type DietRow = {
 export function dietItems(rows: DietRow[]): LibraryItem[] {
   return rows
     .filter(
-      (x) => x.imageRef && !x.deletedAt && !x.purgedAt && !x.purgeRequested,
+      (x) => x.imageRef && !x.deletedAt && !x.purgedAt && !x.purgeRequested &&
+        Number.isFinite(Date.parse(x.capturedAt) + x.offsetMinutes * 60000),
     )
     .map((x) => ({
       source: "diet",
@@ -116,11 +118,14 @@ export async function loadLibrary(
   owner: string,
   source: Source,
   signal: AbortSignal,
-): Promise<LibraryItem[]> {
-  if (source === "daily") return (await daily(owner, signal)).json();
-  return dietItems(
-    await apiClient.scoped<DietRow[]>(owner, "/api/diet/camera-media"),
-  );
+  through: string,
+  older: string,
+): Promise<LibraryPage> {
+  if (source === "daily") {
+    return (await daily(owner, signal, new URLSearchParams({ through, older }))).json();
+  }
+  const rows = await apiClient.scopedRead<DietRow[]>(owner, "/api/diet/camera-media", signal);
+  return { items: dietItems(rows), older: null };
 }
 export async function photoBlob(
   owner: string,
