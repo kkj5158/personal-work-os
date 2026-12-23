@@ -150,8 +150,7 @@ final class MoneyIntegrityEstimation {
 
     UUID category(MoneyTransaction fact, boolean estimatingType) {
         if(fact.categoryId()!=null || !List.of(TransactionType.INCOME,TransactionType.EXPENSE).contains(fact.type()))return null;
-        if(Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from money_transactions t where t.user_id=? and t.id=? and "
-                +CASH_PAIR+")",Boolean.class,owner,fact.id())))return null;
+        if(cashPair(fact))return null;
         var categories=db.queryForList("""
             with target as (
               select t.*,regexp_replace(lower(normalize(coalesce(t.counterparty_text,''),NFKC)),'[^[:alnum:]가-힣]','','g') as merchant
@@ -197,6 +196,11 @@ final class MoneyIntegrityEstimation {
              order by priority, exact_amount desc, uses desc, last_used desc nulls last, ranked.id limit 1
             """,UUID.class,owner,fact.id(),owner,estimatingType);
         return categories.isEmpty()?null:categories.getFirst();
+    }
+
+    boolean cashPair(MoneyTransaction fact) {
+        return Boolean.TRUE.equals(db.queryForObject("select money_integrity_cash_pair(?,?,?)",
+            Boolean.class,owner,fact.id(),fact.version()));
     }
 
     int fillTracking(Timestamp from, long policyVersion) {
@@ -322,13 +326,7 @@ final class MoneyIntegrityEstimation {
         exists(select 1 from money_meaning_audit ea where ea.user_id=t.user_id and ea.subject_id=t.id
            and ea.action='INTEGRITY_RELATION_ESTIMATE' and ea.next_value->>'reason'=d.declared_type
         """+ACTIVE_AUDIT+")";
-    static final String CASH_PAIR = """
-        exists(select 1 from money_meaning_audit ea
-          join money_transactions peer on peer.user_id=ea.user_id and peer.id=(ea.next_value->>'peerId')::uuid
-          where ea.user_id=t.user_id and ea.subject_id=t.id and ea.action='INTEGRITY_CASH_PAIR'
-           and ea.next_value->>'version'=t.version::text and ea.next_value->>'peerVersion'=peer.version::text
-           and not peer.excluded and peer.merged_into is null)
-        """;
+    static final String CASH_PAIR = "money_integrity_cash_pair(t.user_id,t.id,t.version)";
     static final String CATEGORY_ESTIMATE = """
         exists(select 1 from money_meaning_audit ea where ea.user_id=t.user_id and ea.subject_id=t.id
            and ea.action='INTEGRITY_CATEGORY_ESTIMATE' and ea.next_value->>'version'=t.version::text)

@@ -336,4 +336,32 @@ class MoneyIntegrityPostgresTest {
             assertThat(e.money().transaction(debit.id()).meaningState()).isEqualTo("UNRESOLVED");
         });
     }
+
+    @Test void auditedAutomaticClassificationKeptExistingCashPairOutOfIncomeAndConsumption() {
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var sut=service(e,owner);
+            var account=account(e.money(),"9842");
+            var credit=admit(e.money(),account,false,33000,"합성 ATM입금",AT,false,"합성 ATM입금","입출금통장(9842)");
+            var debit=admit(e.money(),account,true,33000,"합성 ATM출금",AT.plusSeconds(120),false,"입출금통장(9842)","합성 ATM출금");
+            e.db().update("update money_transactions set observed_direction=type where user_id=? and id in (?,?)",owner,credit.id(),debit.id());
+            sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,0L,true));
+            var run=sut.inspectNow();
+            assertThat(run).containsEntry("applied",1);
+            var paired=e.money().transaction(credit.id());
+            e.db().update("update money_transactions set version=version+1 where user_id=? and id=?",owner,credit.id());
+            e.db().update("""
+                insert into money_integrity_change(user_id,id,run_id,transaction_id,action,proof_ref,proof_fingerprint,before_value,after_value)
+                values (?,gen_random_uuid(),?,?,'CATEGORY',?,repeat('c',64),
+                  jsonb_build_object('version',?::bigint,'type','INCOME','meaning','CONFIRMED'),
+                  jsonb_build_object('version',?::bigint,'type','INCOME','meaning','CONFIRMED'))
+                """,owner,run.get("id"),credit.id(),credit.id(),paired.version(),paired.version()+1);
+            var read=new MoneyOwnerFinancialDecision(e.db(),owner);
+            assertThat(read.fact(credit.id(),false)).containsEntry("display_type","TRANSFER");
+            assertThat(read.fact(debit.id(),false)).containsEntry("display_type","TRANSFER");
+            e.db().update("update money_transactions set version=version+1 where user_id=? and id=?",owner,credit.id());
+            assertThat(read.fact(credit.id(),false)).containsEntry("display_type","INCOME");
+            assertThat(read.fact(debit.id(),false)).containsEntry("display_type","EXPENSE");
+        });
+    }
 }
