@@ -181,10 +181,12 @@ public class MoneyIntegrityService {
             lock(owner);
             var p=policy(owner);
             require(p.enabled(),"자동 처리 정책이 일시정지 또는 미설정 상태입니다.");
+            int linked=linkStatements(owner,p);
             int appended=appendStatements(owner,p);
             enqueue(owner,p,true);
             var result=new LinkedHashMap<>(run(owner,p,"OWNER_SCAN"));
             result.put("statementRowsAppended",appended);
+            result.put("statementSourcesLinked",linked);
             return result;
         });
     }
@@ -247,6 +249,7 @@ public class MoneyIntegrityService {
                 if(!tryLock(owner))return;
                 var p=policy(owner);
                 if(p.enabled()){
+                    linkStatements(owner,p);
                     appendStatements(owner,p);
                     enqueue(owner,p,daily);
                     run(owner,p,daily?"DAILY":"INCREMENTAL");
@@ -257,6 +260,11 @@ public class MoneyIntegrityService {
 
     private int appendStatements(UUID owner,Policy p) {
         return p.estimate()?MoneyStatementAutoAdmission.append(db,json,new MoneyService(db,()->owner,json),
+                owner,start(p.fromDate()).toInstant(),BATCH):0;
+    }
+
+    private int linkStatements(UUID owner,Policy p) {
+        return p.estimate()?MoneyStatementAutoAdmission.linkVerifiedNotifications(db,json,new MoneyService(db,()->owner,json),
                 owner,start(p.fromDate()).toInstant(),BATCH):0;
     }
 
