@@ -81,8 +81,8 @@ test("Space choices restore the default system's page and Finance has no system 
   assertSharedBar(document);
   await click("Space 전환");
   const choices = Array.from(document.querySelectorAll<HTMLAnchorElement>('[role="menuitemradio"]'));
-  assert.deepEqual(choices.map(row => row.textContent?.replace(/지식과.*|학습.*|생활.*|금융.*|식단.*|Plan.*/g, "").trim()), SPACES.map(row => row.name));
-  assert.deepEqual(choices.map(row => row.getAttribute("href")), ["/workflow/week", "/notes?module=GRAPH&workspace=one", "/study", "/life/categories", "/money/accounts", "/diet"]);
+  assert.deepEqual(choices.map(row => row.querySelector("strong")?.textContent), SPACES.map(row => row.name));
+  assert.deepEqual(choices.map(row => row.getAttribute("href")), ["/workflow/week", "/notes?module=GRAPH&workspace=one", "/study", "/life/categories", "/money/accounts", "/diet", "/training/log"]);
   await act(() => choices[1].click()); assert.equal(app.destinations.at(-1), "/notes?module=GRAPH&workspace=one");
   await app.render("/blog"); await click("KNOWLEDGE & LOG 시스템 전환");
   assert.equal(document.querySelector('[role="menuitemradio"][href^="/notes"]')?.getAttribute("href"), "/notes?module=GRAPH&workspace=one");
@@ -102,12 +102,12 @@ test("WORK renders exact grouped canonical navigation, every menu item navigates
   assert.equal(document.querySelector('.app-nav-group-toggle')?.getAttribute("aria-expanded"), "true");
   await app.cleanup();
 });
-test("POS home exposes six Spaces, opens DIET directly and closes on native dialog cancel", async () => {
+test("POS home exposes seven Spaces, opens DIET directly and closes on native dialog cancel", async () => {
   const app = await setup("/checklist/manage");
   await click("POS 전체 홈");
   const dialog = document.querySelector<HTMLDialogElement>(".pos-space-home")!;
   assert.ok(dialog.open);
-  assert.equal(dialog.querySelector("small")?.textContent, "PERSONAL OS / 6 SPACES");
+  assert.equal(dialog.querySelector("small")?.textContent, "PERSONAL OS / 7 SPACES");
   assert.deepEqual(Array.from(dialog.querySelectorAll("nav a strong")).map(row => row.textContent), SPACES.map(row => row.name));
   await act(() => dialog.dispatchEvent(new window.Event("cancel", { bubbles: true, cancelable: true })));
   assert.equal(document.querySelector(".pos-space-home"), null);
@@ -163,12 +163,14 @@ test("settings display a fixed DIET SYS and normalize only the obsolete LIFE def
   }));
   const app = await setup("/diet", false, false, true);
   await openSettings();
-  assert.equal(document.querySelectorAll(".pos-space-defaults select").length, 6);
+  assert.equal(document.querySelectorAll(".pos-space-defaults select").length, 7);
   assert.equal(select("KNOWLEDGE & LOG").value, "BLOG");
   assert.equal(select("LIFE").value, "LIFE CODE");
   assert.deepEqual(Array.from(select("LIFE").options, option => option.value), ["LIFE CODE", "CHECKLIST SYS"]);
   assert.equal(select("DIET").value, "DIET SYS");
   assert.equal(select("DIET").disabled, true);
+  assert.equal(select("TRAINING").disabled, true);
+  assert.equal(select("TRAINING").value, "TRAINING SYS");
   await app.cleanup();
 });
 
@@ -213,7 +215,7 @@ test("settings save is confirmed, retry preserves the draft and reset only chang
   });
   const app = await setup("/money/loans", false, false, true);
   await openSettings();
-  assert.equal(document.querySelectorAll(".pos-space-defaults select").length, 6);
+  assert.equal(document.querySelectorAll(".pos-space-defaults select").length, 7);
   assert.deepEqual(Array.from(select("WORK").options, row => [row.value, row.text]), [["WORK FLOW", "WORK FLOW"], ["WORK OS", "WORK OS"], ["Calendar", "Calendar"]]);
   assert.equal(select("FINANCE").disabled, true);
   assert.equal(select("FINANCE").value, "MONEY SYS");
@@ -237,7 +239,8 @@ test("settings save is confirmed, retry preserves the draft and reset only chang
   assert.equal(select("LIFE").value, "CHECKLIST SYS");
   await tap("기본값으로 초기화");
   await tap("설정 저장");
-  assert.deepEqual(persisted.defaults, INITIAL_SPACE_DEFAULTS);
+  assert.equal("training" in persisted.defaults, false);
+  assert.deepEqual({ ...persisted.defaults, training: "TRAINING SYS" }, INITIAL_SPACE_DEFAULTS);
   assert.equal(writes, 3);
   assert.deepEqual(app.destinations, []);
   await app.cleanup();
@@ -332,6 +335,7 @@ test("the rail and global row appear on first paint, with no active Space on unc
   for (const { route, spaceId } of [
     ...SYSTEMS.map(system => ({ route: system.defaultRoute, spaceId: system.spaceId })),
     { route: "/diet/log", spaceId: "diet" },
+    { route: "/training", spaceId: "training" },
     { route: "/oauth/consent" },
     { route: "/login" },
   ]) {

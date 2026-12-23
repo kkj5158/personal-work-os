@@ -51,7 +51,7 @@ const readCollapse = () =>
 const serverCollapse = () => false;
 export function Sidebar() {
   const pathname = usePathname();
-  if (pathname === "/naver-archive" || pathname === "/study" || pathname.startsWith("/blog") || pathname.startsWith("/notes") || pathname.startsWith("/life") || pathname.startsWith("/diet") || pathname.startsWith("/workflow") || pathname.startsWith("/authoring") || pathname.startsWith("/money") || pathname.startsWith("/checklist") || pathname === "/login") return null;
+  if (pathname === "/naver-archive" || pathname === "/study" || pathname.startsWith("/blog") || pathname.startsWith("/notes") || pathname.startsWith("/life") || pathname.startsWith("/diet") || pathname === "/training" || pathname === "/training/log" || pathname.startsWith("/workflow") || pathname.startsWith("/authoring") || pathname.startsWith("/money") || pathname.startsWith("/checklist") || pathname === "/login") return null;
   return (
     <SharedSidebar
       system="WORK OS"
@@ -169,7 +169,7 @@ export function SharedSidebar({
                 aria-controls={id}
                 data-active={closed && hasActiveItem ? "true" : undefined}
                 onClick={() => setGroupState(value => ({ pathname, closedGroups: { ...value.closedGroups, [group.section]: !closed } }))}
-              ><span>{group.section}</span>{closed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}</button></h2> : !group.bottom && <h2>{group.section}</h2>)}
+              ><span>{group.section}</span>{closed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}</button></h2> : !group.bottom && group.section && <h2>{group.section}</h2>)}
               {group.collapsible ? <div id={id} hidden={!compact && closed}>{items}</div> : items}
             </section>
           })}

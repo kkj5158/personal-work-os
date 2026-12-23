@@ -17,10 +17,14 @@ export async function getSpaceDefaults(owner: string): Promise<Preference> {
 }
 
 export async function putSpaceDefaults(owner: string, preference: Preference): Promise<Preference> {
-  const body = await apiClient.scoped<PreferenceResponse>(owner, endpoint, "PUT", preference);
+  // TRAINING has a single fixed route. Keep the server's six-space contract
+  // and verify its exact response before deriving the shell-only default.
+  const persisted = SPACES.filter(space => space.id !== "training");
+  const defaults = Object.fromEntries(persisted.map(({ id }) => [id, preference.defaults[id]]));
+  const body = await apiClient.scoped<PreferenceResponse>(owner, endpoint, "PUT", { defaults, revision: preference.revision });
   const response = readPreference(body);
   if (response.revision !== preference.revision + 1 ||
-      SPACES.some(space => body.defaults?.[space.id] !== preference.defaults[space.id])) {
+      persisted.some(space => body.defaults?.[space.id] !== preference.defaults[space.id])) {
     throw new Error("기본 Space 설정의 저장 결과를 확인할 수 없습니다.");
   }
   return response;

@@ -6,11 +6,11 @@ test("explicit Space entry selects the configured system before consulting route
   const history = ["/notes?workspace=one&module=GRAPH&token=omit", "/blog", "/calendar?view=week&date=2026-11-22", "/workflow/projects", "/checklist?archived=1&area=two", "/diet", "/money/loans"]
     .reduce(rememberSpace, emptySpaceHistory());
   assert.deepEqual(SPACES.map(space => resolveSpaceEntry(history, space.id, INITIAL_SPACE_DEFAULTS)), [
-    "/workflow/projects", "/notes?module=GRAPH&workspace=one", "/study", "/life/categories", "/money/loans", "/diet",
+    "/workflow/projects", "/notes?module=GRAPH&workspace=one", "/study", "/life/categories", "/money/loans", "/diet", "/training/log",
   ]);
   const choices = normalizeSpaceDefaults({ work: "Calendar", knowledge: "NAVER ARCHIVE", growth: "AUTHORING", life: "CHECKLIST SYS", finance: "BLOG" });
   assert.deepEqual(SPACES.map(space => resolveSpaceEntry(history, space.id, choices)), [
-    "/calendar?date=2026-11-22&view=week", "/naver-archive", "/authoring", "/checklist?archived=1&area=two", "/money/loans", "/diet",
+    "/calendar?date=2026-11-22&view=week", "/naver-archive", "/authoring", "/checklist?archived=1&area=two", "/money/loans", "/diet", "/training/log",
   ]);
   assert.deepEqual(normalizeSpaceDefaults({ work: "STUDY", knowledge: null, growth: [], life: false, finance: "MONEY SYS", future: "FUTURE" }), INITIAL_SPACE_DEFAULTS);
   assert.equal(resolveSpaceEntry({ ...history, systems: { Calendar: "/workflow/projects" } }, "work", choices), "/calendar");
@@ -25,6 +25,7 @@ const matrix = {
   growth: ["/study", "/authoring", "/authoring/library", "/authoring/recovery/session/11111111-1111-4111-8111-111111111111/full"],
   life: ["/life/categories", "/life/calendar", "/life/sleep", "/life/sleep/records", "/life/sleep/statistics", "/life/sleep/settings", "/checklist", "/checklist/progress", "/checklist/manage", "/checklist/manage/items", "/checklist/archived"],
   finance: ["/money", "/money/bookkeeping", "/money/review", "/money/workbench", "/money/classification", "/money/spending-calendar", "/money/income-calendar", "/money/coupang-work-calendar", "/money/accounts", "/money/reconciliation", "/money/loans", "/money/analysis", "/money/settings", "/money/transactions", "/money/flow", "/money/accounts/11111111-1111-4111-8111-111111111111"],
+  training: ["/training/log"],
   diet: ["/diet", "/diet/record", "/diet/planner", "/diet/note", "/diet/progress", "/diet/gallery", "/diet/identity"],
 } as const;
 for (const [spaceId, routes] of Object.entries(matrix)) {
@@ -37,8 +38,8 @@ for (const [spaceId, routes] of Object.entries(matrix)) {
     }
   });
 }
-test("six Spaces, exact WORK menu, independent DIET membership", () => {
-  assert.deepEqual(SPACES.map(row => row.name), ["WORK", "KNOWLEDGE & LOG", "GROWTH", "LIFE", "FINANCE", "DIET"]);
+test("seven Spaces, exact WORK menu, independent DIET membership", () => {
+  assert.deepEqual(SPACES.map(row => row.name), ["WORK", "KNOWLEDGE & LOG", "GROWTH", "LIFE", "FINANCE", "DIET", "TRAINING"]);
   assert.deepEqual(WORK_GROUPS.map(row => [row.section, row.items.map(item => item.label)]), [
     ["PLANNING", ["This Week", "Projects", "All To-dos", "Timeline", "Waiting", "WORK QUEUE"]],
     ["EXECUTION", ["Calendar", "Work Routine"]], ["RECORDS", ["근무 기록", "근무 LOG", "출결 관리", "근무 체크리스트"]], ["TOOLS", ["공유 작업대"]], ["ARCHIVED", ["Workpad"]],
@@ -52,7 +53,7 @@ test("six Spaces, exact WORK menu, independent DIET membership", () => {
 });
 test("first entry uses real pages, return restores per-Space and per-system page/query context", () => {
   let history = emptySpaceHistory();
-  assert.deepEqual(SPACES.map(row => spaceDestination(history, row.id)), ["/workflow/week", "/notes", "/study", "/life/categories", "/money", "/diet"]);
+  assert.deepEqual(SPACES.map(row => spaceDestination(history, row.id)), ["/workflow/week", "/notes", "/study", "/life/categories", "/money", "/diet", "/training/log"]);
   for (const route of ["/notes?workspace=design&workspaceName=Design&note=one&module=ALL_NOTES&date=2026-11-15&tag=ui", "/blog", "/study?tab=history&demo=1&mode=document&doc=answer", "/life/sleep?date=2026-11-15&view=week&kind=nap", "/checklist?identity=one&area=two", "/calendar?date=2026-11-15&view=week&tab=sleep", "/money/bookkeeping?month=2026-11&account=11111111-1111-4111-8111-111111111111", "/diet/note?workspace=health&note=two&date=2026-11-15"]) history = rememberSpace(history, route);
   history = restoreSpaceHistory(JSON.stringify(history));
   assert.equal(spaceDestination(history, "knowledge"), "/blog");

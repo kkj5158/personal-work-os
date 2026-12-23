@@ -11,6 +11,7 @@ import { moveSystem } from "@/lib/systemOrder";
 import { useRouter } from "next/navigation";
 import { useGlobalTabs } from "./GlobalTabs";
 import {
+  BicepsFlexed,
   BriefcaseBusiness,
   NotebookPen,
   CalendarDays,
@@ -30,6 +31,7 @@ const systems = [
   { id: "work", name: "WORK OS", href: "/worklog", Icon: BriefcaseBusiness },
   { id: "notes", name: "NOTE SYS", href: "/notes", Icon: NotebookPen },
   { id: "diet", name: "DIET SYS", href: "/diet", Icon: HeartPulse },
+  { id: "training", name: "TRAINING SYS", href: "/training/log", Icon: BicepsFlexed },
   { id: "life", name: "LIFE CODE", href: "/life/categories", Icon: Leaf },
   { id: "calendar", name: "Calendar", href: "/calendar", Icon: CalendarDays },
   { id: "workflow", name: "WORK FLOW", href: "/workflow/today", Icon: ListTodo },
