@@ -1480,8 +1480,16 @@ function LogRoute({ scope, ...presentation }: LogPresentation & { scope: LogScop
   const params = useSearchParams();
   const entry = path ? logEntryForRoute(`${path}?${params ?? ""}`) : undefined;
   const visits = useContext(LogTabVisit);
+  const [historyRestore, setHistoryRestore] = useState(0);
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) setHistoryRestore(revision => revision + 1);
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
   const link = params ? logLink(params) : { profileId: null, postId: null };
-  return <LogSurface key={`${scope}:${entry}:${entry ? visits[entry] ?? 0 : 0}:${link.profileId ?? ""}:${link.postId ?? ""}`}
+  return <LogSurface key={`${scope}:${entry}:${entry ? visits[entry] ?? 0 : 0}:${historyRestore}:${link.profileId ?? ""}:${link.postId ?? ""}`}
     {...presentation} entry={entry} linkedProfile={link.profileId} linkedPost={link.postId} />;
 }
 
