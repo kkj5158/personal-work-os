@@ -494,6 +494,22 @@ class AttentionManagementPostgresTest {
   assertThatThrownBy(()->service.goalHistory(id,40,service.revision()-1)).hasMessage("QUEUE_CHANGED");
  }
 
+ @Test void intakeDoesNotLeakAnotherOwnersActivityOrClaimLiveConnection() {
+  var different=proxy(new AttentionService(db,()->other,JsonMapper.builder().build()));
+  assertThat(service.intake()).isEqualTo(new AttentionService.Intake(false,null,null));
+  service.chatConsent(true);
+  assertThat(service.intake()).isEqualTo(new AttentionService.Intake(true,null,null));
+  command("observe",Map.of("title","필터","phase","START","fact","검색"));
+  var received=service.intake();
+  assertThat(received.chat().receivedAt()).isNotNull();
+  assertThat(received.desktop()).isNull();
+  assertThat(different.intake()).isEqualTo(new AttentionService.Intake(false,null,null));
+  service.chatConsent(false);
+  assertThat(service.intake()).isEqualTo(new AttentionService.Intake(false,received.chat(),null));
+  SecurityContextHolder.getContext().setAuthentication(new AttentionAuthentication(owner,UUID.randomUUID(),"device","DEVICE"));
+  assertThatThrownBy(service::intake).isInstanceOf(AttentionException.class);
+ }
+
  @Test void ownerScopedBoundary() throws Exception {
   Instant oldTime=Instant.now().minusSeconds(60);
   var first=create("a");
@@ -551,5 +567,50 @@ class AttentionManagementPostgresTest {
   assertThat(created).isEqualTo(replay);
   tx.executeWithoutResult(s->apply.run());
   assertThat(service.feed(null,null,null,null,false).items()).hasSize(2);
+ }
+
+ @Test void naturalVerdictNeverInfersFromQuestionsOrNegation(){
+  for(String text:List.of("검색 테스트가 통과했나요?","검색 테스트가 실패하지 않았습니다.","검색 테스트가 통과하면 배포","테스트 통과","검색 테스트 실패 후 수정"))
+    assertThat(AttentionGoals.testVerdict(text)).isNull();
+  assertThat(AttentionGoals.testVerdict("검색 테스트가 실패했습니다.").state()).isEqualTo("FAILED");
+  assertThat(AttentionGoals.requirements("아 이것까지 포함해줘")).isEmpty();
+ }
+
+ @Test @EnabledIfEnvironmentVariable(named="WQ_TEST_WIRE_DIR",matches=".+")
+ void collectorFailureRetryAndComplete() throws Exception {
+  var inputDir=Path.of(System.getenv("WQ_TEST_WIRE_DIR"));
+  var json=JsonMapper.builder().build();
+  var raw=new AttentionContent(db,service,json,"DEV",true,true);
+  var flag=AttentionContent.class.getDeclaredField("desktopCapture");flag.setAccessible(true);flag.set(raw,true);
+  var content=proxy(raw);
+  var scope=UUID.fromString(json.readTree(Files.readAllBytes(inputDir.resolve("event-0.json"))).get("scopeId").asString());
+  var device=UUID.randomUUID();
+  db.update("insert into attention_credentials(id,user_id,kind,device_name,namespace,token_hash,expires_at) values(?,?,'DEVICE','fixture','fixture',?,now()+interval '1 day')",device,owner,"2".repeat(64));
+  content.authorizeDesktop(new AttentionContentTypes.DesktopConsent(scope,device));
+  UUID card=null;
+  int n=0;
+  for(String expected:List.of("OPEN","FAILED","OPEN","DONE")){
+    var event=json.readValue(Files.readAllBytes(inputDir.resolve("event-"+n+".json")),Map.class);
+    // Rebase only the wall clock so saved fixtures are newer than this isolated scope.
+    event.put("producedAt",Instant.now().toString());
+    byte[] payload=json.writeValueAsBytes(event);
+    SecurityContextHolder.getContext().setAuthentication(new AttentionAuthentication(owner,device,"paired","DEVICE"));
+    var receipt=content.submitDesktop(payload);
+    assertThat(content.submitDesktop(payload).itemId()).isEqualTo(receipt.itemId());
+    SecurityContextHolder.clearContext();
+    if(card==null)card=receipt.itemId();
+    assertThat(receipt.itemId()).isEqualTo(card);
+    var board=service.board(null,null,null,null,false,null);
+    assertThat(board.feed().items()).hasSize(1);
+    var view=board.goals().get(card);
+    assertThat(view.steps).hasSize(1);
+    assertThat(view.steps.getFirst().state()).isEqualTo(expected);
+    assertThat(view.activityCount).isEqualTo(n+1);
+    assertThat(view.progress).isEqualTo(n==3?100:0);
+    if(n==1)assertThat(view.report.get("다음 행동")).contains("수정");
+    if(n>=1)assertThat(view.history).extracting(row->row.event().phase()).contains("FAILED");
+    assertThat(service.intake().desktop()).isNotNull();
+    n++;
+  }
  }
 }

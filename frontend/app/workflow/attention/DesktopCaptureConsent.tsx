@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {apiClient} from '@/lib/api/client';
 import type {AttentionDevice} from '@/lib/api/attention';
 
@@ -21,14 +21,18 @@ function parseCode(raw:string, devices:AttentionDevice[]) {
 export function DesktopCaptureConsent({devices}: {devices:AttentionDevice[]}) {
   const [scopes,setScopes] = useState<Scope[] | null>(null);
   const [code,setCode] = useState('');
+  const [attempt,setAttempt]=useState(0);
+  const [loadingError,setLoadingError]=useState(false);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
   useEffect(() => {
     let current = true;
-    apiClient.get<Scope[]>(base).then(value => {if (current) setScopes(value);}).catch(() => {});
+    apiClient.get<Scope[]>(base).then(value => {if (current) setScopes(value);}).catch(() => {if(current)setLoadingError(true);});
     return () => {current = false;};
-  },[]);
-  if (scopes === null) return null;
+  },[attempt]);
+  if (loadingError) return <p role="alert">Desktop 승인 범위를 조회하지 못했습니다. <button onClick={()=>{setLoadingError(false);setAttempt(n=>n+1);}}>승인 범위 다시 조회</button></p>;
+  if (scopes === null) return <p role="status">Desktop 범위 확인 중</p>;
+  const activeCount=scopes.filter(scope=>devices.some(d=>d.kind==='DEVICE'&&d.id===scope.credentialId&&!d.revokedAt&&(!d.expiresAt||Date.parse(d.expiresAt)>Date.now()))).length;
 
   async function change(scope?:Scope) {
     setBusy(true);
@@ -48,7 +52,8 @@ export function DesktopCaptureConsent({devices}: {devices:AttentionDevice[]}) {
     }
   }
 
-  return <details aria-label="Codex Desktop 자동 기록">
+  return <><p role="status">{activeCount>0?'Desktop 승인 범위 '+activeCount+'개 · 훅 실행 여부는 기기에서 확인하세요.':'Desktop 승인 범위 없음 · 아래에서 연결할 폴더를 확인하세요.'}</p>
+  <details aria-label="Codex Desktop 자동 기록">
     <summary>Codex Desktop 자동 기록</summary>
     <p>승인한 로컬 폴더의 일반 Desktop 턴에서 요청 일부, 최종 답변의 수행·결과·근거·남은 일과 훅 이벤트만 기록합니다. 전체 대화, 파일 경로, 도구 입력·출력은 보내지 않습니다. 보고한 근거는 독립 검증과 구분합니다.</p>
     <label>Windows 수집기 범위 코드
@@ -60,5 +65,5 @@ export function DesktopCaptureConsent({devices}: {devices:AttentionDevice[]}) {
       <button type="button" disabled={busy} onClick={() => void change(scope)}>이 범위 해제</button>
     </li>)}</ul>}
     {message && <p role="status">{message}</p>}
-  </details>;
+  </details></>;
 }

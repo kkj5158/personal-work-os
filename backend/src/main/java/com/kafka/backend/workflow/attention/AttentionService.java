@@ -276,6 +276,26 @@ public class AttentionService {
         if(enabled!=null)db.update("update attention_queues set chat_goals=? where user_id=?",enabled,owner());
         return db.queryForObject("select chat_goals from attention_queues where user_id=?",Boolean.class,owner());
     }
+    public record Receipt(Instant occurredAt, Instant receivedAt) {}
+    public record Intake(boolean chatEnabled, Receipt chat, Receipt desktop) {}
+
+    /** Owner only. Registration and hook execution cannot be inferred from a receipt. */
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ, readOnly=true)
+    public Intake intake() {
+        requireOwnerSession();
+        UUID user=owner();
+        boolean enabled=Boolean.TRUE.equals(db.queryForObject(
+            "select exists(select 1 from attention_queues where user_id=? and chat_goals)",Boolean.class,user));
+        return new Intake(enabled, lastReceipt(user,"CHATGPT"),lastReceipt(user,"CODEX_DESKTOP"));
+    }
+    private Receipt lastReceipt(UUID user,String origin) {
+        return db.query("""
+            select occurred_at,received_at from attention_goal_events
+            where user_id=? and origin=? order by received_at desc,event_id desc limit 1
+            """,(r,n)->new Receipt(r.getTimestamp(1).toInstant(),r.getTimestamp(2).toInstant()),
+            user,origin).stream().findFirst().orElse(null);
+    }
+
     AttentionGoals goals(){return new AttentionGoals(this,db,json);}
     public Mutation linkGoal(UUID item,AttentionGoals.Rebind input){
         requireOwnerSession();
