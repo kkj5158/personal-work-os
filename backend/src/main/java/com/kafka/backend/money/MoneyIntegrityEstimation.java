@@ -219,7 +219,7 @@ final class MoneyIntegrityEstimation {
                 and money_integrity_tracking_estimates.valid_until=excluded.valid_until
                 and money_integrity_tracking_estimates.basis_version=excluded.basis_version
             """,from,policyVersion,owner,from,owner);
-        return tracking+db.update("""
+        return tracking+fillBankStockTracking(from,policyVersion)+db.update("""
             insert into money_integrity_membership_estimates
                 (user_id,account_id,valid_from,valid_until,archived,include_in_statistics,policy_version)
             select a.user_id,a.id,greatest(?,least(a.created_at,bank.first_movement)),first.effective_at,
@@ -238,6 +238,36 @@ final class MoneyIntegrityEstimation {
               where money_integrity_membership_estimates.undone_at is null
                 and money_integrity_membership_estimates.valid_from>excluded.valid_from
                 and money_integrity_membership_estimates.valid_until=excluded.valid_until
+            """,from,policyVersion,owner,from);
+    }
+
+    private int fillBankStockTracking(Timestamp from,long policyVersion) {
+        return db.update("""
+            insert into money_integrity_tracking_estimates
+                (user_id,account_id,kind,valid_from,valid_until,selected,basis_version,policy_version)
+            select a.user_id,a.id,tracked.kind,greatest(?,bank.first_movement),first.effective_at,true,settings.version,?
+            from money_accounts a
+            join money_tracking_accounts tracked on tracked.user_id=a.user_id and tracked.account_id=a.id
+              and (tracked.kind='SAVINGS' and a.savings_subtype='SAVINGS_ACCOUNT'
+                or tracked.kind='INSTALLMENT' and a.savings_subtype='INSTALLMENT')
+            join money_tracking_settings settings on settings.user_id=a.user_id
+            join lateral (select s.effective_at from money_tracking_selections s
+                where s.user_id=a.user_id and s.kind=tracked.kind
+                order by s.effective_at,s.version desc limit 1) first on true
+            join lateral (
+                select min(r.occurred_at) as first_movement from money_bank_statements s
+                join money_statement_rows r on r.user_id=s.user_id and r.statement_id=s.id and r.account_id=s.account_id
+                where s.user_id=a.user_id and s.account_id=a.id and s.currency='KRW'
+                    and s.verification in ('BANK_PDF_TABLE','OWNER_ATTESTED_NATIVE_REPLAY')
+            ) bank on bank.first_movement is not null
+            where a.user_id=? and a.fund_group='SAVINGS' and not a.archived and a.include_in_statistics
+              and greatest(?,bank.first_movement)<first.effective_at
+            on conflict (user_id,account_id,kind) do update
+              set valid_from=excluded.valid_from,policy_version=excluded.policy_version
+              where money_integrity_tracking_estimates.undone_at is null
+                and money_integrity_tracking_estimates.selected
+                and money_integrity_tracking_estimates.valid_from>excluded.valid_from
+                and money_integrity_tracking_estimates.valid_until=excluded.valid_until
             """,from,policyVersion,owner,from);
     }
 
