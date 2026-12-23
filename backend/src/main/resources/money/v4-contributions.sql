@@ -1,4 +1,4 @@
-WITH facts AS (
+WITH facts AS MATERIALIZED (
     SELECT t.id, t.currency, CASE WHEN t.type='REFUND' THEN -t.amount ELSE t.amount END AS amount, t.occurred_at, t.version,
            t.type AS source_type, CASE WHEN :previewAdmission THEN 'CONFIRMED' ELSE t.meaning_state END AS meaning_state, t.from_account_id, t.to_account_id,
            t.title, t.memo, t.counterparty_text, t.occurrence_precision, src.display_name AS from_name, dest.display_name AS to_name,

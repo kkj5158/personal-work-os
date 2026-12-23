@@ -76,6 +76,42 @@ class MoneyStatisticalAccountPostgresTest {
     private static final Instant END = Instant.parse("2026-10-31T14:59:59.999999Z");
     private static final Instant LATER = Instant.parse("2026-10-31T15:00:00Z");
 
+    @Test void verifiedStatementRestoresInstallmentMembershipBeforePosRegistration() {
+        fixture.check(e -> {
+            var db=e.db();
+            var installment=fixture.account(e,AccountRole.SPENDING).id();
+            var owner=owner(e,installment);
+            var registered=time(LATER.plusSeconds(3600));
+            db.update("update money_accounts set created_at=? where user_id=? and id=?",registered,owner,installment);
+            db.update("insert into money_statistical_membership_history values (?,?,?,false,true)",owner,installment,registered);
+            db.update("""
+                insert into money_account_fund_group_history(user_id,account_id,fund_group,savings_subtype,effective_at,account_version)
+                values (?,?,'SAVINGS','INSTALLMENT',?,0)
+                """,owner,installment,registered);
+            db.update("insert into money_tracking_settings(user_id) values(?) on conflict do nothing",owner);
+            db.update("insert into money_tracking_selections(user_id,kind,effective_at,version,accounts) values(?,'INSTALLMENT',?,1,?)",
+                owner,registered,new UUID[]{installment});
+            var first=cash(e,owner,"INCOME",null,installment,"100",ANCHOR,"KRW");
+            statement(e,owner,installment,"0","100","BANK_PDF_TABLE",new BankRow(first,ANCHOR,"100","100"));
+
+            var statistics=service(e,owner);
+            assertThat(statistics.snapshot(MONTH_END,"KRW",installment.toString()).installment().members()).isEmpty();
+            db.update("""
+                insert into money_integrity_policy(user_id,enabled,confirm_ordinary,publish_direction,link_transfers,from_date,version,estimate)
+                values (?,true,true,true,true,'2026-10-01',4,true)
+                """,owner);
+            var estimates=new MoneyIntegrityEstimation(db,owner);
+            assertThat(estimates.fillTracking(time(ANCHOR.minusSeconds(120)),4)).isPositive();
+            var month=statistics.snapshot(MONTH_END,"KRW",installment.toString());
+            var account=member(month.installment(),installment);
+            assertThat(account.balance()).isEqualByComparingTo("100");
+            assertThat(account.confidence()).isEqualTo(ESTIMATED);
+            assertThat(statistics.snapshot(MONTH_END,"KRW",installment.toString(),ANCHOR.minusSeconds(1))
+                .installment().members()).isEmpty();
+            assertThat(estimates.fillTracking(time(ANCHOR.minusSeconds(120)),4)).isZero();
+        });
+    }
+
     @Test void s01s02CoveredAndUncoveredBalancesIncludeOnlyScopedSignedMovementsOnce() {
         fixture.check(e -> {
             var db = e.db();

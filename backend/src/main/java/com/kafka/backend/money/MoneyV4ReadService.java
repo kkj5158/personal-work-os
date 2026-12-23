@@ -127,20 +127,31 @@ public class MoneyV4ReadService {
     }
 
     public Metrics summary(LocalDate from, LocalDate to, String currency, String accounts, boolean excludeEstimated) {
+        return metrics(currency, periodSlices(from,to,currency,accounts,excludeEstimated,false));
+    }
+
+    public record PeriodComposition(Metrics flows, IncomeComposition incomeComposition) {}
+
+    public PeriodComposition periodComposition(LocalDate from, LocalDate to, String currency, String accounts, boolean excludeEstimated) {
+        var slices=periodSlices(from,to,currency,accounts,excludeEstimated,true);
+        return new PeriodComposition(metrics(currency,slices.stream().filter(slice->!slice.bucket().equals("FAMILY_SUPPORT")).toList()),
+            incomeComposition(slices.stream().filter(slice->Set.of("I","FAMILY_SUPPORT").contains(slice.bucket())).toList()));
+    }
+
+    private List<Slice> periodSlices(LocalDate from, LocalDate to, String currency, String accounts, boolean excludeEstimated, boolean includeSupport) {
         var params = scope(from, to, currency);
         var scope = accountScope(accounts, params);
-        var slices = db.query(facts + """
+        return db.query(facts + """
             SELECT bucket,
-                   CASE WHEN bucket IN ('I','E') THEN assigned_category END AS category_id,
+                   CASE WHEN bucket IN ('I','E','FAMILY_SUPPORT') THEN assigned_category END AS category_id,
                    CASE WHEN bucket='L' THEN loan_id END AS loan_id,
                    count(*) AS n, sum(amount) AS total
-            FROM contributions WHERE bucket IS NOT NULL AND bucket<>'FAMILY_SUPPORT'
-            """ + scope + (excludeEstimated ? WITHOUT_ESTIMATES : "") + """
+            FROM contributions WHERE bucket IS NOT NULL
+            """ + (includeSupport ? "" : " AND bucket<>'FAMILY_SUPPORT'") + scope + (excludeEstimated ? WITHOUT_ESTIMATES : "") + """
             GROUP BY 1,2,3 ORDER BY bucket, total DESC, category_id, loan_id
             """, params, (r,n) -> new Slice(r.getString("bucket"),
                 r.getObject("category_id", UUID.class), r.getObject("loan_id", UUID.class),
                 r.getLong("n"), r.getBigDecimal("total")));
-        return metrics(currency, slices);
     }
 
     public enum Coverage { AVAILABLE, PARTIAL, UNKNOWN }
@@ -246,6 +257,10 @@ public class MoneyV4ReadService {
                 + " GROUP BY bucket, assigned_category ORDER BY bucket, amount DESC, assigned_category",
             params, (r, n) -> new Slice(r.getString("bucket"), r.getObject("assigned_category", UUID.class),
                 null, r.getLong("n"), r.getBigDecimal("amount")));
+        return incomeComposition(slices);
+    }
+
+    private IncomeComposition incomeComposition(List<Slice> slices) {
         var income = slices.stream().filter(row -> row.bucket().equals("I")).map(Slice::amount)
             .reduce(BigDecimal.ZERO, BigDecimal::add);
         var support = slices.stream().filter(row -> row.bucket().equals("FAMILY_SUPPORT")).map(Slice::amount)

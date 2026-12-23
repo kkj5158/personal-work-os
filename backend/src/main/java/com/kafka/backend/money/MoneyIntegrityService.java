@@ -183,6 +183,7 @@ public class MoneyIntegrityService {
             require(p.enabled(),"자동 처리 정책이 일시정지 또는 미설정 상태입니다.");
             int linked=linkStatements(owner,p);
             int appended=appendStatements(owner,p);
+            if(p.estimate()) new MoneyIntegrityEstimation(db,owner).fillTracking(start(p.fromDate()),p.version());
             enqueue(owner,p,true);
             var result=new LinkedHashMap<>(run(owner,p,"OWNER_SCAN"));
             result.put("statementRowsAppended",appended);
@@ -251,6 +252,7 @@ public class MoneyIntegrityService {
                 if(p.enabled()){
                     linkStatements(owner,p);
                     appendStatements(owner,p);
+                    if(p.estimate()) new MoneyIntegrityEstimation(db,owner).fillTracking(start(p.fromDate()),p.version());
                     enqueue(owner,p,daily);
                     run(owner,p,daily?"DAILY":"INCREMENTAL");
                 }

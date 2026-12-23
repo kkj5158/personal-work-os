@@ -222,12 +222,18 @@ final class MoneyIntegrityEstimation {
         return tracking+db.update("""
             insert into money_integrity_membership_estimates
                 (user_id,account_id,valid_from,valid_until,archived,include_in_statistics,policy_version)
-            select a.user_id,a.id,greatest(?,a.created_at),first.effective_at,
+            select a.user_id,a.id,greatest(?,least(a.created_at,bank.first_movement)),first.effective_at,
                    first.archived,first.include_in_statistics,?
             from money_accounts a
             join lateral (select * from money_statistical_membership_history h
                 where h.user_id=a.user_id and h.account_id=a.id order by h.effective_at limit 1) first on true
-            where a.user_id=? and greatest(?,a.created_at)<first.effective_at
+            left join lateral (
+                select min(r.occurred_at) as first_movement from money_bank_statements s
+                join money_statement_rows r on r.user_id=s.user_id and r.statement_id=s.id and r.account_id=s.account_id
+                where s.user_id=a.user_id and s.account_id=a.id and s.currency='KRW'
+                  and s.verification in ('BANK_PDF_TABLE','OWNER_ATTESTED_NATIVE_REPLAY')
+            ) bank on true
+            where a.user_id=? and greatest(?,least(a.created_at,bank.first_movement))<first.effective_at
             on conflict(user_id,account_id) do update set valid_from=excluded.valid_from,policy_version=excluded.policy_version
               where money_integrity_membership_estimates.undone_at is null
                 and money_integrity_membership_estimates.valid_from>excluded.valid_from
