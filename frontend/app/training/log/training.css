@@ -13,11 +13,14 @@
   container-type: inline-size;
   padding: 24px clamp(16px, 2vw, 32px) 36px;
 }
-.training-content > h1 {
+.training-heading {
   max-width: 1114px;
   margin: 0 auto 14px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-muted);
+}
+.training-heading h1 {
+  margin: 0;
   font-size: 24px;
   font-weight: 650;
   line-height: 34px;
@@ -65,7 +68,7 @@
 
 @container (max-width: 880px) {
   .training-layout { grid-template-columns: minmax(0, 602px); justify-content: center; gap: 16px; }
-  .training-content > h1 { max-width: 602px; }
+  .training-heading { max-width: 602px; }
   .training-placeholder { position: static; height: 170px; }
 }
 @media (width < 768px) {
@@ -73,5 +76,6 @@
   .training-feed .pos-log .profile-stats { flex-wrap: wrap; gap: 4px; }
   .training-feed .pos-log .profile-stats > * { white-space: nowrap; }
   .training-content { padding: 14px 10px 24px; }
-  .training-content > h1 { padding-inline-start: 48px; font-size: 21px; }
+  .training-heading { padding-inline-start: 48px; }
+  .training-heading h1 { font-size: 21px; }
 }
