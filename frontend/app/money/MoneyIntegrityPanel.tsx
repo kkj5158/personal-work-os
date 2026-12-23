@@ -7,8 +7,8 @@ import {useMoneyCache,useMoneyViewState} from './MoneyDataProvider';
 import {LoadState,useMoneyData} from './MoneyWebData';
 
 const path='/integrity';
-type Policy={enabled:boolean;confirmOrdinary:boolean;publishDirection:boolean;linkTransfers:boolean;fromDate:string;version:number;lastSuccessAt:string|null};
-type Status={policy:Policy;counts:{status:string;count:number}[];incrementalMinutes:number;dailyKst:string};
+type Policy={enabled:boolean;confirmOrdinary:boolean;publishDirection:boolean;linkTransfers:boolean;estimate?:boolean;fromDate:string;version:number;lastSuccessAt:string|null};
+type Status={policy:Policy;counts:{status:string;count:number}[];trackingEstimates?:unknown[];incrementalMinutes:number;dailyKst:string};
 type Trial={examined:number;partial:boolean;counts:Record<string,number>};
 type Change={id:string;transactionId:string;action:string;undone:boolean};
 type Run={id:string;started_at:string;trigger:string;scanned:number;applied:number;confirmed_amount:number;review:number;failed:number;changes:string};
@@ -16,6 +16,8 @@ type Exception={id:string;status:string;reason:string;attempts:number};
 const labels:Record<string,string>={
  READY:'대기',REVIEW:'추가 근거 필요',FAILED:'실패',NO_CHANGE:'변경 없음',APPLIED:'자동 처리',UNDONE:'되돌림',
  OBSERVE:'입출금 방향 등록',CONFIRM:'금융 유형 확정',LINK:'본인 이체 연결',
+ ESTIMATE:'금융 유형 추정',CATEGORY:'카테고리 추정',REFUND_LINK:'환불 원결제 연결',
+ RELATION_ESTIMATE:'기존 관계 유형 반영',REFUND_ESTIMATE:'환불 추정',CASH_PAIR:'시각을 보존한 현금 이동 연결',
  QUEUED:'새 거래·근거 변경',INCREMENTAL:'증분 검사',DAILY:'일일 검사',OWNER_SCAN:'즉시 검사',
  FINANCIAL_MEANING_EVIDENCE_REQUIRED:'금융 유형 근거 부족',
  OWNER_OR_ACCOUNT_PROTECTED:'직접 결정 또는 계좌 보호',
@@ -32,12 +34,14 @@ export function MoneyIntegrityPanel(){
  const runs=useMoneyData<Run[]>(details?path+'/runs':null);
  const exceptions=useMoneyData<Exception[]>(details?path+'/exceptions':null);
  const [from,setFrom]=useState('');
+ const [estimate,setEstimate]=useState<boolean|null>(null);
  const fromDate=from||policy?.fromDate||'';
  const [busy,setBusy]=useState(false),locked=useRef(false);
  const [trial,setTrial]=useState<Trial|null>(null);
  const [message,setMessage]=useState(''),[error,setError]=useState('');
  const [undoIds,setUndoIds]=useMoneyViewState<Record<string,string>>('money-integrity-undo',()=>({}));
- const settings={fromDate,confirmOrdinary:policy?.confirmOrdinary??true,publishDirection:policy?.publishDirection??true,linkTransfers:policy?.linkTransfers??true};
+ const settings={fromDate,confirmOrdinary:policy?.confirmOrdinary??true,publishDirection:policy?.publishDirection??true,
+  linkTransfers:policy?.linkTransfers??true,estimate:estimate??policy?.estimate??false};
  function refresh(financial=false){
   cache.invalidate(key=>key===path||key.startsWith(path+'/')||key==='/financial-engine/status');
   if(financial)cache.mutate('transaction');
@@ -54,12 +58,13 @@ export function MoneyIntegrityPanel(){
   void execute(async()=>{
    const next=await api.put<Policy>(path+'/policy',{...settings,enabled:!policy.enabled,expectedVersion:policy.version});
    setMessage(next.enabled?'서버 자동 처리를 켰습니다.':'서버 자동 처리를 일시정지했습니다.');
+   setEstimate(null);
    refresh();
   });
  }
- function undo(target:string,kind:'runs'|'changes'){
+ function undo(target:string,kind:'runs'|'changes'|'tracking-estimates'){
   void execute(async()=>{
-   const key=kind+'/'+target,requestId=undoIds[key]??crypto.randomUUID();
+   const key=target?kind+'/'+target:kind,requestId=undoIds[key]??crypto.randomUUID();
    setUndoIds(old=>({...old,[key]:requestId}));
    let outcome:UnifiedOutcome;
    try{outcome=await api.post<UnifiedOutcome>(path+'/'+key+'/undo',{requestId});}
@@ -83,6 +88,8 @@ export function MoneyIntegrityPanel(){
     {' · '}증분 검사 {result.data?.incrementalMinutes}분 · 일일 검사 {result.data?.dailyKst} KST</p>
    <p>검증된 입출금 방향과 금융 유형을 반영하고 근거가 일치한 본인 이체를 연결합니다.</p>
    <div className="al-engine-actions">
+    <label><input type="checkbox" checked={settings.estimate} disabled={busy||policy.enabled}
+     onChange={e=>{setEstimate(e.target.checked);setTrial(null);}}/> 금융 유형·카테고리 추정 및 과거 추적 공백 보완</label>
     <label>자동 검사 시작일 <input type="date" value={fromDate} disabled={busy||policy.enabled}
      onChange={e=>{setFrom(e.target.value);setTrial(null);}}/></label>
     <button type="button" disabled={busy||!fromDate} onClick={()=>void execute(async()=>{
@@ -99,6 +106,8 @@ export function MoneyIntegrityPanel(){
     <button type="button" aria-expanded={details} onClick={()=>setDetails(!details)}>실행 이력 및 예외</button>
    </div>
    {result.data?.counts?.length? <p>{result.data.counts.map(item=>(labels[item.status]??item.status)+' '+item.count+'건').join(' · ')}</p>:null}
+   {!!result.data?.trackingEstimates?.length&&<p>과거 추적 추정 {result.data.trackingEstimates.length}개 기간
+    {' '}<button type="button" disabled={busy} onClick={()=>undo('','tracking-estimates')}>추적 추정 되돌리기</button></p>}
   </>}
   {trial&&<p role="status">예상 결과 {trial.examined}건{trial.partial?' · 일부 조회':''} · {Object.entries(trial.counts).map(([k,n])=>(labels[k]??k)+' '+n+'건').join(' · ')}</p>}
   {message&&<p role="status">{message}</p>}

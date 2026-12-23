@@ -27,7 +27,11 @@ public class MoneyIntegrityService {
     private static final int BATCH=25;
     private static final String CANDIDATES="""
         from money_transactions t where t.user_id=? and t.occurred_at>=? and t.occurred_at<=now()
-          and t.meaning_state='UNRESOLVED' and t.type in ('INCOME','EXPENSE')
+          and (t.meaning_state='UNRESOLVED' and t.type in ('INCOME','EXPENSE')
+               or ? and t.meaning_state='CONFIRMED' and
+                   (t.type in ('INCOME','EXPENSE') and t.category_id is null or t.type='REFUND' and t.refund_of is null
+                    or t.type='INCOME' and t.refund_of is null and exists(select 1 from money_owner_financial_decisions d
+                          where d.user_id=t.user_id and d.transaction_id=t.id and d.declared_type='REFUND')))
           and not t.excluded and t.merged_into is null
         """;
     private final JdbcTemplate db;
@@ -45,16 +49,22 @@ public class MoneyIntegrityService {
         itemTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     }
 
-    public record Policy(boolean enabled,boolean confirmOrdinary,boolean publishDirection,boolean linkTransfers,LocalDate fromDate,long version,Instant lastSuccessAt) {}
-    public record Change(Boolean enabled,Boolean confirmOrdinary,Boolean publishDirection,Boolean linkTransfers,LocalDate fromDate,Long expectedVersion) {}
-    public record Trial(LocalDate fromDate,Boolean confirmOrdinary,Boolean publishDirection,Boolean linkTransfers) {}
+    public record Policy(boolean enabled,boolean confirmOrdinary,boolean publishDirection,boolean linkTransfers,LocalDate fromDate,long version,Instant lastSuccessAt,boolean estimate) {}
+    public record Change(Boolean enabled,Boolean confirmOrdinary,Boolean publishDirection,Boolean linkTransfers,LocalDate fromDate,Long expectedVersion,Boolean estimate) {
+        public Change(Boolean enabled,Boolean confirm,Boolean direction,Boolean transfers,LocalDate from,Long version) {
+            this(enabled,confirm,direction,transfers,from,version,null);
+        }
+    }
+    public record Trial(LocalDate fromDate,Boolean confirmOrdinary,Boolean publishDirection,Boolean linkTransfers,Boolean estimate) {
+        public Trial(LocalDate from,Boolean confirm,Boolean direction,Boolean transfers) {this(from,confirm,direction,transfers,false);}
+    }
     public record Undo(UUID requestId) {}
     private record Plan(String action,String reason,UUID proofRef,String fingerprint,UUID related) {
         static Plan review(String reason) { return new Plan(null,reason,null,null,null); }
     }
     private record Projection(String defaults,String evidence,long version) {}
     private record State(long version,String meaning,String direction,UUID category,String title,String memo,
-            long overrideVersion,long classificationVersion,Projection projection,String sourceStamp) {}
+            long overrideVersion,long classificationVersion,Projection projection,String sourceStamp,String type,UUID refundOf) {}
     private record PairState(State debit,State credit) {}
     private record Cash(TransactionType type,UUID from,UUID to,BigDecimal amount,String currency,Instant occurredAt,boolean excluded,UUID merged) {}
 
@@ -62,16 +72,20 @@ public class MoneyIntegrityService {
 
     private Policy policy(UUID owner) {
         return db.query("""
-            select enabled,confirm_ordinary,publish_direction,link_transfers,from_date,version,last_success_at
+            select enabled,confirm_ordinary,publish_direction,link_transfers,from_date,version,last_success_at,estimate
               from money_integrity_policy where user_id=?
             """,(r,n)->new Policy(r.getBoolean(1),r.getBoolean(2),r.getBoolean(3),r.getBoolean(4),r.getObject(5,LocalDate.class),
-                r.getLong(6),r.getTimestamp(7)==null?null:r.getTimestamp(7).toInstant()),owner).stream()
-            .findFirst().orElse(new Policy(false,true,true,true,LocalDate.now(SEOUL),0,null));
+                r.getLong(6),r.getTimestamp(7)==null?null:r.getTimestamp(7).toInstant(),r.getBoolean(8)),owner).stream()
+            .findFirst().orElse(new Policy(false,true,true,true,LocalDate.now(SEOUL),0,null,false));
     }
 
     public Map<String,Object> status() {
         UUID owner=owner();
         return Map.of("policy",policy(owner),"batchLimit",BATCH,"incrementalMinutes",15,"dailyKst","03:00",
+                "trackingEstimates",db.queryForList("""
+                    select account_id,kind,valid_from,valid_until,selected,policy_version
+                     from money_integrity_tracking_estimates where user_id=? and undone_at is null order by kind,account_id
+                    """,owner),
                 "counts",db.queryForList("""
                     select status,count(*) as count from money_integrity_work where user_id=? group by status
                     """,owner));
@@ -98,20 +112,21 @@ public class MoneyIntegrityService {
 
     private static Timestamp start(LocalDate date){ return Timestamp.from(date.atStartOfDay(SEOUL).toInstant()); }
 
-    private void validate(LocalDate from,Boolean confirm,Boolean observe,Boolean transfers) {
-        require(from!=null&&!from.isAfter(LocalDate.now(SEOUL))&&confirm!=null&&observe!=null&&transfers!=null&&(confirm||observe||transfers),
+    private void validate(LocalDate from,Boolean confirm,Boolean observe,Boolean transfers,boolean estimate) {
+        require(from!=null&&!from.isAfter(LocalDate.now(SEOUL))&&confirm!=null&&observe!=null&&transfers!=null&&(confirm||observe||transfers||estimate),
                 "시작일과 자동 처리 범위를 확인하세요.");
     }
 
     public Map<String,Object> preview(Trial input) {
         require(input!=null,"검사 조건이 필요합니다.");
-        validate(input.fromDate(),input.confirmOrdinary(),input.publishDirection(),input.linkTransfers());
+        boolean estimate=Boolean.TRUE.equals(input.estimate());
+        validate(input.fromDate(),input.confirmOrdinary(),input.publishDirection(),input.linkTransfers(),estimate);
         var owner=owner();
         return tx.execute(status->{
             var money=new MoneyService(db,()->owner,json);
-            var scope=new Policy(false,input.confirmOrdinary(),input.publishDirection(),input.linkTransfers(),input.fromDate(),0,null);
+            var scope=new Policy(false,input.confirmOrdinary(),input.publishDirection(),input.linkTransfers(),input.fromDate(),0,null,estimate);
             var accounts=money.accounts();
-            var ids=db.queryForList("select t.id "+CANDIDATES+" order by t.occurred_at,t.id limit 1001",UUID.class,owner,start(input.fromDate()));
+            var ids=db.queryForList("select t.id "+CANDIDATES+" order by t.occurred_at,t.id limit 1001",UUID.class,owner,start(input.fromDate()),estimate);
             var counts=new TreeMap<String,Integer>();
             var amounts=new TreeMap<String,BigDecimal>();
             var examples=new ArrayList<Map<String,Object>>();
@@ -131,20 +146,28 @@ public class MoneyIntegrityService {
 
     public Policy changePolicy(Change input) {
         require(input!=null&&input.enabled()!=null&&input.expectedVersion()!=null,"정책 상태와 버전이 필요합니다.");
-        validate(input.fromDate(),input.confirmOrdinary(),input.publishDirection(),input.linkTransfers());
         UUID owner=owner();
         return tx.execute(status->{
             lock(owner);
             Policy before=policy(owner);
             if(before.version()!=input.expectedVersion())throw new OptimisticLockConflictException("자동 처리 정책이 변경되었습니다.");
+            boolean estimate=input.estimate()==null?before.estimate():input.estimate();
+            validate(input.fromDate(),input.confirmOrdinary(),input.publishDirection(),input.linkTransfers(),estimate);
             db.update("""
-                insert into money_integrity_policy(user_id,enabled,confirm_ordinary,publish_direction,link_transfers,from_date,version)
-                values (?,?,?,?,?,?,1) on conflict(user_id) do update set enabled=excluded.enabled,
+                insert into money_integrity_policy(user_id,enabled,confirm_ordinary,publish_direction,link_transfers,from_date,estimate,version)
+                values (?,?,?,?,?,?,?,1) on conflict(user_id) do update set enabled=excluded.enabled,estimate=excluded.estimate,
                    confirm_ordinary=excluded.confirm_ordinary,publish_direction=excluded.publish_direction,
                    link_transfers=excluded.link_transfers,from_date=excluded.from_date,version=money_integrity_policy.version+1,updated_at=now()
-                """,owner,input.enabled(),input.confirmOrdinary(),input.publishDirection(),input.linkTransfers(),input.fromDate());
+                """,owner,input.enabled(),input.confirmOrdinary(),input.publishDirection(),input.linkTransfers(),input.fromDate(),estimate);
             var after=policy(owner);
-            if(after.enabled())enqueue(owner,after,true);
+            if(after.enabled()){
+                if(after.estimate()) {
+                    new MoneyIntegrityEstimation(db,owner).fillTracking(start(after.fromDate()),after.version());
+                    db.update("update money_integrity_work set status='READY',due_at=now(),attempts=0 where user_id=? and status in ('APPLIED','NO_CHANGE') and transaction_id in (select t.id "+CANDIDATES+")",
+                            owner,owner,start(after.fromDate()),true);
+                }
+                enqueue(owner,after,true);
+            }
             return after;
         });
     }
@@ -157,6 +180,15 @@ public class MoneyIntegrityService {
             require(p.enabled(),"자동 처리 정책이 일시정지 또는 미설정 상태입니다.");
             enqueue(owner,p,true);
             return run(owner,p,"OWNER_SCAN");
+        });
+    }
+
+    public Map<String,Object> undoTracking(Undo input) {
+        require(input!=null&&input.requestId()!=null,"되돌리기 요청 ID가 필요합니다.");
+        UUID owner=owner();
+        return commands.execute(owner,input.requestId(),"MONEY_INTEGRITY_TRACKING_UNDO",List.of("TRACKING_ESTIMATES"),()->{
+            int undone=db.update("update money_integrity_tracking_estimates set undone_at=now() where user_id=? and undone_at is null",owner);
+            return Map.of("undone",undone,"cashDelta",BigDecimal.ZERO);
         });
     }
 
@@ -188,12 +220,17 @@ public class MoneyIntegrityService {
     }
 
     private void enqueue(UUID owner,Policy p,boolean retryReview) {
+        String reconsider=p.estimate()?"""
+            or money_integrity_work.status='APPLIED' and exists(select 1 from money_transactions r
+                 where r.user_id=excluded.user_id and r.id=excluded.transaction_id
+                   and r.type='REFUND' and r.refund_of is null)
+            """:"";
         String onConflict=retryReview?"""
             on conflict(user_id,transaction_id) do update set status='READY',due_at=now(),attempts=0,updated_at=now()
              where money_integrity_work.status in ('REVIEW','FAILED')
-            """:" on conflict(user_id,transaction_id) do nothing";
+            """+reconsider:" on conflict(user_id,transaction_id) do nothing";
         db.update("insert into money_integrity_work(user_id,transaction_id) select t.user_id,t.id "+CANDIDATES+onConflict,
-                owner,start(p.fromDate()));
+                owner,start(p.fromDate()),p.estimate());
     }
 
     private void lock(UUID id) {
@@ -256,23 +293,52 @@ public class MoneyIntegrityService {
 
     private Plan plan(UUID owner,Policy p,MoneyService money,MoneyTransaction fact,List<MoneyAccount> accounts) {
         UUID id=fact.id();
+        var estimation=new MoneyIntegrityEstimation(db,owner);
         Direction direction=MoneyFinancialEvidence.simpleDirection(fact);
         UUID account=direction==Direction.OUT?fact.fromAccountId():fact.toAccountId();
-        if(!"UNRESOLVED".equals(fact.meaningState())||direction==null||fact.excluded()||fact.mergedInto()!=null
-                ||!fact.currency().equals("KRW")||fact.manual()||fact.refundOf()!=null||fact.transferDestinationStatus()!=null
+        if(fact.excluded()||fact.mergedInto()!=null||!fact.currency().equals("KRW")
                 ||fact.occurredAt().isBefore(start(p.fromDate()).toInstant())||fact.occurredAt().isAfter(Instant.now()))
             return Plan.review("OUTSIDE_SCOPE");
+        boolean declaredRefund=p.estimate()&&fact.toAccountId()!=null&&fact.refundOf()==null&&estimation.declaredRefund(id);
+        if(p.estimate()&&fact.refundOf()==null&&fact.toAccountId()!=null
+                && (declaredRefund||fact.type()==TransactionType.REFUND||direction==Direction.IN&&estimation.refundHint(fact))){
+            UUID purchase=estimation.refundOriginal(fact);
+            if(purchase!=null && (declaredRefund||fact.type()==TransactionType.REFUND||
+                    !fact.manual()&&!MoneyFinancialEvidence.ownerProtected(db,owner,id)&&estimation.cashBacked(fact,direction)))
+                return new Plan("REFUND_LINK","UNIQUE_MERCHANT_PURCHASE",purchase,
+                        commands.fingerprint(List.of("REFUND_LINK",cash(fact),purchase)),purchase);
+            if(fact.type()==TransactionType.REFUND&&!estimation.estimatedRefund(id))
+                return new Plan("REFUND_ESTIMATE","KNOWN_REFUND_ORIGINAL_PENDING",id,
+                        commands.fingerprint(List.of("REFUND_ESTIMATE",cash(fact))),null);
+            return Plan.review("REFUND_ORIGINAL_PENDING");
+        }
+        if("CONFIRMED".equals(fact.meaningState())&&p.estimate()&&direction!=null) {
+            UUID category=estimation.category(fact,false);
+            if(category!=null)return new Plan("CATEGORY","CATEGORY_REFERENCE_OR_FALLBACK",category,
+                   commands.fingerprint(List.of("CATEGORY",cash(fact),category)),category);
+            return Plan.review("OUTSIDE_SCOPE");
+        }
+        if(!"UNRESOLVED".equals(fact.meaningState())||direction==null||fact.manual()
+                ||fact.refundOf()!=null||fact.transferDestinationStatus()!=null)
+            return Plan.review("OUTSIDE_SCOPE");
+        String ownerRelation=p.estimate()?estimation.ownerRelation(id,direction):null;
+        if(ownerRelation!=null)return new Plan("RELATION_ESTIMATE",ownerRelation,id,
+                commands.fingerprint(List.of("RELATION_ESTIMATE",ownerRelation,cash(fact))),null);
         if(accounts.stream().noneMatch(a->a.id().equals(account)&&!a.archived())||MoneyFinancialEvidence.ownerProtected(db,owner,id))
             return Plan.review("OWNER_OR_ACCOUNT_PROTECTED");
         String conflict=MoneyFinancialEvidence.reviewConflict(db,owner,fact);
         if(conflict!=null)return Plan.review(conflict);
+        if(p.estimate()&&p.linkTransfers()&&fact.categoryId()==null){
+            UUID atm=estimation.atmCounterpart(money,fact,direction);
+            if(atm!=null)return cashPairPlan(fact,money.transaction(atm),"UNIQUE_ATM_ROUND_TRIP");
+        }
         var pair=MoneyFinancialEvidence.transfer(db,owner,money,fact,accounts);
         if(pair!=null){
             if(!p.linkTransfers()||pair.counterpartId()==null||"TRANSFER_COUNTERPART_PROTECTED".equals(pair.reason()))
                 return Plan.review(pair.reason());
             var other=money.transaction(pair.counterpartId());
-            if(!fact.occurredAt().equals(other.occurredAt())||!fact.occurrencePrecision().equals(other.occurrencePrecision())
-                ||other.manual()||other.categoryId()!=null||fact.categoryId()!=null
+            boolean sameClock=fact.occurredAt().equals(other.occurredAt())&&fact.occurrencePrecision().equals(other.occurrencePrecision());
+            if(!sameClock&&!p.estimate()||other.manual()||other.categoryId()!=null||fact.categoryId()!=null
                 ||MoneyStatementProtection.hasSource(db,owner,id)||MoneyStatementProtection.hasSource(db,owner,other.id())
                 ||MoneyFinancialEvidence.reviewConflict(db,owner,other)!=null)
                 return Plan.review("TRANSFER_CLOCK_OR_SOURCE_REVIEW");
@@ -283,6 +349,7 @@ public class MoneyIntegrityService {
             if(source==null||peer==null||a.overrideVersion()!=0||b.overrideVersion()!=0
                 ||a.classificationVersion()!=0||b.classificationVersion()!=0||a.projection()!=null||b.projection()!=null)
                 return Plan.review("TRANSFER_METADATA_PROTECTED");
+            if(!sameClock)return cashPairPlan(fact,other,"RECIPROCAL_SOURCE_CLOCKS_PRESERVED");
             var debit=direction==Direction.OUT?fact:other;
             var credit=direction==Direction.OUT?other:fact;
             var refs=List.of(source.id(),peer.id()).stream().sorted().toList();
@@ -296,10 +363,16 @@ public class MoneyIntegrityService {
                 return new Plan("CONFIRM",rule==null?"VERIFIED_EXTERNAL_ACTIVITY":"EXACT_OWNER_RULE_AND_SOURCE",
                         proof.attemptId(),commands.fingerprint(Arrays.asList("CONFIRM",cash(fact),proof,rule)),null);
         }
-        if(p.publishDirection()){
+        if(p.estimate()||p.publishDirection()){
             var directionService=new MoneyObservedDirectionService(db,()->owner,money,commands);
             var candidate=directionService.inspect(owner,fact,accounts);
-            if("REGISTER_OBSERVED_DIRECTION".equals(candidate.disposition())){
+            boolean registered="REGISTER_OBSERVED_DIRECTION".equals(candidate.disposition());
+            if(p.estimate()&&(registered||"ALREADY_REGISTERED".equals(candidate.disposition())&&estimation.cashBacked(fact,direction))){
+                if(estimation.reserved(fact))return Plan.review("SPECIAL_RELATION_PENDING");
+                return new Plan("ESTIMATE","OBSERVED_CASH_DIRECTION",id,
+                        commands.fingerprint(List.of("ESTIMATE",cash(fact))),null);
+            }
+            if(registered&&p.publishDirection()){
                 var raw=MoneyFinancialEvidence.primaryAttempt(money,fact);
                 var statements=db.queryForList("""
                     select r.id from money_statement_effects e join money_statement_rows r on r.user_id=e.user_id and r.id=e.row_id
@@ -308,9 +381,15 @@ public class MoneyIntegrityService {
                 UUID ref=raw!=null?raw.id():statements.isEmpty()?null:statements.getFirst();
                 if(ref!=null)return new Plan("OBSERVE",candidate.disposition(),ref,
                         commands.fingerprint(Arrays.asList("OBSERVE",cash(fact),ref,statements)),null);
-            }else if(!"ALREADY_REGISTERED".equals(candidate.disposition()))return Plan.review(candidate.disposition());
+            }else if(!registered&&!"ALREADY_REGISTERED".equals(candidate.disposition()))return Plan.review(candidate.disposition());
         }
         return Plan.review("FINANCIAL_MEANING_EVIDENCE_REQUIRED");
+    }
+
+    private Plan cashPairPlan(MoneyTransaction first,MoneyTransaction second,String reason) {
+        var rows=List.of(first,second).stream().sorted(Comparator.comparing(MoneyTransaction::id)).toList();
+        return new Plan("CASH_PAIR",reason,rows.getFirst().id(),commands.fingerprint(
+                List.of("CASH_PAIR",rows.getFirst().id(),cash(rows.getFirst()),rows.getLast().id(),cash(rows.getLast()))),second.id());
     }
 
     private BigDecimal process(UUID owner,Policy p,UUID runId,MoneyService money,List<MoneyAccount> accounts,UUID id) {
@@ -331,33 +410,73 @@ public class MoneyIntegrityService {
             applyTransfer(owner,runId,money,fact,money.transaction(plan.related()),plan);
             return BigDecimal.ZERO;
         }
+        if("CASH_PAIR".equals(plan.action())){
+            applyCashPair(owner,p,runId,money,fact,money.transaction(plan.related()),plan);
+            return BigDecimal.ZERO;
+        }
         var before=state(owner,id);
         var cash=cash(fact);
-        boolean confirm="CONFIRM".equals(plan.action());
-        int updated=db.update("""
-            update money_transactions set version=version+1,meaning_state=?,
-                observed_direction=case when ? then observed_direction else type end
-             where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'
-              and not excluded and merged_into is null
-            """,confirm?"CONFIRMED":"UNRESOLVED",confirm,owner,id,before.version());
+        boolean categoryOnly="CATEGORY".equals(plan.action());
+        boolean estimate="ESTIMATE".equals(plan.action());
+        boolean refund="REFUND_LINK".equals(plan.action());
+        boolean refundEstimate="REFUND_ESTIMATE".equals(plan.action());
+        boolean relationEstimate="RELATION_ESTIMATE".equals(plan.action());
+        boolean confirm="CONFIRM".equals(plan.action())||estimate||relationEstimate;
+        int updated;
+        if(categoryOnly){
+            updated=db.update("""
+               update money_transactions set category_id=?,version=version+1
+               where user_id=? and id=? and version=? and category_id is null and meaning_state='CONFIRMED'
+               """,plan.related(),owner,id,before.version());
+        }else if(refund){
+            updated=db.update("""
+               update money_transactions set type='REFUND',refund_of=?,meaning_state='CONFIRMED',version=version+1
+               where user_id=? and id=? and version=? and refund_of is null
+               """,plan.related(),owner,id,before.version());
+        }else if(refundEstimate){
+            updated=db.update("""
+               update money_transactions set version=version+1
+                where user_id=? and id=? and version=? and type='REFUND' and refund_of is null
+               """,owner,id,before.version());
+        }else{
+            updated=db.update("""
+                update money_transactions set version=version+1,meaning_state=?,
+                    observed_direction=case when ? then observed_direction else type end
+                 where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'
+                  and not excluded and merged_into is null
+                """,confirm?"CONFIRMED":"UNRESOLVED",confirm&&!estimate,owner,id,before.version());
+        }
         if(updated!=1)throw new OptimisticLockConflictException("자동 처리 중 거래가 변경되었습니다.");
-        if(confirm){
+        if(confirm&&!relationEstimate){
             money.applyConfirmedBookkeepingRules(id);
-            applyConsistentReference(owner,id);
+            if(estimate){
+                UUID category=new MoneyIntegrityEstimation(db,owner).category(money.transaction(id),true);
+                if(category!=null)db.update("update money_transactions set category_id=? where user_id=? and id=? and category_id is null",category,owner,id);
+            }else applyConsistentReference(owner,id);
         }
         var after=state(owner,id);
-        if(!cash.equals(cash(money.transaction(id))))throw new CashInvariantViolation();
+        if(refund?!flow(fact,fact).equals(flow(money.transaction(id),money.transaction(id))):!cash.equals(cash(money.transaction(id))))throw new CashInvariantViolation();
         UUID change=UUID.randomUUID();
         db.update("""
             insert into money_integrity_change(user_id,id,run_id,transaction_id,action,proof_ref,proof_fingerprint,before_value,after_value)
              values (?,?,?,?,?,?,?,cast(? as jsonb),cast(? as jsonb))
             """,owner,change,runId,id,plan.action(),plan.proofRef(),plan.fingerprint(),json.writeValueAsString(before),json.writeValueAsString(after));
         // The established V4 income projection and ledger UI already recognize this automatic audit action.
-        new MoneyMeaningService(db,()->owner,json).audit(id,confirm?"FINANCIAL_ENGINE_AUTO_CONFIRM":"INTEGRITY_OBSERVED_DIRECTION",
-                Map.of("version",before.version()),Map.of("origin","AUTO","type",fact.type(),"version",after.version(),
+        String auditAction=switch(plan.action()){
+            case "ESTIMATE" -> "INTEGRITY_ESTIMATE";
+            case "CATEGORY" -> "INTEGRITY_CATEGORY_ESTIMATE";
+            case "REFUND_LINK" -> "INTEGRITY_REFUND_LINK";
+            case "REFUND_ESTIMATE" -> "INTEGRITY_REFUND_ESTIMATE";
+            case "RELATION_ESTIMATE" -> "INTEGRITY_RELATION_ESTIMATE";
+            case "CONFIRM" -> "FINANCIAL_ENGINE_AUTO_CONFIRM";
+            default -> "INTEGRITY_OBSERVED_DIRECTION";
+        };
+        new MoneyMeaningService(db,()->owner,json).audit(id,auditAction,
+                Map.of("version",before.version()),Map.of("origin",estimate||categoryOnly||refundEstimate||relationEstimate?"ESTIMATE":"AUTO",
+                    "type",fact.type(),"version",after.version(),
                     "runId",runId,"changeId",change,"reason",plan.reason(),"policyVersion",p.version()));
         finish(owner,id,"APPLIED",plan.reason());
-        return confirm?fact.amount():BigDecimal.ZERO;
+        return confirm&&!relationEstimate?fact.amount():BigDecimal.ZERO;
     }
 
     private void applyConsistentReference(UUID owner,UUID id){
@@ -413,6 +532,32 @@ public class MoneyIntegrityService {
     }
 
     private record Leg(UUID account,BigDecimal signed,Instant occurredAt,String currency) {}
+
+    private void applyCashPair(UUID owner,Policy policy,UUID run,MoneyService money,MoneyTransaction a,MoneyTransaction b,Plan plan){
+        var before=new PairState(state(owner,a.id()),state(owner,b.id()));
+        for(var fact:List.of(a,b)){
+            if(db.update("""
+                update money_transactions set meaning_state='CONFIRMED',version=version+1
+                 where user_id=? and id=? and version=? and meaning_state='UNRESOLVED'
+                """,owner,fact.id(),fact.version())!=1)throw new OptimisticLockConflictException("양쪽 거래가 변경되었습니다.");
+            if(!cash(fact).equals(cash(money.transaction(fact.id()))))throw new CashInvariantViolation();
+        }
+        var after=new PairState(state(owner,a.id()),state(owner,b.id()));
+        UUID change=UUID.randomUUID();
+        db.update("""
+            insert into money_integrity_change(user_id,id,run_id,transaction_id,related_transaction_id,action,proof_ref,
+                proof_fingerprint,before_value,after_value) values(?,?,?,?,?,'CASH_PAIR',?,?,cast(? as jsonb),cast(? as jsonb))
+            """,owner,change,run,a.id(),b.id(),plan.proofRef(),plan.fingerprint(),
+                json.writeValueAsString(before),json.writeValueAsString(after));
+        var audit=new MoneyMeaningService(db,()->owner,json);
+        for(var fact:List.of(a,b)){
+            var peer=fact.id().equals(a.id())?b:a;
+            audit.audit(fact.id(),"INTEGRITY_CASH_PAIR",Map.of("version",fact.version()),
+                    Map.of("origin","AUTO","version",fact.version()+1,"peerId",peer.id(),"peerVersion",peer.version()+1,
+                        "runId",run,"changeId",change,"reason",plan.reason(),"policyVersion",policy.version()));
+            finish(owner,fact.id(),"APPLIED",plan.reason());
+        }
+    }
     private static Set<Leg> flow(MoneyTransaction first,MoneyTransaction second){
         var effects=new HashSet<Leg>();
         for(var fact:List.of(first,second)){
@@ -449,15 +594,23 @@ public class MoneyIntegrityService {
                       (select string_agg(concat_ws(':',s.raw_event_id,s.parse_attempt_id,s.relationship),',' order by s.raw_event_id)
                          from money_transaction_sources s where s.user_id=t.user_id and s.transaction_id=t.id),
                       (select string_agg(e.row_id::text,',' order by e.row_id)
-                         from money_statement_effects e where e.user_id=t.user_id and e.transaction_id=t.id)) as source_stamp
+                         from money_statement_effects e where e.user_id=t.user_id and e.transaction_id=t.id)) as source_stamp,
+                  t.type,t.refund_of
               from money_transactions t
               left join money_bookkeeping_overrides b on b.user_id=t.user_id and b.transaction_id=t.id and b.slot=0
               left join money_classification_state c on c.user_id=t.user_id and c.transaction_id=t.id
               left join money_rule_projections p on p.user_id=t.user_id and p.transaction_id=t.id
              where t.user_id=? and t.id=?
             """,(r,n)->new State(r.getLong(1),r.getString(2),r.getString(3),r.getObject(4,UUID.class),r.getString(5),
-                    r.getString(6),r.getLong(7),r.getLong(8),r.getObject(11)==null?null:new Projection(r.getString(9),r.getString(10),r.getLong(11)),r.getString(12)),
+                    r.getString(6),r.getLong(7),r.getLong(8),r.getObject(11)==null?null:new Projection(r.getString(9),r.getString(10),r.getLong(11)),
+                    r.getString(12),r.getString(13),r.getObject(14,UUID.class)),
                 owner,id).stream().findFirst().orElseThrow(()->new ResourceNotFoundException("소유 거래를 찾을 수 없습니다."));
+    }
+
+    private boolean sameState(State expected, State actual) {
+        return expected.equals(actual)||expected.type()==null&&expected.equals(new State(actual.version(),actual.meaning(),
+                actual.direction(),actual.category(),actual.title(),actual.memo(),actual.overrideVersion(),
+                actual.classificationVersion(),actual.projection(),actual.sourceStamp(),null,null));
     }
 
     public Map<String,Object> undo(UUID target,boolean run,Undo input) {
@@ -472,6 +625,15 @@ public class MoneyIntegrityService {
             var money=new MoneyService(db,()->owner,json);
             for(var row:rows){
                 UUID id=(UUID)row.get("transaction_id");
+                if("CASH_PAIR".equals(row.get("action"))){
+                    var other=(UUID)row.get("related_transaction_id");
+                    var before=json.readValue((String)row.get("before_value"),PairState.class);
+                    var after=json.readValue((String)row.get("after_value"),PairState.class);
+                    undoCashPairRow(owner,money,id,before.debit(),after.debit());
+                    undoCashPairRow(owner,money,other,before.credit(),after.credit());
+                    db.update("update money_integrity_change set undone_at=now() where user_id=? and id=?",owner,row.get("id"));
+                    continue;
+                }
                 if("LINK".equals(row.get("action"))){
                     undoTransfer(owner,money,id,(UUID)row.get("related_transaction_id"),
                             json.readValue((String)row.get("after_value"),PairState.class));
@@ -480,13 +642,18 @@ public class MoneyIntegrityService {
                 }
                 var before=json.readValue((String)row.get("before_value"),State.class);
                 var after=json.readValue((String)row.get("after_value"),State.class);
-                if(!after.equals(state(owner,id))||MoneyFinancialEvidence.ownerProtected(db,owner,id))
+                String action=(String)row.get("action");
+                if(!sameState(after,state(owner,id))||MoneyFinancialEvidence.ownerProtected(db,owner,id)&&
+                       !Set.of("CATEGORY","REFUND_LINK","REFUND_ESTIMATE","RELATION_ESTIMATE").contains(action))
                     throw new OptimisticLockConflictException("후속 거래 수정이 있어 자동 처리 전체를 되돌릴 수 없습니다.");
-                var cash=cash(money.transaction(id));
+                var current=money.transaction(id);
+                var cash=cash(current);
                 db.update("""
-                    update money_transactions set version=version+1,meaning_state=?,observed_direction=?,category_id=?,title=?,memo=?
+                    update money_transactions set version=version+1,meaning_state=?,observed_direction=?,category_id=?,title=?,memo=?,
+                       type=coalesce(?,type),refund_of=case when ? then ? else refund_of end
                      where user_id=? and id=? and version=?
-                    """,before.meaning(),before.direction(),before.category(),before.title(),before.memo(),owner,id,after.version());
+                    """,before.meaning(),before.direction(),before.category(),before.title(),before.memo(),before.type(),
+                        "REFUND_LINK".equals(action),before.refundOf(),owner,id,after.version());
                 if(!Objects.equals(before.projection(),after.projection())){
                     if(before.projection()==null)db.update("delete from money_rule_projections where user_id=? and transaction_id=?",owner,id);
                     else db.update("""
@@ -494,7 +661,9 @@ public class MoneyIntegrityService {
                          where user_id=? and transaction_id=?
                         """,before.projection().defaults(),before.projection().evidence(),owner,id);
                 }
-                if(!cash.equals(cash(money.transaction(id))))throw new CashInvariantViolation();
+                var restored=money.transaction(id);
+                if("REFUND_LINK".equals(action)?!flow(current,current).equals(flow(restored,restored)):!cash.equals(cash(restored)))
+                    throw new CashInvariantViolation();
                 db.update("update money_integrity_change set undone_at=now() where user_id=? and id=?",owner,row.get("id"));
                 finish(owner,id,"UNDONE","OWNER_UNDID_AUTOMATIC_CHANGE");
                 new MoneyMeaningService(db,()->owner,json).audit(id,"INTEGRITY_UNDO",Map.of("version",after.version()),
@@ -504,8 +673,18 @@ public class MoneyIntegrityService {
         });
     }
 
+    private void undoCashPairRow(UUID owner,MoneyService money,UUID id,State before,State after){
+        if(!after.equals(state(owner,id))||MoneyFinancialEvidence.ownerProtected(db,owner,id))
+            throw new OptimisticLockConflictException("연결 후 변경된 거래를 먼저 확인하세요.");
+        var cash=cash(money.transaction(id));
+        db.update("update money_transactions set meaning_state=?,version=version+1 where user_id=? and id=? and version=?",
+                before.meaning(),owner,id,after.version());
+        if(!cash.equals(cash(money.transaction(id))))throw new CashInvariantViolation();
+        finish(owner,id,"UNDONE","OWNER_UNDID_AUTOMATIC_CHANGE");
+    }
+
     private void undoTransfer(UUID owner,MoneyService money,UUID debit,UUID credit,PairState expected){
-        if(!expected.debit().equals(state(owner,debit))||!expected.credit().equals(state(owner,credit))
+        if(!sameState(expected.debit(),state(owner,debit))||!sameState(expected.credit(),state(owner,credit))
                 ||MoneyFinancialEvidence.ownerProtected(db,owner,debit)||MoneyFinancialEvidence.ownerProtected(db,owner,credit))
             throw new OptimisticLockConflictException("이체에 후속 수정이 있어 되돌릴 수 없습니다.");
         var before=flow(money.transaction(debit),money.transaction(credit));

@@ -116,6 +116,10 @@ public class MoneyV4ReadService {
     }
 
     public Metrics summary(LocalDate from, LocalDate to, String currency, String accounts) {
+        return summary(from,to,currency,accounts,false);
+    }
+
+    public Metrics summary(LocalDate from, LocalDate to, String currency, String accounts, boolean excludeEstimated) {
         var params = scope(from, to, currency);
         var scope = accountScope(accounts, params);
         var slices = db.query(facts + """
@@ -124,7 +128,11 @@ public class MoneyV4ReadService {
                    CASE WHEN bucket='L' THEN loan_id END AS loan_id,
                    count(*) AS n, sum(amount) AS total
             FROM contributions WHERE bucket IS NOT NULL AND bucket<>'FAMILY_SUPPORT'
-            """ + scope + """
+            """ + scope + (excludeEstimated?"""
+                AND NOT (estimated_type OR estimated_refund OR estimated_relation
+                  OR bucket IN ('I','FAMILY_SUPPORT') AND missing_income_history
+                  OR bucket IN ('E','L') AND (CASE WHEN applied_type='REFUND' THEN missing_original_history ELSE missing_expense_history END))
+                """:"") + """
             GROUP BY 1,2,3 ORDER BY bucket, total DESC, category_id, loan_id
             """, params, (r,n) -> new Slice(r.getString("bucket"),
                 r.getObject("category_id", UUID.class), r.getObject("loan_id", UUID.class),
