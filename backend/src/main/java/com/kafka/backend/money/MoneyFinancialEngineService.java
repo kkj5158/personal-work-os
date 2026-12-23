@@ -90,9 +90,18 @@ public class MoneyFinancialEngineService {
                                    'FINANCIAL_ENGINE_QUICK_CONFIRM','FINANCIAL_ENGINE_RULE')
                  group by command,status,result->>'reason' order by command,status,reason
                 """, owner());
-        return Map.of("policy", "EVIDENCE_FIRST", "engineVersion", VERSION, "autoConfirmEnabled", autoEnabled(environment), "verifiedOrdinaryAdmissionEnabled", ordinaryAdmissionEnabled(environment),
-                "unresolvedCount", unresolved, "shadowLimit", SHADOW_MAX, "batchLimit", BATCH_MAX,
-                "decisionTotals", results, "commandOutcomes", outcomes);
+        var status=new LinkedHashMap<String,Object>(Map.of("policy","EVIDENCE_FIRST","engineVersion",VERSION,
+                "autoConfirmEnabled",autoEnabled(environment),"verifiedOrdinaryAdmissionEnabled",ordinaryAdmissionEnabled(environment),
+                "unresolvedCount",unresolved,"shadowLimit",SHADOW_MAX,"batchLimit",BATCH_MAX,
+                "decisionTotals",results,"commandOutcomes",outcomes));
+        if(Boolean.TRUE.equals(db.queryForObject("select to_regclass('money_integrity_policy') is not null",Boolean.class))){
+            var policy=db.queryForList("""
+                select enabled,confirm_ordinary,publish_direction,link_transfers,from_date as "fromDate",
+                       version,last_success_at as "lastSuccessAt" from money_integrity_policy where user_id=?
+                """,owner());
+            status.put("integrityPolicy",policy.isEmpty()?Map.of("enabled",false,"version",0):policy.getFirst());
+        }
+        return status;
     }
 
     private long unresolvedCount() {

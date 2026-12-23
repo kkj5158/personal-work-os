@@ -48,7 +48,7 @@ public class MoneyObservedDirectionService {
         return ids.stream().map(id->inspect(owner,money.transaction(id),accounts)).toList();
     }
 
-    private Candidate inspect(UUID owner,MoneyTransaction t,List<MoneyAccount> accounts) {
+    Candidate inspect(UUID owner,MoneyTransaction t,List<MoneyAccount> accounts) {
         var row=new MoneyOwnerFinancialDecision(db,owner).fact(t.id(),false);
         var direction=MoneyFinancialEvidence.simpleDirection(t);
         String status; Object source=null;
