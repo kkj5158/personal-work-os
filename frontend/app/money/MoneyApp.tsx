@@ -160,7 +160,8 @@ export default function MoneyApp() {
     }
   };
   const reviewWithoutPanel = section === "review" && query.get("ai") !== "transfers";
-  const reviewCount = useMoneyData<ReviewCounts>(UNIFIED+"/review/counts").data?.total;
+  const reviewScope = section === "review" ? "" : "?" + new URLSearchParams({from:period.from,to:period.to});
+  const reviewCount = useMoneyData<ReviewCounts>(UNIFIED+"/review/counts"+reviewScope).data?.total;
   // Bookkeeping and the dedicated transfer workflow retain their existing detail panels.
   const workbench = ["bookkeeping","workbench"].includes(section) || section === "review" && !reviewWithoutPanel;
   const [classificationTab] = useMoneyViewState("classification-tab",()=>"categories");

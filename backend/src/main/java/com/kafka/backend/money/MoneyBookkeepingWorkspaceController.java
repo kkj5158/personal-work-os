@@ -35,8 +35,8 @@ public class MoneyBookkeepingWorkspaceController {
     }
 
     @GetMapping("/api/money/bookkeeping/unified/review/counts")
-    public Map<String,Object> reviewCounts() {
-        return workspace.reviewCounts();
+    public Map<String,Object> reviewCounts(@RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to) {
+        return workspace.reviewCounts(from,to);
     }
 
     @GetMapping("/api/money/bookkeeping/unified/review")

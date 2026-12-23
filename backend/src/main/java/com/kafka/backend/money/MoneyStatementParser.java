@@ -32,6 +32,14 @@ public final class MoneyStatementParser implements BankStatementAdapter {
  }
  private static final Pattern IBK_ROW=Pattern.compile("^(\\d+)\\s+(\\d{4}-\\d{2}-\\d{2})\\s*(\\d{2}:\\d{2}:\\d{2})\\s+([\\d,]+)\\s+([\\d,]+)\\s+(-?[\\d,]+)\\s*(.*)$");
  private static final ZoneId KST=ZoneId.of("Asia/Seoul");
+ private static final DateTimeFormatter IBK_CLOCK=DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+      .withResolverStyle(java.time.format.ResolverStyle.STRICT);
+ private static Instant ibkClock(String value){
+  // The native bank export uses 24:00:ss for the first minute of the following business date.
+  boolean midnight=value.matches("\\d{4}-\\d{2}-\\d{2} 24:00:[0-5][0-9]");
+  String source=midnight?value.substring(0,11)+"00"+value.substring(13):value;
+  return LocalDateTime.parse(source,IBK_CLOCK).plusDays(midnight?1:0).atZone(KST).toInstant();
+ }
  public static String hash(byte[] bytes){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}catch(Exception e){throw new IllegalStateException(e);}}
  public static String mask(String s){return s==null?null:s.replaceAll("(?<![0-9])(?:[0-9][ -]?){7,}[0-9](?![0-9])","[REDACTED]");}
  public Statement parse(byte[] bytes,String format,String provider){
@@ -69,7 +77,7 @@ public final class MoneyStatementParser implements BankStatementAdapter {
    if(!found||cells.stream().allMatch(String::isBlank))continue;
    if(cells.size()==13&&cells.get(0).isBlank()&&cells.get(1).equals("합계")){require(totalOut==null,"HTML_XLS_DUPLICATE_TOTALS");totalOut=number(cells.get(2));totalIn=number(cells.get(3));continue;}
    require(totalOut==null&&cells.size()==13&&cells.get(0).matches("[0-9]+"),"HTML_XLS_INVALID_ROW");
-   rows.add(new Row(Integer.parseInt(cells.get(0)),LocalDateTime.parse(cells.get(1),DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(java.time.format.ResolverStyle.STRICT)).atZone(KST).toInstant(),number(cells.get(2)),number(cells.get(3)),number(cells.get(4)),mask(cells.get(5)),1,"[PRIVATE_NATIVE_ROW]"));
+   rows.add(new Row(Integer.parseInt(cells.get(0)),ibkClock(cells.get(1)),number(cells.get(2)),number(cells.get(3)),number(cells.get(4)),mask(cells.get(5)),1,"[PRIVATE_NATIVE_ROW]"));
   }
   require(found&&!rows.isEmpty()&&totalOut!=null&&totalIn!=null,"HTML_XLS_HEADER_OR_TOTALS_MISSING");
   LocalDate from=rows.getLast().occurredAt().atZone(KST).toLocalDate(),to=rows.getFirst().occurredAt().atZone(KST).toLocalDate();

@@ -95,12 +95,40 @@ class MoneyV4ProjectionPostgresTest {
             assertThat(List.of(page.items().getFirst().get("id"),secondPage.items().getFirst().get("id")))
                     .containsExactlyInAnyOrder(first.id(),second.id());
             assertThat(workspace.reviewCounts()).containsEntry("total",4L);
+            assertThat(workspace.reviewCounts(date,date)).containsEntry("total",4L);
+            assertThat(workspace.reviewCounts(date.plusMonths(1),date.plusMonths(1))).containsEntry("total",0L);
 
             var changed=e.unified().edit(first.id(),fixture.edit(first,"TYPE","EXPENSE"));
             assertThat(changed).containsEntry("status","APPLIED");
             assertThat(workspace.table(filter,bucket,null).total()).isEqualTo(1);
             assertThat(workspace.table(filter,bucket,null).filteredAmount()).isEqualByComparingTo("200");
             assertThat(reads.summary(date,date,"KRW",scope).consumption()).isEqualByComparingTo("100");
+        });
+    }
+
+    @Test void metricSearchUsesSignedChartContributionsAndRejectsProvisionalReceipts() {
+        fixture.check(e -> {
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var payer=fixture.account(e,AccountRole.SPENDING);
+            var recipient=fixture.account(e,AccountRole.INCOME_HUB);
+            var date=LocalDate.parse("2026-09-26");
+            var at=MoneyUnifiedBookkeepingPostgresTest.AT;
+            new MoneyMeaningService(e.db(),()->owner,JsonMapper.builder().build()).saveTracking(
+                    new MoneyMeaningService.TrackingInput(List.of(payer.id()),List.of(recipient.id()),0L));
+            MoneyWebPostgresTest.seedSeptemberTracking(e.db());
+            var debit=e.product().save(null,new MoneyProductService.Entry(TransactionType.EXPENSE,payer.id(),null,
+                    new BigDecimal("42000"),at,"합성 결제",null,null,false,null,null));
+            e.product().save(null,new MoneyProductService.Entry(TransactionType.REFUND,null,recipient.id(),
+                    new BigDecimal("12000"),at.plusSeconds(30),"합성 환불",null,null,false,debit.id(),null));
+            var provisional=fixture.tx(e,recipient.id(),false,8000,true);
+            e.db().update("update money_transactions set observed_direction='INCOME' where id=?",provisional.id());
+            var income=e.web().metricBookkeeping(date.toString(),date.toString(),"INCOME",null,10,0,
+                    null,null,null,null,"ALL",null,"KRW",false);
+            assertThat(income).containsEntry("total",0L);
+            var expense=e.web().metricBookkeeping(date.toString(),date.toString(),"EXPENSE",null,10,0,
+                    payer.id().toString(),null,null,null,"ALL",null,"KRW",false);
+            assertThat(expense).containsEntry("total",2L);
+            assertThat((BigDecimal)((Map<?,?>)expense.get("summary")).get("total")).isEqualByComparingTo("30000");
         });
     }
 

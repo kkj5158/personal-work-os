@@ -29,6 +29,12 @@ public class MoneyV4ReadService {
     private final NamedParameterJdbcTemplate db;
     private final CurrentUserProvider users;
     static final String facts = loadProjection();
+    private static final String WITHOUT_ESTIMATES = """
+        AND NOT (estimated_type OR estimated_refund OR estimated_relation
+          OR bucket IN ('I','FAMILY_SUPPORT') AND estimated_category AND NOT admitted_income
+          OR bucket IN ('I','FAMILY_SUPPORT') AND missing_income_history
+          OR bucket IN ('E','L') AND (CASE WHEN applied_type='REFUND' THEN missing_original_history ELSE missing_expense_history END))
+        """;
 
     private static String loadProjection() {
         try {
@@ -36,9 +42,10 @@ public class MoneyV4ReadService {
         } catch (IOException error) { throw new UncheckedIOException(error); }
     }
 
-    static String bookMembership(MapSqlParameterSource params, List<Object> args) {
+    static String bookMembership(MapSqlParameterSource params, List<Object> args, boolean excludeEstimated) {
         params.addValue("previewAdmission",false);
-        var sql = NamedParameterUtils.parseSqlStatement(facts + " SELECT id FROM contributions WHERE bucket=:bucket");
+        var sql = NamedParameterUtils.parseSqlStatement(facts + " SELECT id FROM contributions WHERE bucket=:bucket"
+            + (excludeEstimated ? WITHOUT_ESTIMATES : ""));
         args.addAll(Arrays.asList(NamedParameterUtils.buildValueArray(sql, params, null)));
         return " AND id IN (" + NamedParameterUtils.substituteNamedParameters(sql, params) + ")";
     }
@@ -104,7 +111,7 @@ public class MoneyV4ReadService {
         if (selected == null) return "";
         if (selected.isEmpty()) return " AND false";
         params.addValue("accounts", selected);
-        return " AND (CASE WHEN source_type='REFUND' THEN refund_tracking_account IN (:accounts) ELSE (from_account_id IN (:accounts) OR to_account_id IN (:accounts)) END)";
+        return " AND (CASE WHEN source_type='REFUND' THEN coalesce(refund_tracking_account,to_account_id) IN (:accounts) ELSE (from_account_id IN (:accounts) OR to_account_id IN (:accounts)) END)";
     }
 
     static Set<UUID> parseAccountScope(String accounts) {
@@ -128,11 +135,7 @@ public class MoneyV4ReadService {
                    CASE WHEN bucket='L' THEN loan_id END AS loan_id,
                    count(*) AS n, sum(amount) AS total
             FROM contributions WHERE bucket IS NOT NULL AND bucket<>'FAMILY_SUPPORT'
-            """ + scope + (excludeEstimated?"""
-                AND NOT (estimated_type OR estimated_refund OR estimated_relation
-                  OR bucket IN ('I','FAMILY_SUPPORT') AND missing_income_history
-                  OR bucket IN ('E','L') AND (CASE WHEN applied_type='REFUND' THEN missing_original_history ELSE missing_expense_history END))
-                """:"") + """
+            """ + scope + (excludeEstimated ? WITHOUT_ESTIMATES : "") + """
             GROUP BY 1,2,3 ORDER BY bucket, total DESC, category_id, loan_id
             """, params, (r,n) -> new Slice(r.getString("bucket"),
                 r.getObject("category_id", UUID.class), r.getObject("loan_id", UUID.class),
@@ -230,12 +233,17 @@ public class MoneyV4ReadService {
     }
 
     public IncomeComposition incomeComposition(LocalDate from, LocalDate to, String currency, String accounts) {
+        return incomeComposition(from,to,currency,accounts,false);
+    }
+
+    public IncomeComposition incomeComposition(LocalDate from, LocalDate to, String currency, String accounts, boolean excludeEstimated) {
         var params = scope(from, to, currency);
         var accountFilter = accountScope(accounts, params);
         var slices = db.query(facts + """
             SELECT bucket, assigned_category, count(*) AS n, sum(amount) AS amount
             FROM contributions WHERE bucket IN ('I','FAMILY_SUPPORT')
-            """ + accountFilter + " GROUP BY bucket, assigned_category ORDER BY bucket, amount DESC, assigned_category",
+            """ + accountFilter + (excludeEstimated ? WITHOUT_ESTIMATES : "")
+                + " GROUP BY bucket, assigned_category ORDER BY bucket, amount DESC, assigned_category",
             params, (r, n) -> new Slice(r.getString("bucket"), r.getObject("assigned_category", UUID.class),
                 null, r.getLong("n"), r.getBigDecimal("amount")));
         var income = slices.stream().filter(row -> row.bucket().equals("I")).map(Slice::amount)

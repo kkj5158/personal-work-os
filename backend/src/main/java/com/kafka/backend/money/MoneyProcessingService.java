@@ -149,6 +149,7 @@ public class MoneyProcessingService {
             if(t.excluded()||t.mergedInto()!=null||!"KRW".equals(t.currency())||t.amount().compareTo(c.amount())!=0||!Objects.equals(own.account().id(),c.direction()==Direction.OUT?t.fromAccountId():t.toAccountId())||Duration.between(t.occurredAt(),c.occurredAt()).abs().compareTo(VerifiedMoneyTransferMatcher.PROVIDER_WINDOW)>0)continue;
             // Minute precision can describe separate equal-value movements with intervening cash.
             boolean proof=c.timeSource()==TimeSource.PROVIDER_SECOND&&t.sources().stream().anyMatch(s->Objects.equals(s.evidence().get("provider"),c.provider())&&Objects.equals(s.evidence().get("counterpartyText"),c.counterpartyText()))&&VerifiedMoneyTransferMatcher.sameBalanceIdentity(t,proposal);
+            if(!proof)proof=MoneyStatementAutoAdmission.corroborates(db,owner,t.id(),own.account().id(),c);
             if(!proof&&t.type()==TransactionType.TRANSFER)for(var s:t.sources()){
                 if(s.parseAttemptId()==null||s.relationship()!=SourceRelationship.PRIMARY)continue;
                 var prior=money.attempts(s.rawEventId()).stream().filter(a->a.id().equals(s.parseAttemptId())).findFirst().orElse(null);if(prior==null||prior.candidate()==null)continue;

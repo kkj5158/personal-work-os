@@ -22,6 +22,9 @@ WITH facts AS (
                WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_REFUND_ESTIMATE'
                  AND NOT EXISTS(SELECT 1 FROM money_meaning_audit u WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id
                    AND u.action='INTEGRITY_UNDO' AND u.next_value->>'changeId'=a.next_value->>'changeId'))) AS estimated_refund,
+           EXISTS (SELECT 1 FROM money_meaning_audit a
+               WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_CATEGORY_ESTIMATE'
+                 AND a.next_value->>'version'=t.version::text) AS estimated_category,
            (EXISTS (SELECT 1 FROM money_meaning_audit a WHERE a.user_id=t.user_id AND a.subject_id=t.id
                 AND a.action='INTEGRITY_RELATION_ESTIMATE' AND a.next_value->>'reason'=d.declared_type
                 AND NOT EXISTS(SELECT 1 FROM money_meaning_audit u WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id
@@ -76,7 +79,8 @@ WITH facts AS (
       AND t.type NOT IN ('INITIAL_BALANCE','BALANCE_ADJUSTMENT')
 ), classified AS (
     SELECT f.*, coalesce(cp.basis, pp.basis) AS income_basis,
-           CASE WHEN f.estimated_relation AND f.declared_type in ('SAVINGS','SAVINGS_WITHDRAWAL') THEN f.declared_type
+           CASE WHEN f.declared_type='LOAN_RECEIPT' THEN 'LOAN_RECEIPT'
+                WHEN f.estimated_relation AND f.declared_type in ('SAVINGS','SAVINGS_WITHDRAWAL') THEN f.declared_type
                 WHEN f.declared_type='LOAN_PAYMENT' AND f.relation_status='LOAN_SPLIT_PENDING'
                      AND f.source_type='EXPENSE' AND (f.meaning_state='UNRESOLVED' OR f.estimated_relation)
                      AND f.from_account_id IS NOT NULL AND f.to_account_id IS NULL THEN 'LOAN_PAYMENT'

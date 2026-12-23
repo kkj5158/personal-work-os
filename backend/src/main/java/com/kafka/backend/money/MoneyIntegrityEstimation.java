@@ -15,6 +15,7 @@ final class MoneyIntegrityEstimation {
     private static final Pattern REFUND = Pattern.compile("환불|취소|환입|환급|반환");
     private static final Pattern LOAN_DEBIT = Pattern.compile("대출\\s*(상환|이자)|대출원리금");
     private static final Pattern SAVINGS_MOVEMENT = Pattern.compile("적금|세이프박스");
+    private static final Pattern SAVINGS_RETURN = Pattern.compile("긴급출금|적금\\s*해지|세이프박스\\s*출금");
 
     private final JdbcTemplate db;
     private final UUID owner;
@@ -50,7 +51,7 @@ final class MoneyIntegrityEstimation {
         return db.queryForList("""
             select declared_type from money_owner_financial_decisions where user_id=? and transaction_id=?
               and (declared_type in ('SAVINGS','LOAN_PAYMENT') and ?='OUT'
-                 or declared_type='SAVINGS_WITHDRAWAL' and ?='IN')
+                 or declared_type in ('SAVINGS_WITHDRAWAL','LOAN_RECEIPT') and ?='IN')
             """,String.class,owner,id,direction.name(),direction.name()).stream().findFirst().orElse(null);
     }
 
@@ -61,6 +62,40 @@ final class MoneyIntegrityEstimation {
         if(cashObserved&&"SAVINGS_GATEWAY".equals(account.role().name())&&SAVINGS_MOVEMENT.matcher(label).find()
                 && MoneyObservedDirectionService.statementVerified(db,owner,fact,direction))
             return direction==Direction.OUT?"SAVINGS":"SAVINGS_WITHDRAWAL";
+        return null;
+    }
+
+    record CreditRelation(UUID row,String kind) {}
+
+    CreditRelation statementCreditRelation(MoneyTransaction fact, MoneyAccount account) {
+        if(fact.type()!=TransactionType.INCOME||fact.fromAccountId()!=null||fact.toAccountId()==null) return null;
+        var descriptions=db.queryForList("""
+            select distinct on (r.occurred_at) r.id,r.description,a.kind
+            from money_statement_rows r
+            join money_bank_statements s on s.user_id=r.user_id and s.id=r.statement_id and s.account_id=r.account_id
+            left join money_statement_effects e on e.user_id=r.user_id and e.row_id=r.id and e.cash_key=r.cash_key
+            left join money_integrity_bank_annotations a on a.user_id=r.user_id and a.row_id=r.id
+            where r.user_id=? and r.account_id=? and s.currency='KRW' and r.direction='IN' and r.amount=?
+              and s.verification in ('BANK_PDF_TABLE','OWNER_ATTESTED_NATIVE_REPLAY')
+              and (e.transaction_id=? or a.kind is not null and e.transaction_id is null and r.time_precision='SECOND'
+                and r.occurred_at between ?::timestamptz-interval '59 seconds' and ?::timestamptz+interval '59 seconds'
+                and not exists(select 1 from money_transactions other where other.user_id=r.user_id and other.id<>?
+                    and other.to_account_id=r.account_id and other.amount=r.amount and other.currency='KRW'
+                    and not other.excluded and other.merged_into is null
+                    and other.occurred_at between r.occurred_at-interval '59 seconds' and r.occurred_at+interval '59 seconds'))
+            order by r.occurred_at,a.kind is not null desc,r.id limit 2
+            """,owner,fact.toAccountId(),fact.amount(),fact.id(),Timestamp.from(fact.occurredAt()),
+                Timestamp.from(fact.occurredAt()),fact.id());
+        if(descriptions.size()!=1)return null;
+        var proof=descriptions.getFirst();
+        UUID bankRow=(UUID)proof.get("id");
+        String annotation=(String)proof.get("kind");
+        if("LOAN_RECEIPT".equals(annotation)||"SAVINGS_WITHDRAWAL".equals(annotation))
+            return new CreditRelation(bankRow,annotation);
+        if(!MoneyObservedDirectionService.statementVerified(db,owner,fact,Direction.IN))return null;
+        String label=Objects.toString(proof.get("description"),"").replaceAll("\\s+","");
+        if(label.matches("대출금(?:입금)?|대출실행(?:금)?|신규대출(?:금)?"))return new CreditRelation(bankRow,"LOAN_RECEIPT");
+        if("KAKAO".equals(account.provider())&&SAVINGS_RETURN.matcher(label).find())return new CreditRelation(bankRow,"SAVINGS_WITHDRAWAL");
         return null;
     }
 
@@ -82,6 +117,16 @@ final class MoneyIntegrityEstimation {
     boolean estimatedRefund(UUID id) {
         return Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from money_transactions t where t.user_id=? and t.id=? and "
                 +REFUND_ESTIMATE+")",Boolean.class,owner,id));
+    }
+
+    boolean estimatedIncome(UUID id) {
+        return Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from money_transactions t where t.user_id=? and t.id=? and "
+                +ESTIMATE+")",Boolean.class,owner,id));
+    }
+
+    boolean existingRelation(UUID id) {
+        return Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from money_read_financial_decisions where user_id=? and transaction_id=?)",
+                Boolean.class,owner,id));
     }
 
     UUID refundOriginal(MoneyTransaction fact) {
@@ -133,7 +178,15 @@ final class MoneyIntegrityEstimation {
                 where not exists(select 1 from money_categories parent where parent.user_id=c.user_id and parent.id=c.parent_id and parent.archived)
                 group by c.id
               union all
-              select c.id,1,false,0,null from target t join money_categories c on c.user_id=t.user_id and c.kind=t.type and not c.archived
+              select c.id,1,false,case when regexp_replace(c.name,'[[:space:]]','','g') like '쿠팡풀필%' then 1 else 0 end,null from target t
+                join money_accounts a on a.user_id=t.user_id and a.id=t.to_account_id and a.role='INCOME_HUB'
+                join money_categories c on c.user_id=t.user_id and c.kind='INCOME' and not c.archived
+                join money_v4_income_categories v on v.user_id=c.user_id and v.basis='QUALIFIED' and v.category_id in (c.id,c.parent_id)
+               where t.type='INCOME' and t.merchant ~ '^(인터넷뱅킹|전자금융)?(쿠팡풀필먼트|급여|월급|근로소득)'
+                 and (regexp_replace(c.name,'[[:space:]]','','g') in ('급여','급여소득','근로소득','월급','급여상여')
+                   or t.merchant like '%쿠팡풀필%' and regexp_replace(c.name,'[[:space:]]','','g') like '쿠팡풀필%')
+              union all
+              select c.id,2,false,0,null from target t join money_categories c on c.user_id=t.user_id and c.kind=t.type and not c.archived
                where (t.type='EXPENSE' and c.name in ('기타','기타 지출','기타지출') or
                       t.type='INCOME' and c.name in ('기타','기타 소득','기타소득','기타 수입','기타수입'))
                  and not exists(select 1 from money_categories parent where parent.user_id=c.user_id and parent.id=c.parent_id and parent.archived)
@@ -147,7 +200,7 @@ final class MoneyIntegrityEstimation {
     }
 
     int fillTracking(Timestamp from, long policyVersion) {
-        return db.update("""
+        int tracking=db.update("""
             insert into money_integrity_tracking_estimates(user_id,account_id,kind,valid_from,valid_until,selected,basis_version,policy_version)
             select a.user_id,a.id,s.kind,greatest(?, min(t.occurred_at)),s.effective_at,a.id=any(s.accounts),s.version,?
               from money_accounts a
@@ -166,6 +219,20 @@ final class MoneyIntegrityEstimation {
                 and money_integrity_tracking_estimates.valid_until=excluded.valid_until
                 and money_integrity_tracking_estimates.basis_version=excluded.basis_version
             """,from,policyVersion,owner,from,owner);
+        return tracking+db.update("""
+            insert into money_integrity_membership_estimates
+                (user_id,account_id,valid_from,valid_until,archived,include_in_statistics,policy_version)
+            select a.user_id,a.id,greatest(?,a.created_at),first.effective_at,
+                   first.archived,first.include_in_statistics,?
+            from money_accounts a
+            join lateral (select * from money_statistical_membership_history h
+                where h.user_id=a.user_id and h.account_id=a.id order by h.effective_at limit 1) first on true
+            where a.user_id=? and greatest(?,a.created_at)<first.effective_at
+            on conflict(user_id,account_id) do update set valid_from=excluded.valid_from,policy_version=excluded.policy_version
+              where money_integrity_membership_estimates.undone_at is null
+                and money_integrity_membership_estimates.valid_from>excluded.valid_from
+                and money_integrity_membership_estimates.valid_until=excluded.valid_until
+            """,from,policyVersion,owner,from);
     }
 
     boolean cashBacked(MoneyTransaction fact, Direction direction) {

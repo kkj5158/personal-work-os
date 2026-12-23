@@ -34,16 +34,17 @@ public class MoneyWebService {
  public MoneyAccount inclusion(UUID id,AccountInclusion input){lock();var a=money.account(id);require(input!=null&&input.includeInAssets()!=null&&input.includeInStatistics()!=null,"Inclusion flags required");version(a.version(),input.expectedVersion());db.update("update money_accounts set include_in_assets=?,include_in_statistics=?,version=version+1,updated_at=now() where user_id=? and id=?",input.includeInAssets(),input.includeInStatistics(),owner(),id);return money.account(id);}
 
  private static String bookProjection(boolean v4,boolean cashBasis) {
-  String type=v4?"case when t.type in ('REFUND','LOAN_RECEIPT') then 'INCOME' when t.type='LOAN_PAYMENT' then 'EXPENSE' else t.type end":"t.type";
+  String type=v4&&!cashBasis?"case when t.type in ('REFUND','LOAN_RECEIPT') then 'INCOME' when t.type='LOAN_PAYMENT' then 'EXPENSE' else t.type end":"t.type";
   String state=v4?"(t.meaning_state='CONFIRMED' or (t.meaning_state='UNRESOLVED' and exists(select 1 from money_owner_financial_decisions sd where sd.user_id=t.user_id and sd.transaction_id=t.id and ((t.type='EXPENSE' and t.from_account_id is not null and t.to_account_id is null and sd.declared_type='LOAN_PAYMENT' and sd.relation_status='LOAN_SPLIT_PENDING') or (sd.semantic_category_id is not null and sd.declared_type='LOAN_RECEIPT' and sd.relation_status='LOAN_LINK_PENDING')))))":"t.meaning_state='CONFIRMED'";
   String provisional="t.meaning_state='UNRESOLVED' and t.observed_direction=t.type and not exists(select 1 from money_owner_financial_decisions od where od.user_id=t.user_id and od.transaction_id=t.id)";
   if(v4) state="("+state+" or ("+provisional+"))";
   String detail=v4?"coalesce((select sd.declared_type from money_read_financial_decisions sd where sd.user_id=t.user_id and sd.transaction_id=t.id and (t.meaning_state='UNRESOLVED' or sd.actor_id is null)),case when t.meaning_state='UNRESOLVED' then t.observed_direction else t.type end)":"t.type";
-  String account=v4?"coalesce(t.from_account_id,t.to_account_id)":"coalesce(original.from_account_id,t.from_account_id,t.to_account_id)";
+  String account=v4&&!cashBasis?"coalesce(t.from_account_id,t.to_account_id)":"coalesce(original.from_account_id,t.from_account_id,t.to_account_id)";
   String refund=v4 ? "coalesce((select p.category_id from money_v4_income_categories p where p.user_id=t.user_id and p.basis='REFUND' order by p.category_id limit 1),t.category_id)"
                   : "case when jsonb_exists(ob.overrides,'categoryId') then (ob.overrides->>'categoryId')::uuid else coalesce((op.defaults->>'categoryId')::uuid,original.category_id) end";
   String semanticCategory="(select sd.semantic_category_id from money_owner_financial_decisions sd where sd.user_id=t.user_id and sd.transaction_id=t.id)";
-  String category=v4 ? "case when b.overrides->>'categoryId' is not null then (b.overrides->>'categoryId')::uuid when "+semanticCategory+" is not null then "+semanticCategory+" when jsonb_exists(b.overrides,'categoryId') then null when t.type='REFUND' then " + refund + " else coalesce((rp.defaults->>'categoryId')::uuid,t.category_id) end"
+  String category=cashBasis ? "case when original.id is not null then case when jsonb_exists(ob.overrides,'categoryId') then (ob.overrides->>'categoryId')::uuid else coalesce((op.defaults->>'categoryId')::uuid,original.category_id) end when jsonb_exists(b.overrides,'categoryId') then (b.overrides->>'categoryId')::uuid else coalesce((rp.defaults->>'categoryId')::uuid,t.category_id) end"
+                     : v4 ? "case when b.overrides->>'categoryId' is not null then (b.overrides->>'categoryId')::uuid when "+semanticCategory+" is not null then "+semanticCategory+" when jsonb_exists(b.overrides,'categoryId') then null when t.type='REFUND' then " + refund + " else coalesce((rp.defaults->>'categoryId')::uuid,t.category_id) end"
                      : "case when t.type='REFUND' and original.id is not null then " + refund + " when jsonb_exists(b.overrides,'categoryId') then (b.overrides->>'categoryId')::uuid else coalesce((rp.defaults->>'categoryId')::uuid,t.category_id) end";
   String eligible=v4?"t.type in ('INCOME','EXPENSE','REFUND','LOAN_PAYMENT','LOAN_RECEIPT')":"(t.type in ('INCOME','EXPENSE') or (t.type='REFUND' and original.id is not null))";
   String amount=cashBasis?"t.amount":"case when jsonb_exists(b.overrides,'amount') then (b.overrides->>'amount')::numeric else t.amount end";
@@ -133,8 +134,14 @@ public class MoneyWebService {
   return bookkeeping(from,to,kind,search,limit,offset,includeExcluded,accountIds,categoryIds,minAmount,maxAmount,classificationState,classificationOrigin,currency,ordinarySpending,bookkeepingScope,metricDrilldown,false);
  }
  @Transactional(readOnly=true) public Map<String,Object> bookkeeping(String from,String to,String kind,String search,int limit,int offset,boolean includeExcluded,String accountIds,String categoryIds,BigDecimal minAmount,BigDecimal maxAmount,String classificationState,String classificationOrigin,String currency,boolean ordinarySpending,boolean bookkeepingScope,boolean metricDrilldown,boolean v4){
+  return queryBookkeeping(from,to,kind,search,limit,offset,includeExcluded,accountIds,categoryIds,minAmount,maxAmount,classificationState,classificationOrigin,currency,bookkeepingScope,metricDrilldown,v4,false);
+ }
+ @Transactional(readOnly=true) public Map<String,Object> metricBookkeeping(String from,String to,String kind,String search,int limit,int offset,String accountIds,String categoryIds,BigDecimal minAmount,BigDecimal maxAmount,String classificationState,String classificationOrigin,String currency,boolean excludeEstimated){
+  return queryBookkeeping(from,to,kind,search,limit,offset,false,accountIds,categoryIds,minAmount,maxAmount,classificationState,classificationOrigin,currency,true,true,true,excludeEstimated);
+ }
+ private Map<String,Object> queryBookkeeping(String from,String to,String kind,String search,int limit,int offset,boolean includeExcluded,String accountIds,String categoryIds,BigDecimal minAmount,BigDecimal maxAmount,String classificationState,String classificationOrigin,String currency,boolean bookkeepingScope,boolean metricDrilldown,boolean v4,boolean excludeEstimated){
   require(classificationState!=null&&Set.of("ALL","RECENT_AUTO","UNCLASSIFIED","WORK_NEEDED","READY","ERRORS").contains(classificationState),"분류 상태를 확인해 주세요.");
-  page(limit,offset);var query=bookQuery(from,to,kind,search,includeExcluded,accountIds,categoryIds,minAmount,maxAmount,classificationState,classificationOrigin,bookkeepingScope);String filter=query.filter();Object[] args=query.parameters();
+  page(limit,offset);var query=bookQuery(from,to,kind,search,includeExcluded,accountIds,categoryIds,minAmount,maxAmount,classificationState,classificationOrigin,bookkeepingScope,metricDrilldown);String filter=query.filter();Object[] args=query.parameters();
   if(metricDrilldown){
    require(bookkeepingScope && currency!=null,"집계 거래표의 기간과 통화를 확인하세요.");
    var dates=range(from,to);
@@ -142,7 +149,7 @@ public class MoneyWebService {
       .addValue("start",dates[0]).addValue("end",dates[1]).addValue("currency",currency)
       .addValue("bucket",kind.equals("INCOME")?"I":"E");
    var scoped=new ArrayList<>(Arrays.asList(args));
-   filter+=MoneyV4ReadService.bookMembership(params,scoped);
+   filter+=MoneyV4ReadService.bookMembership(params,scoped,excludeEstimated);
    args=scoped.toArray();
   }
   // The legacy ordinarySpending flag is accepted; every projection now excludes repayments.
@@ -162,7 +169,7 @@ public class MoneyWebService {
  @Transactional(readOnly=true) public Map<String,Object> calendarLedger(String month,String kind,String accountIds,String categoryIds){
   var selected=YearMonth.parse(month);var first=selected.atDay(1);var last=selected.atEndOfMonth();
   var result=new LinkedHashMap<String,Object>(bookkeeping(first.toString(),last.toString(),kind,null,1,0,false,accountIds,categoryIds,null,null));
-  var query=bookQuery(first.toString(),last.toString(),kind,null,false,accountIds,categoryIds,null,null,"ALL",null,false);
+  var query=bookQuery(first.toString(),last.toString(),kind,null,false,accountIds,categoryIds,null,null,"ALL",null,false,false);
   result.put("items",rows(BOOK_BASE+"select *"+query.filter()+" order by \"occurredAt\",id",query.parameters()).stream().map(this::decodeBook).toList());
   @SuppressWarnings("unchecked") var summary=new LinkedHashMap<String,Object>((Map<String,Object>)result.get("summary"));
   var counts=rows(BOOK_BASE+"select count(*) filter(where type='REFUND') as \"refundCount\",count(*) filter(where type<>'REFUND') as \"transactionCount\",count(distinct (\"occurredAt\" at time zone 'Asia/Seoul')::date) filter(where type='EXPENSE') as \"spendingDayCount\",count(distinct (\"occurredAt\" at time zone 'Asia/Seoul')::date) filter(where type='INCOME') as \"incomeDayCount\""+query.filter(),query.parameters()).getFirst();
@@ -172,11 +179,11 @@ public class MoneyWebService {
  }
  private record BookQuery(String filter,Object[] parameters){}
  /** Count and row reads share the same effective projection, predicates, binds and validation. */
- private BookQuery bookQuery(String from,String to,String kind,String search,boolean includeExcluded,String accountIds,String categoryIds,BigDecimal minAmount,BigDecimal maxAmount,String classificationState,String classificationOrigin,boolean bookkeepingScope){
+ private BookQuery bookQuery(String from,String to,String kind,String search,boolean includeExcluded,String accountIds,String categoryIds,BigDecimal minAmount,BigDecimal maxAmount,String classificationState,String classificationOrigin,boolean bookkeepingScope,boolean metricDrilldown){
   MoneyWebRevisionService.amountRange(minAmount,maxAmount);require(Set.of("EXPENSE","INCOME").contains(kind),"Bookkeeping view must be EXPENSE or INCOME");var dates=range(from,to);text(search,200,false,"Search");
   String filter=" from effective where \"occurredAt\">=? and \"occurredAt\"<? and "+(kind.equals("INCOME")?"type='INCOME'":"type in ('EXPENSE','REFUND')")+(includeExcluded?"":" and not excluded")+" and position(lower(?) in lower(coalesce(title,'')||' '||coalesce(memo,'')||' '||coalesce(\"counterpartyText\",'')))>0";
-  filter+=" and "+HISTORICAL_BOOK_ACCOUNT;
-  var parameters=new ArrayList<Object>(Arrays.asList(owner(),dates[0],dates[1],search==null?"":search,owner()));
+  var parameters=new ArrayList<Object>(Arrays.asList(owner(),dates[0],dates[1],search==null?"":search));
+  if(!metricDrilldown){filter+=" and "+HISTORICAL_BOOK_ACCOUNT;parameters.add(owner());}
   if(classificationState.equals("UNCLASSIFIED"))filter+=" and \"categoryId\" is null";if(classificationState.equals("RECENT_AUTO"))filter+=" and \"classificationOrigin\" in ('AI','APPROVED_RULE','DIRECT_REFERENCE')";
 
   String choice="exists(select 1 from money_classification_choices wc where wc.transaction_id=effective.id)";
@@ -190,7 +197,7 @@ public class MoneyWebService {
   return new BookQuery(filter,parameters.toArray());
  }
  @Transactional(readOnly=true) Map<String,Object> bookkeepingStatusCounts(String from,String to,String kind,String search,boolean includeExcluded,String accountIds,String categoryIds,BigDecimal minAmount,BigDecimal maxAmount,String classificationOrigin){
-  var query=bookQuery(from,to,kind,search,includeExcluded,accountIds,categoryIds,minAmount,maxAmount,"ALL",classificationOrigin,false);
+  var query=bookQuery(from,to,kind,search,includeExcluded,accountIds,categoryIds,minAmount,maxAmount,"ALL",classificationOrigin,false,false);
   return new LinkedHashMap<>(db.queryForMap(BOOK_BASE+"select count(*) as \"ALL\",count(*) filter(where \"categoryId\" is null) as \"UNCLASSIFIED\",count(*) filter(where "+PENDING_DRAFT+") as \"READY\",count(*) filter(where "+ISSUE+") as \"ERRORS\""+query.filter(),query.parameters()));
  }
  private String bookFilter(List<Object> args,String values,String column){

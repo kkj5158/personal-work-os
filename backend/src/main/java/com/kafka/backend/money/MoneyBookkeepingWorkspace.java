@@ -284,17 +284,31 @@ public class MoneyBookkeepingWorkspace {
     }
 
     public Map<String,Object> reviewCounts() {
+        return reviewCounts(null,null);
+    }
+
+    public Map<String,Object> reviewCounts(LocalDate from, LocalDate to) {
         UUID owner=users.getCurrentUserId();
-        var raw=MoneyGateZeroReview.counts(db,owner);
+        require((from==null)==(to==null) && (from==null || !from.isAfter(to)),"조회 기간을 확인하세요.");
+        Timestamp start=from==null?null:Timestamp.from(from.atStartOfDay(SEOUL).toInstant());
+        Timestamp end=to==null?null:Timestamp.from(to.plusDays(1).atStartOfDay(SEOUL).toInstant());
+        String range=from==null?"":" and t.occurred_at>=? and t.occurred_at<?";
+        Object[] args=from==null?new Object[]{owner}:new Object[]{owner,start,end};
+        var raw=MoneyGateZeroReview.counts(db,owner,start,end);
         String relation="("+MoneyOwnerFinancialDecision.RELATION+")";
         var fact=db.queryForMap("select count(*) filter(where "+relation+"='NONE' and t.meaning_state='UNRESOLVED') as unresolved,"
-                +" count(*) filter(where "+relation+"<>'NONE') as followup"+ACTIVE,owner);
+                +" count(*) filter(where "+relation+"<>'NONE') as followup,"
+                +" coalesce(sum(t.amount) filter(where "+relation+"='NONE' and t.meaning_state='UNRESOLVED' and t.currency='KRW' and t.to_account_id is not null),0) as incoming,"
+                +" coalesce(sum(t.amount) filter(where "+relation+"='NONE' and t.meaning_state='UNRESOLVED' and t.currency='KRW' and t.from_account_id is not null),0) as outgoing,"
+                +" count(*) filter(where "+relation+"='LOAN_SPLIT_PENDING') as split_pending"+ACTIVE+range,args);
         long unresolved=number(fact,"unresolved"),followup=number(fact,"followup");
         long pending=number(raw,"PENDING_NOTIFICATION"),failed=number(raw,"FAILED_NOTIFICATION");
         // Linked notifications are absent from the Gate 0 counts. Financial lanes are mutually exclusive.
         return Map.of("total",pending+failed+unresolved+followup,"lanes",Map.of(
                 "UNRESOLVED",unresolved,"FOLLOWUP",followup,"PENDING",pending,"FAILED",failed,
-                "DEFERRED",number(raw,"DEFERRED"),"COMPLETED",number(raw,"COMPLETED")));
+                "DEFERRED",number(raw,"DEFERRED"),"COMPLETED",number(raw,"COMPLETED")),
+                "unresolvedMeaning",Map.of("count",unresolved,"incoming",fact.get("incoming"),"outgoing",fact.get("outgoing"),
+                    "canonicalUnresolved",unresolved,"loanSplitPending",number(fact,"split_pending"),"currency","KRW"));
     }
 
     public Map<String,Object> review(Lane lane,int limit,int offset) {
