@@ -9,6 +9,10 @@ import static com.kafka.backend.workflow.attention.AttentionTypes.*;
 public class AttentionController {
     private final AttentionService service;
     public AttentionController(AttentionService service){this.service=service;}
+    @GetMapping("/intake")
+    public ResponseEntity<AttentionService.Intake> intake() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.intake());
+    }
     @GetMapping("/chat-goals") public boolean consent(){return service.chatConsent(null);}
     public record Consent(boolean enabled) {}
     @PostMapping("/chat-goals") public boolean consent(@RequestBody Consent input){return service.chatConsent(input.enabled());}

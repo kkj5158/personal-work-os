@@ -15,6 +15,8 @@ export type AttentionLane={id:string;name:string;order:number;revision:number};
 export type AttentionSnapshot={queueRevision:number;lanes:AttentionLane[];items:AttentionItem[];serverTime:string;capabilities:Record<string,boolean>};
 export type AttentionMutation={operationId:string;queueRevision:number;item?:AttentionItem|null;lanes?:AttentionLane[]|null};
 export type AttentionHistory={items:AttentionItem[];nextCursor?:string|null};
+export type IntakeReceipt={occurredAt:string;receivedAt:string};
+export type IntakeState={chatEnabled:boolean;chat:IntakeReceipt|null;desktop:IntakeReceipt|null};
 export type AttentionDevice={id:string;kind:'DEVICE'|'PRODUCER';name:string;namespace:string;expiresAt:string|null;revokedAt:string|null;lastUsedAt?:string|null;persistent?:boolean};
 export type AttentionCredential={token:string;ownerId:string;credentialId:string;expiresAt:string;persistent?:boolean};
 export type AttentionFeed={queueRevision:number;items:AttentionItem[];nextCursor:string|null;totals:Record<AttentionGroup,number>;serverTime:string;ownerScope:string;managedContentEnabled?:boolean};
@@ -22,6 +24,7 @@ export type AttentionFilters={q?:string;kind?:string;intent?:string;incomplete?:
 const base='/api/workflow/attention';
 export const attentionApi={
  activity:(id:string,offset:number,revision:number)=>apiClient.get<Goal['history']>(base+'/items/'+encodeURIComponent(id)+'/activity?offset='+offset+'&revision='+revision),
+ intake:()=>apiClient.get<IntakeState>(base+'/intake'),
  chatConsent:(enabled?:boolean)=>enabled===undefined?apiClient.get<boolean>(base+'/chat-goals'):apiClient.post<boolean>(base+'/chat-goals',{enabled}),
  board:async(filters:AttentionFilters={},cursor='',etag?:string)=>{
   const params=new URLSearchParams();

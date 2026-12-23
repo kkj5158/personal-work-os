@@ -205,6 +205,7 @@ final class AttentionGoals {
     }
 
     static List<Change> requirements(String text) {
+        if(text!=null && text.matches("^(?:아\\s+)?(?:이것|그것|이거|그거)(?:까지|도)\\s*(?:포함|추가|반영).*"))return List.of();
         if(text==null || text.matches("(?s).*(?:그렇게 가|그대로 진행|체크해|다시 확인|그대로 두고|실패한 것만|배포하지 말|결과만 정리|민감 정보 제외).*"))return List.of();
         text=text.replaceFirst("^\\[[^\\]]+\\]\\s*","")
             .replaceFirst("^아\\s+","").replaceFirst("^아까 뺀\\s+","")
@@ -229,6 +230,15 @@ final class AttentionGoals {
                 result.put(key(name),new Change(name,state,null));
         }
         return List.copyOf(result.values());
+    }
+
+    private static final Pattern TEST_VERDICT=Pattern.compile(
+        "^(.{1,140}?)\\s+(?:테스트|검사|검증)(?:가|이|는|은)?\\s+(실패|통과)(?:했습니다|하였습니다|했어요|함)?[.]?$");
+    static Change testVerdict(String fact) {
+        if(fact==null)return null;
+        var m=TEST_VERDICT.matcher(fact.strip());
+        if(!m.matches())return null;
+        return new Change(m.group(1),"실패".equals(m.group(2))?"FAILED":"DONE",fact);
     }
 
     UUID desktop(AttentionContentTypes.DesktopSubmission in,String hash) {
@@ -278,6 +288,22 @@ final class AttentionGoals {
             for(String s:report.performed()){
                 var m=Pattern.compile("^(완료|검증 통과|검증 실패|배포 확인)[:：]\\s*(.{1,160})$").matcher(s);
                 if(m.matches())changes.add(new Change(m.group(2),m.group(1).endsWith("실패")?"FAILED":"DONE",s));
+            }
+        }
+        // Match only an already named step. A report never certifies an independent check.
+        if("RESULT".equals(phase) && changes.isEmpty()){
+            var outcome=report.outcome();
+            var verdict=testVerdict(outcome.fact());
+            var boundItem=bound("CODEX_DESKTOP",stream);
+            if(verdict!=null && boundItem!=null && ("UNKNOWN".equals(outcome.state()) ||
+                    ("SUCCEEDED".equals(outcome.state()) && "DONE".equals(verdict.state())))) {
+                var view=views(List.of(queue.itemForOwner(user,boundItem))).get(boundItem);
+                var step=view.index.get(key(verdict.name()));
+                if(step!=null && !Set.of("CANCELLED","EXCLUDED").contains(step.state())){
+                    if("FAILED".equals(verdict.state()))phase="FAILED";
+                    if("FAILED".equals(phase)||!report.evidence().isEmpty())
+                        changes.add(new Change(step.name(),verdict.state(),verdict.proof()));
+                }
             }
         }
         var event=new Event(phase,phase.equals("START")?request:report.outcome().fact(),changes,session,null,
