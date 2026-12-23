@@ -10,7 +10,7 @@ import static com.kafka.backend.money.MoneyService.require;
  * Original files/passwords stay local. The original hash and native lineage require exact owner attestation.
  */
 final class MoneyNativeReplayParser implements BankStatementAdapter {
- public boolean supports(String provider,String format){return "NATIVE_JSON".equals(format)&&Set.of("KAKAO","SHINHAN","IBK").contains(provider);}
+ public boolean supports(String provider,String format){return "NATIVE_JSON".equals(format)&&Set.of("KAKAO","SHINHAN","IBK","WOORI").contains(provider);}
  public MoneyStatementParser.Statement parse(byte[] bytes,String format,String provider){
   require(supports(provider,format)&&bytes.length<=MoneyStatementParser.MAX_BYTES,"INVALID_NATIVE_REPLAY");
   var node=JsonMapper.builder().build().readTree(bytes);
@@ -24,9 +24,10 @@ final class MoneyNativeReplayParser implements BankStatementAdapter {
    for(var field:n.properties())require(Set.of("rowHash","occurredAt","precision","outflow","inflow","balanceAfter","sourceSheet","sourceRow","description").contains(field.getKey()),"UNEXPECTED_NATIVE_ROW_FIELD");
    require(++number<=MoneyStatementParser.MAX_ROWS,"STATEMENT_ROW_LIMIT");
    String rowHash=n.path("rowHash").asString(),precision=n.path("precision").asString();
-   require(rowHash.matches("[a-f0-9]{64}")&&hashes.add(rowHash)&&Set.of("SECOND","DAY").contains(precision),"NATIVE_LINEAGE_REQUIRED");
+   require(rowHash.matches("[a-f0-9]{64}")&&hashes.add(rowHash)&&Set.of("SECOND","MINUTE","DAY").contains(precision),"NATIVE_LINEAGE_REQUIRED");
    Instant at=Instant.parse(n.path("occurredAt").asString());
    if(precision.equals("DAY"))require(at.atZone(ZoneId.of("Asia/Seoul")).toLocalTime().equals(LocalTime.MIDNIGHT),"DAY_PRECISION_MUST_REMAIN_DAY");
+   if(precision.equals("MINUTE"))require(at.equals(at.truncatedTo(java.time.temporal.ChronoUnit.MINUTES)),"MINUTE_PRECISION_MUST_REMAIN_MINUTE");
    BigDecimal out=n.path("outflow").decimalValue(),in=n.path("inflow").decimalValue(),balance=n.path("balanceAfter").decimalValue();
    require(out.abs().max(in.abs()).max(balance.abs()).compareTo(new BigDecimal("100000000000000000"))<0,"NATIVE_KRW_LIMIT");
    require(out.signum()>=0&&in.signum()>=0&&out.stripTrailingZeros().scale()<=0&&in.stripTrailingZeros().scale()<=0&&out.multiply(in).signum()==0&&balance.stripTrailingZeros().scale()<=0,"NATIVE_KRW_CASH_INVALID");

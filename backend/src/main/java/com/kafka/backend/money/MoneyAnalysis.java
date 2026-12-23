@@ -12,9 +12,10 @@ final class MoneyAnalysis {
     static final Set<String> RELATIONS=Set.of("INCOME","CONSUMPTION","SAVINGS","SPENDING_ALLOCATION","LOAN_PRINCIPAL","UNRESOLVED_LOAN");
     // No source type, principal or account is rewritten for an unallocated owner declaration.
     static final String OWNER_REPAYMENT_JOIN = """
-         left join money_owner_financial_decisions decision on decision.user_id=t.user_id and decision.transaction_id=t.id
+         left join money_read_financial_decisions decision on decision.user_id=t.user_id and decision.transaction_id=t.id
            and decision.declared_type='LOAN_PAYMENT' and decision.relation_status='LOAN_SPLIT_PENDING'
-           and t.type='EXPENSE' and t.meaning_state='UNRESOLVED' and t.from_account_id is not null and t.to_account_id is null
+           and t.type='EXPENSE' and t.from_account_id is not null and t.to_account_id is null
+           and (t.meaning_state='UNRESOLVED' or t.meaning_state='CONFIRMED' and decision.actor_id is null)
         """;
     static final String FACTS="""
         with owned as (
