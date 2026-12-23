@@ -27,6 +27,11 @@ public class LogController {
     return service().state();
   }
 
+  @PatchMapping("/entry-profiles")
+  public LogService.EntryProfiles updateEntryProfiles(@RequestBody Map<String, Object> body) {
+    return blog.updateEntryProfiles(body);
+  }
+
   @PostMapping("/profiles")
   public Map<String, Object> create(@RequestBody Map<String, Object> b) {
     return service().createProfile(b);

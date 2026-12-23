@@ -37,18 +37,23 @@ export function Modal({
   children,
   close,
   className = "",
+  suspended = false,
+  dismissOnBackdrop = true,
 }: {
   title: string;
   children: ReactNode;
   close: () => void;
   className?: string;
+  suspended?: boolean;
+  dismissOnBackdrop?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (suspended) return;
     const el = ref.current;
     el?.showModal();
     return () => el?.close();
-  }, []);
+  }, [suspended]);
   return (
     <dialog
       ref={ref}
@@ -59,7 +64,7 @@ export function Modal({
         close();
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) close();
+        if (dismissOnBackdrop && e.target === e.currentTarget) close();
       }}
     >
       {children}

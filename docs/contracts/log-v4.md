@@ -71,6 +71,25 @@ JSON backups include all live profiles, archived posts, complete replies, drafts
 
 The V4 JSON backup represents each continuation as an independent post. Restoring it recreates the entries as standalone posts. Database backups preserve the thread relation and append receipts.
 
+## Web LOG entry profiles
+
+The authenticated `GET /state` in both LOG families includes
+`entryProfiles: {ownerId, revision, selections}`. The `selections` object
+omits unconfigured keys. `PATCH /entry-profiles` accepts
+`{revision, changes}`. Keys are `BLOG`, `DIET`, `MONEY`, `STUDY`, `WORK`,
+and `TRAINING`, and each changed value is an active owned profile UUID or
+`null` to clear it. Omitted keys are left as stored. The write is atomic,
+owner-scoped and revision-checked. An already applied change can be retried.
+V146.1 stores these mappings separately from Space defaults and native profile
+selection. Soft deletion clears matching mappings and physical deletion cascades.
+
+An explicit owned deep link takes precedence over the route's entry profile,
+followed by the existing Web session and server fallbacks. A later manual
+selection survives refreshes of the data for that visit. The next navigation
+to the LOG applies its entry setting again. `/training` and `/training/log`
+use one entry key. Web entry settings do not change scoped drafts or native
+profile selection.
+
 ## Release and rollback
 
 Integrate LOG with current DEV and verify its actual API deployment before pinning/deploying Web. Follow the repository's 2026-11-10 API branch-following policy and the owner-approved Railway CLI process for reviewed, environment-scoped Web source pins. Promote only the LOG delta when DEV contains unrelated unreleased features. Verify exact actual deployment SHA/ID/health and scoped UI/API behavior in each environment.

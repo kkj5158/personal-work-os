@@ -239,12 +239,20 @@ export function ProfileManager({
   change,
   activate,
   initialEdit,
+  entryProfile,
+  entrySettings,
+  suspended,
+  prepare,
 }: {
   state: State;
   close: () => void;
   change: (state: State) => void;
   activate: (id: string) => Promise<void>;
   initialEdit?: string;
+  entryProfile?: string | null;
+  entrySettings?: React.ReactNode;
+  suspended?: boolean;
+  prepare?: () => Promise<boolean>;
 }) {
   const scope = useLogScope();
   const [editor, setEditor] = useState<string | null>(
@@ -316,6 +324,7 @@ export function ProfileManager({
     if (!deleting || rowLocked) return;
     setBusy(true);
     try {
+      if (prepare && !(await prepare())) return;
       const next = await logRequest<State>(
         state.ownerId,
         `${profilePath(deleting.id, scope)}/delete`,
@@ -334,6 +343,7 @@ export function ProfileManager({
   return (
     <Modal
       title="LOG 프로필"
+      suspended={suspended}
       close={() => {
         if (!busy && !dragging && !savingOrder.current) close();
       }}
@@ -341,6 +351,7 @@ export function ProfileManager({
     >
       <div className="dialog-inside">
         <h2 className="dialog-title">LOG 프로필</h2>
+        {entrySettings && <fieldset disabled={busy || !!dragging} className="log-entry-manager-control">{entrySettings}</fieldset>}
         <p className="dialog-sub">
           프로필을 전환하면 게시글·답글·사진·보관함이 해당 프로필의 기록으로
           바뀝니다.
@@ -373,6 +384,7 @@ export function ProfileManager({
               <div className="profile-manager-detail">
                 <b>{p.name}</b>
                 <small>@{p.handle}</small>
+                {p.id === entryProfile && <span className="log-entry-marker">진입 프로필</span>}
               </div>
               <div className="profile-manager-ops">
                 <button

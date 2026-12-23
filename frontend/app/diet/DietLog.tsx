@@ -11,7 +11,9 @@ import { RecordSection } from "./Record";
 import "./diet-log.css";
 
 export default function DietLog({ store, initialDate }: { store: DietStore; initialDate?: string }) {
-  const [date, setDate] = useState(initialDate ?? today);
+  const [selection, setSelection] = useState(() => ({ initialDate, date: initialDate ?? today() }));
+  const date = selection.initialDate === initialDate ? selection.date : initialDate ?? today();
+  const setDate = (date: string) => setSelection({ initialDate, date });
   const [legacy, setLegacy] = useState<DailyNote | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -23,7 +25,7 @@ export default function DietLog({ store, initialDate }: { store: DietStore; init
   }, [date]);
 
   return <section>
-    <header className="diet-heading"><h1>다이어트 LOG</h1></header>
+    <header className="diet-heading log-entry-domain-header"><h1>다이어트 LOG</h1><span id="log-entry-header-slot" /></header>
     <div className="diet-log-layout">
       <div className="diet-log-feed"><LogApp scope="diet"/></div>
       <aside className="diet-log-day" aria-label="선택한 날짜의 다이어트 기록">

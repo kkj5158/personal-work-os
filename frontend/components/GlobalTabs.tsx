@@ -11,6 +11,7 @@ import { GlobalTabContextMenu, type TabMenuAction, type TabMenuAnchor } from "./
 import { SpaceNavigation, spaceIcons } from "./SpaceNavigation";
 import { useSpaceDefaults } from "./SpaceDefaults";
 import { emptySpaceHistory, rememberSpace, resolveSpaceEntry, restoreSpaceHistory, routeNavigation, SPACES, SPACE_STORAGE_KEY, type SpaceHistory } from "@/lib/spaceNavigation";
+import { logEntryForRoute, logLink, type LogEntryKey } from "@/lib/log/entryProfiles";
 
 type LeaveGuard = (proceed: () => void) => void | Promise<void>;
 type TabsContext = {
@@ -19,6 +20,7 @@ type TabsContext = {
   registerGuard: (guard: LeaveGuard) => () => void;
 };
 const Context = createContext<TabsContext | null>(null);
+export const LogTabVisit = createContext<Partial<Record<LogEntryKey, number>>>({});
 export const useGlobalTabs = () => useContext(Context);
 /** Register the domain's existing leave operation, including its save/discard UI. */
 export function useShellNavigationGuard(guard: LeaveGuard, enabled = true) {
@@ -113,6 +115,7 @@ function Tab({ tab, active, select, close, prefetch, openMenu }: { tab: GlobalTa
 export function GlobalTabsProvider({ children }: { children: ReactNode }) {
   const router = useRouter(), pathname = usePathname();
   const [state, setState] = useState<TabState>(EMPTY_TABS);
+  const [logTabVisits, setLogTabVisits] = useState<Partial<Record<LogEntryKey, number>>>({});
   const [history, setHistory] = useState(emptySpaceHistory);
   const historyCurrent = useRef(emptySpaceHistory());
   const historyInitialized = useRef(false);
@@ -123,6 +126,14 @@ export function GlobalTabsProvider({ children }: { children: ReactNode }) {
   const retry = useRef<(() => void) | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const commit = useCallback((value: TabState) => {
+    const previous = current.current.tabs.find(tab => tab.tabId === current.current.activeTabId);
+    const next = value.tabs.find(tab => tab.tabId === value.activeTabId);
+    if (previous && next && previous.tabId !== next.tabId) {
+      const entry = logEntryForRoute(next.route);
+      if (entry && logEntryForRoute(previous.route) === entry) {
+        setLogTabVisits(visits => ({ ...visits, [entry]: (visits[entry] ?? 0) + 1 }));
+      }
+    }
     current.current = value; setState(value);
     try { window.sessionStorage.setItem(TAB_STORAGE_KEY, JSON.stringify(value)); } catch { /* Tabs still work when browser storage is unavailable. */ }
   }, []);
@@ -173,7 +184,15 @@ export function GlobalTabsProvider({ children }: { children: ReactNode }) {
     leave(() => {
       const value = visitTab(current.current, target.route, options?.newTab, options?.title);
       pending.current = target.route; commit(value); setMenu(false); setTabMenu(null);
-      router.push(target.route, { scroll: false });
+      const url = new URL(target.route, "https://orbit.local");
+      if (logEntryForRoute(target.route)) {
+        const link = logLink(new URL(href, url).searchParams);
+        if (link.profileId) {
+          url.searchParams.set("profileId", link.profileId);
+          if (link.postId) url.searchParams.set("postId", link.postId);
+        }
+      }
+      router.push(url.pathname + url.search, { scroll: false });
     });
   }, [commit, leave, router]);
   const setTitle = useCallback((title: string) => {
@@ -240,7 +259,7 @@ export function GlobalTabsProvider({ children }: { children: ReactNode }) {
       </div>}
       {visible && tabMenu && state.tabs.some(tab => tab.tabId === tabMenu.tabId) && <GlobalTabContextMenu anchor={tabMenu} pinned={state.tabs.find(tab => tab.tabId === tabMenu.tabId)!.pinned} onAction={menuAction} onClose={dismissTabMenu}/>}
       {error && <div role="alert" className="orbit-tab-error">{error}<button onClick={() => retry.current?.()}>다시 시도</button><button onClick={() => setError("")} aria-label="오류 닫기">×</button></div>}
-      {children}
+      <LogTabVisit.Provider value={logTabVisits}>{children}</LogTabVisit.Provider>
     </div>
   </Context.Provider>;
 }

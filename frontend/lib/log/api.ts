@@ -3,6 +3,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isAuthRequired } from "@/lib/supabase/env";
 import { validateImage, type UploadPhase } from "./attachments";
 import { publishEntityChange, subscribeEntityChanges } from "@/lib/windowSync";
+import { selectLogProfile, type EntryProfiles, type EntrySelections } from "./entryProfiles";
 
 export type Profile = {
   id: string;
@@ -60,6 +61,7 @@ export type State = {
   maxImageBytes?: number;
   sharedJournal?: boolean;
   profileOrderRevision?: number;
+  entryProfiles?: EntryProfiles;
 };
 export type Stats = {
   posts: number;
@@ -88,6 +90,9 @@ export const logRequest = <T>(
   signal?: AbortSignal,
 ) => apiClient.scoped<T>(owner, path, method, body, signal);
 export const loadState = (scope: LogScope = "blog", signal?: AbortSignal) => apiClient.get<State>(logBase(scope) + "/state", signal);
+export const saveEntryProfiles = (preferences: EntryProfiles, changes: EntrySelections, scope: LogScope) =>
+  logRequest<EntryProfiles>(preferences.ownerId, logBase(scope) + "/entry-profiles", "PATCH",
+    { revision: preferences.revision, changes }, AbortSignal.timeout(12000));
 const threadPath = (profile: string, post: string, scope: LogScope) =>
   `${profilePath(profile, scope)}/posts/${encodeURIComponent(post)}/thread`;
 export const loadThread = (owner: string, profile: string, post: string, scope: LogScope, offset = 0) =>
@@ -102,13 +107,12 @@ export const appendThread = (owner: string, profile: string, root: string, body:
 export const selectedProfile = (state: State | null) =>
   state?.profiles.find(profile => profile.id === state.activeProfileId) ?? state?.profiles[0];
 const webProfileKey = (owner: string) => `pos.log.profile.${owner}`;
-export function webLogSelection(state: State, requested?: string | null): State {
-  if (!state.sharedJournal) return state;
+export function webLogSelection(state: State, requested?: string | null, entryProfile?: string | null): State {
   let previous: string | null = null;
-  try { previous = window.sessionStorage.getItem(webProfileKey(state.ownerId)); } catch { /* browser storage unavailable */ }
-  const candidates = [requested, previous, state.activeProfileId];
-  const activeProfileId = (candidates.find(id => state.profiles.some(p => p.id === id))
-    ?? state.profiles[0]?.id) ?? null;
+  if (state.sharedJournal) {
+    try { previous = window.sessionStorage.getItem(webProfileKey(state.ownerId)); } catch { /* browser storage unavailable */ }
+  }
+  const activeProfileId = selectLogProfile(state.profiles, [requested, entryProfile, previous, state.activeProfileId]);
   return { ...state, activeProfileId };
 }
 export function rememberWebLogSelection(state: State) {

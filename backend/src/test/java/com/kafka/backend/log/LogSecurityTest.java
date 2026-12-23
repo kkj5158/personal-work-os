@@ -61,6 +61,8 @@ class LogSecurityTest {
             .andExpect(status().isUnauthorized());
       mvc.perform(put(base + "/profiles/order").contentType("application/json").content("{}"))
           .andExpect(status().isUnauthorized());
+      mvc.perform(patch(base + "/entry-profiles").contentType("application/json").content("{}"))
+          .andExpect(status().isUnauthorized());
       mvc.perform(put(base + P + "/draft").contentType("application/json").content("{}"))
           .andExpect(status().isUnauthorized());
     }
@@ -78,6 +80,17 @@ class LogSecurityTest {
     }
     verify(service).reorderProfiles(eq(java.util.Map.of()));
     verify(diet).reorderProfiles(eq(java.util.Map.of()));
+  }
+
+  @Test
+  void bothAuthenticatedEntryProfileWritesUseTheSharedService() throws Exception {
+    for (String base : new String[] {"/api/log", "/api/diet/log"}) {
+      mvc.perform(patch(base + "/entry-profiles").contentType("application/json").content("{}")
+              .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt()))
+          .andExpect(status().isOk());
+    }
+    verify(service, times(2)).updateEntryProfiles(eq(java.util.Map.of()));
+    verify(service, never()).dietScope();
   }
 
   @Test

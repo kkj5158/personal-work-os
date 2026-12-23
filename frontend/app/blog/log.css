@@ -2008,6 +2008,116 @@
 .pos-log dialog {
   margin: auto;
 }
+.log-entry-domain-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.log-entry-header-button,
+.log-entry-menu-button,
+.log-entry-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #d9e2f1;
+  border-radius: 9px;
+  background: #fff;
+  color: #234aa2;
+  padding: 7px 10px;
+  font-family: inherit;
+  line-height: 1.3;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.log-entry-header-button svg,
+.log-entry-menu-button svg,
+.log-entry-badge svg { flex: none; }
+.pos-log .log-entry-menu-button { width: 100%; padding: 10px; }
+.pos-log .log-entry-menu-button svg:last-child { margin-left: auto; }
+.pos-log .log-entry-manager-control { margin: 0 0 10px; padding: 0; border: 0; min-width: 0; }
+.pos-log .log-entry-badge { margin-bottom: 9px; padding: 4px 8px; }
+.pos-log .log-entry-marker { color: #234aa2; font-size: 11px; font-weight: 700; }
+html:has(.log-entry-dialog[open]), body:has(.log-entry-dialog[open]) { overflow: hidden; }
+.pos-log dialog.log-entry-dialog {
+  width: 520px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  color: #172337;
+  background: #fff;
+  border: 1px solid #e2e7ef;
+}
+.log-entry-form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 26px);
+}
+.log-entry-form > header,
+.log-entry-form > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 12px 20px;
+}
+.log-entry-form > header { justify-content: space-between; border-bottom: 1px solid #e8ebf1; }
+.log-entry-form > header h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 18px; }
+.log-entry-form > header h2 svg { color: #2b59c3; }
+.log-entry-form > footer { justify-content: flex-end; border-top: 1px solid #e8ebf1; }
+.log-entry-body { overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px; }
+.log-entry-body > p { font-size: 13px; margin: 0 0 14px; color: #46546a; }
+.log-entry-columns,
+.log-entry-row {
+  display: grid;
+  grid-template-columns: minmax(125px, 1fr) minmax(0, 1.15fr);
+  gap: 8px;
+  align-items: center;
+  padding: 7px 8px;
+}
+.log-entry-columns { font-size: 12px; font-weight: 700; color: #56657a; }
+.log-entry-row { min-height: 52px; border-top: 1px solid #e8ebf1; border-radius: 6px; }
+.log-entry-row[data-current="true"] { color: #234aa2; }
+.log-entry-row[data-changed="true"] { background: #eef4ff; }
+.log-entry-label { display: flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.log-entry-label small { border-radius: 6px; padding: 2px 4px; background: #e2ebff; font-size: 10px; }
+.log-entry-select { display: block; position: relative; min-width: 0; }
+.log-entry-select-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 3px 8px;
+  border: 1px solid #dbe2ec;
+  border-radius: 8px;
+  background: #fff;
+  color: #172337;
+}
+.log-entry-select-value b { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.log-entry-select-value svg, .log-entry-select-value .avatar { flex: none; }
+.log-entry-select select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.log-entry-select:focus-within { outline: 2px solid #2b59c3; outline-offset: 2px; border-radius: 8px; }
+.log-entry-body .log-entry-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 12px 0 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f3f6fb;
+  line-height: 1.5;
+}
+.log-entry-tip svg { flex: none; margin-top: 2px; }
+.log-entry-save { padding: 8px 16px; border: 1px solid #2b59c3; border-radius: 8px; background: #2b59c3; color: #fff; font-weight: 700; }
+.log-entry-save:disabled { opacity: .55; }
+.pos-log .log-entry-apply { display: flex; gap: 8px; align-items: center; pointer-events: auto; white-space: normal; width: max-content; max-width: calc(100vw - 24px); }
+.pos-log .log-entry-apply button { color: #cbe1ff; white-space: nowrap; font-weight: 700; }
+@media (max-width: 480px) {
+  .log-entry-form > header, .log-entry-form > footer, .log-entry-body { padding-inline: 12px; }
+  .pos-log .header-actions .log-entry-header-button { display: none; }
+}
 .pos-log .pending-photo img {
   object-fit: contain;
 }
