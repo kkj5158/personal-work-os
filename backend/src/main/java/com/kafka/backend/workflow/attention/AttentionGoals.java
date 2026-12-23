@@ -57,11 +57,18 @@ final class AttentionGoals {
         private final Map<String,Step> index=new LinkedHashMap<>();
         void apply(Log log) {
             Event e=log.event();
+            if("SOURCE".equals(e.phase())){
+                links.removeIf(link->"CHATGPT".equals(link.kind())&&link.url()==null);
+                var link=new Link(log.origin(),e.reference(),e.url());
+                if(!links.contains(link))links.add(link);
+                return;
+            }
             boolean human="USER".equals(log.origin());
             if(!human) {
                 phase=e.phase();
                 var link=new Link(log.origin(),e.reference(),e.url());
-                if(!links.contains(link)) links.add(link);
+                if(!links.contains(link) && !(e.url()==null && "CHATGPT".equals(log.origin()) &&
+                        links.stream().anyMatch(l->"CHATGPT".equals(l.kind())&&l.url()!=null))) links.add(link);
                 if("START".equals(phase))report.putIfAbsent("요청",e.fact());
                 if(!e.performed().isEmpty())report.put("수행",String.join(" · ",e.performed()));
                 if(Set.of("RESULT","FAILED","BLOCKED").contains(phase))report.put("결과",e.fact());
@@ -141,6 +148,17 @@ final class AttentionGoals {
             and (event_id=? or (stream=? and version=?))
             """,user,origin,eventId,stream,version);
         if(!prior.isEmpty()){
+            // Cross-transport duplicate only when the host supplied BOTH common identities.
+            // No matching by title, by time window, or by an anonymous MCP reference.
+            if(prior.size()==1 && "CHATGPT".equals(origin) && target==null && "START".equals(e.phase())
+                    && e.reference()!=null && e.reference().matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")) {
+                String other=stream.equals(eventId.toString())?"browser:"+eventId:eventId.toString();
+                if(Boolean.TRUE.equals(db.queryForObject("""
+                    select exists(select 1 from attention_goal_events
+                      where user_id=? and origin='CHATGPT' and event_id=? and stream=?
+                        and payload->>'reference'=? and payload->>'phase'='START')
+                    """,Boolean.class,user,eventId,other,e.reference())))return (UUID)prior.getFirst().get("item_id");
+            }
             if(prior.size()!=1 || !hash.equals(prior.getFirst().get("fingerprint")))
                 throw new AttentionException(409,"GOAL_REPLAY_MISMATCH");
             return (UUID)prior.getFirst().get("item_id");
@@ -180,7 +198,7 @@ final class AttentionGoals {
            !in.conversationId().matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}") ||
            in.submittedAt()==null || in.submittedAt().isAfter(Instant.now().plusSeconds(30)) ||
            in.submittedAt().isBefore(Instant.now().minusSeconds(86400)) ||
-           in.phase()==null || !Set.of("START","PROGRESS").contains(in.phase()) ||
+           in.phase()==null || !Set.of("START","PROGRESS","EXCLUDE","RESTORE","VERIFY","ATTACH").contains(in.phase()) ||
            ("START".equals(in.phase())!=(in.goalId()==null)) ||
            in.steps()==null || in.steps().isEmpty() || in.steps().size()>8)
             throw new AttentionException(400,"INVALID_BROWSER_GOAL");
@@ -193,6 +211,27 @@ final class AttentionGoals {
             steps.putIfAbsent(key(value),new Change(value,"OPEN",null));
         }
         String stream="browser:"+in.requestId();
+        if("ATTACH".equals(in.phase())){
+            // Accept only an explicit server-issued handoff marker on the same owner's
+            // freshly issued, otherwise anonymous ChatGPT goal. Never use a title match.
+            var target=queue.itemForOwner(user,in.goalId());
+            if(!"CHATGPT".equals(target.source().kind()) || !"OPEN".equals(target.status())
+                    || !target.source().generation().startsWith("goal-")
+                    || target.source().reference()==null || !target.source().reference().startsWith("anon_")
+                    || target.createdAt().isBefore(in.submittedAt().minusSeconds(10))
+                    || target.createdAt().isAfter(in.submittedAt().plusSeconds(600))
+                    || in.submittedAt().isBefore(Instant.now().minusSeconds(1200)))
+                throw new AttentionException(409,"INVALID_HANDOFF");
+            if(Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from attention_goal_events where user_id=? and item_id=? and origin='CHATGPT'
+                    and payload->>'url' is not null and event_id<>?)
+                """,Boolean.class,user,in.goalId(),in.requestId())))throw new AttentionException(409,"SOURCE_EXISTS");
+            var link=new Event("SOURCE","ChatGPT 원본 연결",List.of(),ref,"https://chatgpt.com/c/"+ref,
+                    List.of(),List.of(),List.of());
+            UUID receipt=observe("CHATGPT",in.requestId(),stream,0,Instant.now(),in.goalId(),null,null,link,
+                    AttentionContent.digest(json.writeValueAsBytes(in)));
+            return Map.of("goalId",receipt,"queueRevision",queue.revision());
+        }
         if(in.goalId()!=null){
             if(!Boolean.TRUE.equals(db.queryForObject("""
                 select exists(select 1 from attention_goal_events where user_id=? and origin='CHATGPT'
@@ -201,10 +240,27 @@ final class AttentionGoals {
             // A new mention must not undo a manual edit or an existing verdict.
             var item=queue.itemForOwner(user,in.goalId());
             var existing=views(List.of(item)).get(in.goalId());
-            steps.keySet().removeAll(existing.index.keySet());
+            switch(in.phase()){
+                case "EXCLUDE","RESTORE" -> {
+                    for(var k:steps.keySet()){
+                        var old=existing.index.get(k);
+                        if(old==null)throw new AttentionException(409,"UNKNOWN_STEP");
+                        boolean exclude="EXCLUDE".equals(in.phase());
+                        if(!exclude && !"EXCLUDED".equals(old.state()))continue;
+                        if(exclude && !"OPEN".equals(old.state()))continue;
+                        steps.put(k,new Change(old.name(),exclude?"EXCLUDED":"OPEN",null));
+                    }
+                    steps.entrySet().removeIf(entry->{
+                        var old=existing.index.get(entry.getKey());
+                        return "EXCLUDE".equals(in.phase())?!"OPEN".equals(old.state()):!"EXCLUDED".equals(old.state());
+                    });
+                }
+                case "VERIFY" -> steps.clear();
+                default -> steps.keySet().removeAll(existing.index.keySet());
+            }
         }
         String summary=title+" · "+String.join(" / ",in.steps());
-        var event=new Event(in.phase(),summary,List.copyOf(steps.values()),ref,
+        var event=new Event(Set.of("EXCLUDE","RESTORE").contains(in.phase())?"PROGRESS":in.phase(),summary,List.copyOf(steps.values()),ref,
             "https://chatgpt.com/c/"+ref,List.of(),List.of(),List.of());
         UUID id=observe("CHATGPT",in.requestId(),stream,0,in.submittedAt(),in.goalId(),
             title,null,event,AttentionContent.digest(json.writeValueAsBytes(in)));
@@ -235,7 +291,7 @@ final class AttentionGoals {
         if(offset<0 || queue.revision()!=revision)throw new AttentionException(409,"QUEUE_CHANGED");
         return db.query("""
             select event_id,origin,occurred_at,received_at,payload::text from attention_goal_events
-            where user_id=? and item_id=? order by occurred_at desc,version desc,received_at desc,event_id desc
+            where user_id=? and item_id=? and payload->>'phase'<>'SOURCE' order by occurred_at desc,version desc,received_at desc,event_id desc
             limit 40 offset ?
             """,(r,n)->new Log(r.getObject(1,UUID.class),r.getString(2),r.getTimestamp(3).toInstant(),
                 r.getTimestamp(4).toInstant(),json.readValue(r.getString(5),Event.class)),user,item,offset);

@@ -406,6 +406,48 @@ class AttentionManagementPostgresTest {
   var view=service.board(null,null,null,null,false,null).goals().get(id);
   assertThat(view.activityCount).isEqualTo(2);
   assertThat(view.steps.size()).isEqualTo(3);
+  var mcp=Map.<String,Object>of("requestId",event.requestId().toString(),"phase","START",
+      "conversationId",ref,"fact","예약하고 조회하기","title","일정 계획");
+  assertThat(command("observe",mcp).get("goalId").toString()).isEqualTo(id.toString());
+  var changed=new HashMap<>(mcp);
+  changed.put("conversationId",UUID.randomUUID().toString());
+  assertThatThrownBy(()->command("observe",changed)).hasMessage("IDEMPOTENCY_MISMATCH");
+  var second=UUID.randomUUID();
+  changed.put("conversationId",ref);
+  changed.put("requestId",second.toString());
+  var otherId=command("observe",changed).get("goalId");
+  assertThat(otherId.toString()).isNotEqualTo(id.toString());
+  device(owner,device);
+  var fromBrowser=new AttentionGoals.BrowserReport(scope,
+      new AttentionGoals.BrowserEvent(second,null,ref,Instant.now(),"일정 계획",step,"START"));
+  assertThat(service.browserGoal(fromBrowser).get("goalId").toString()).isEqualTo(otherId.toString());
+  for(String phase:List.of("EXCLUDE","RESTORE","VERIFY")){
+   var update=new AttentionGoals.BrowserReport(scope,
+     new AttentionGoals.BrowserEvent(UUID.randomUUID(),id,ref,Instant.now(),"요건 변경",List.of("날짜"),phase));
+   var before=service.browserGoal(update);
+   assertThat(service.browserGoal(update)).isEqualTo(before);
+   SecurityContextHolder.clearContext();
+   var current=service.board(null,null,null,null,false,null).goals().get(id);
+   assertThat(current.total).isEqualTo("EXCLUDE".equals(phase)?2:3);
+   assertThat(current.done).isZero();
+   device(owner,device);
+  }
+  SecurityContextHolder.clearContext();
+  assertThat(service.board(null,null,null,null,false,null).goals().get(id).activityCount).isEqualTo(5);
+  var anonymous=command("observe",Map.of("phase","START","title","관람 예약","fact","공연 찾아보기"));
+  UUID issued=UUID.fromString(anonymous.get("goalId").toString());
+  device(owner,device);
+  var attach=new AttentionGoals.BrowserReport(scope,
+    new AttentionGoals.BrowserEvent(UUID.randomUUID(),issued,ref,Instant.now(),"인계",List.of("전달"),"ATTACH"));
+  assertThat(service.browserGoal(attach).get("goalId")).isEqualTo(issued);
+  assertThat(service.browserGoal(attach).get("goalId")).isEqualTo(issued);
+  var swapped=new AttentionGoals.BrowserReport(scope,new AttentionGoals.BrowserEvent(
+      UUID.randomUUID(),issued,UUID.randomUUID().toString(),Instant.now(),"인계",List.of("전달"),"ATTACH"));
+  assertThatThrownBy(()->service.browserGoal(swapped)).hasMessage("SOURCE_EXISTS");
+  SecurityContextHolder.clearContext();
+  var attached=service.board(null,null,null,null,false,null).goals().get(issued);
+  assertThat(attached.activityCount).isEqualTo(1);
+  assertThat(attached.links).containsExactly(new AttentionGoals.Link("CHATGPT",ref,"https://chatgpt.com/c/"+ref));
   service.revokeBrowser(scope);
   device(owner,device);
   assertThatThrownBy(()->service.browserGoal(req)).hasMessage("BROWSER_CONSENT_REQUIRED");
