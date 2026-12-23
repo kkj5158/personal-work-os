@@ -385,7 +385,7 @@ public class MoneyIntegrityService {
             return Plan.review("REFUND_ORIGINAL_PENDING");
         }
         if("CONFIRMED".equals(fact.meaningState())&&p.estimate()&&direction!=null) {
-            if(estimation.cashPair(fact))return Plan.review("ALREADY_CASH_PAIRED");
+            if(estimation.cashPair(fact))return Plan.review("OUTSIDE_SCOPE");
             boolean estimatedIncome=direction==Direction.IN&&fact.categoryId()==null&&estimation.estimatedIncome(id);
             UUID category=estimation.category(fact,estimatedIncome);
             if(category!=null)return new Plan("CATEGORY","CATEGORY_REFERENCE_OR_FALLBACK",category,

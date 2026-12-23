@@ -359,6 +359,8 @@ class MoneyIntegrityPostgresTest {
             var read=new MoneyOwnerFinancialDecision(e.db(),owner);
             assertThat(read.fact(credit.id(),false)).containsEntry("display_type","TRANSFER");
             assertThat(read.fact(debit.id(),false)).containsEntry("display_type","TRANSFER");
+            sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,1L,true));
+            assertThat(sut.inspectNow()).containsEntry("applied",0).containsEntry("review",0).containsEntry("failed",0);
             e.db().update("update money_transactions set version=version+1 where user_id=? and id=?",owner,credit.id());
             assertThat(read.fact(credit.id(),false)).containsEntry("display_type","INCOME");
             assertThat(read.fact(debit.id(),false)).containsEntry("display_type","EXPENSE");
