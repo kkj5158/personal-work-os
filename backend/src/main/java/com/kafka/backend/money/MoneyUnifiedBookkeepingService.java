@@ -290,9 +290,23 @@ public class MoneyUnifiedBookkeepingService {
   var entry=new MoneyProductService.Entry(old.type(),old.fromAccountId()==null?null:account,old.toAccountId()==null?null:account,amount,at,old.counterpartyText(),old.categoryId(),old.memo(),false,old.refundOf(),old.version(),old.title());product.save(id,entry);}
   audit(id,"RECONCILIATION_RANGE_INVALIDATED",Map.of("account",current,"occurredAt",old.occurredAt()),Map.of("account",account,"occurredAt",at,"reason",v.reason()));
  }
+ /** Caller holds the normal owner lock and has verified reciprocal immutable source evidence. */
+ void linkForIntegrity(UUID debit,UUID credit,long debitVersion,long creditVersion){
+  var before=fact(debit);
+  version(before,debitVersion);active(before);
+  link(debit,credit,creditVersion,before);
+ }
+
+ void unlinkForIntegrity(UUID debit){
+  var before=fact(debit);active(before);unlink(debit,before);
+ }
+
  private void link(UUID id,Edit v,Map<String,Object> before){
-  reason(v.reason());require(v.otherId()!=null&&!id.equals(v.otherId()),"실제 반대편 거래를 선택하세요.");var other=fact(v.otherId());version(other,v.otherVersion());active(other);
-  var a=money.transaction(id);var b=money.transaction(v.otherId());
+  reason(v.reason());link(id,v.otherId(),v.otherVersion(),before);
+ }
+ private void link(UUID id,UUID otherId,Long otherVersion,Map<String,Object> before){
+  require(otherId!=null&&!id.equals(otherId),"실제 반대편 거래를 선택하세요.");var other=fact(otherId);version(other,otherVersion);active(other);
+  var a=money.transaction(id);var b=money.transaction(otherId);
   require(a.amount().compareTo(b.amount())==0&&a.currency().equals(b.currency()),"양쪽 실제 금액·통화가 일치해야 합니다.");
   var out=a.fromAccountId()!=null&&a.toAccountId()==null?a:b;var in=a.toAccountId()!=null&&a.fromAccountId()==null?a:b;
   require(out.fromAccountId()!=null&&out.toAccountId()==null&&in.fromAccountId()==null&&in.toAccountId()!=null&&!out.id().equals(in.id())&&!out.fromAccountId().equals(in.toAccountId()),"다른 소유 계좌의 실제 출금·입금이 필요합니다.");

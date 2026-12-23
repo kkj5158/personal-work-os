@@ -7,6 +7,7 @@ import {ledgerTypes,type LedgerRow} from '@/lib/money/accountLedger';
 import type {UnifiedOutcome} from '@/lib/money/unified';
 import {useMoneyCache,useMoneyViewState} from './MoneyDataProvider';
 import {LoadState,useMoneyData} from './MoneyWebData';
+import {MoneyIntegrityPanel} from './MoneyIntegrityPanel';
 
 const root='/financial-engine';
 const take=25;
@@ -126,6 +127,7 @@ export function MoneyFinancialEngine({rows}:{rows:LedgerRow[]}){
       <span>새 거래 자동 확정 <strong>{status.data?status.data.autoConfirmEnabled?'켜짐':'꺼짐':'—'}</strong></span>
       <span>엔진 <strong>{status.data?.engineVersion??'—'}</strong></span>
     </div>
+    <MoneyIntegrityPanel/>
     {shadow.data&&<div className="al-engine-receipt">
       <strong>{readOnlyPreview?'읽기 전용 평가 결과':'Shadow 결과'} · {shadow.data.evaluated} / {shadow.data.total}건 평가</strong>
       <span>원금·잔액 변동 0</span>
