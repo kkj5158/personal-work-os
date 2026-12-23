@@ -82,7 +82,10 @@ class MoneyStatisticalAccountPostgresTest {
             var installment=fixture.account(e,AccountRole.SPENDING).id();
             var owner=owner(e,installment);
             var registered=time(LATER.plusSeconds(3600));
-            db.update("update money_accounts set created_at=? where user_id=? and id=?",registered,owner,installment);
+            db.update("""
+                update money_accounts set created_at=?,fund_group='SAVINGS',savings_subtype='INSTALLMENT'
+                where user_id=? and id=?
+                """,registered,owner,installment);
             db.update("insert into money_statistical_membership_history values (?,?,?,false,true)",owner,installment,registered);
             db.update("""
                 insert into money_account_fund_group_history(user_id,account_id,fund_group,savings_subtype,effective_at,account_version)

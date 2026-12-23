@@ -29,11 +29,7 @@ WITH facts AS MATERIALIZED (
                 AND a.action='INTEGRITY_RELATION_ESTIMATE' AND a.next_value->>'reason'=d.declared_type
                 AND NOT EXISTS(SELECT 1 FROM money_meaning_audit u WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id
                   AND u.action='INTEGRITY_UNDO' AND u.next_value->>'changeId'=a.next_value->>'changeId'))) AS estimated_relation,
-           EXISTS(SELECT 1 FROM money_meaning_audit a
-               JOIN money_transactions peer ON peer.user_id=a.user_id AND peer.id=(a.next_value->>'peerId')::uuid
-               WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_CASH_PAIR'
-                 AND a.next_value->>'version'=t.version::text AND a.next_value->>'peerVersion'=peer.version::text
-                 AND NOT peer.excluded AND peer.merged_into IS NULL) AS cash_pair,
+           money_integrity_cash_pair(t.user_id,t.id,t.version) AS cash_pair,
            fh.fund_group AS from_group, th.fund_group AS to_group,
            money_tracked_at(t.user_id,t.to_account_id,'INCOME',t.occurred_at) AS income_tracked,
            money_tracked_at(t.user_id,t.from_account_id,'EXPENSE',t.occurred_at) AS expense_tracked,

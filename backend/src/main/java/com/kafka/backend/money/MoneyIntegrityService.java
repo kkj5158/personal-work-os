@@ -385,11 +385,13 @@ public class MoneyIntegrityService {
             return Plan.review("REFUND_ORIGINAL_PENDING");
         }
         if("CONFIRMED".equals(fact.meaningState())&&p.estimate()&&direction!=null) {
-            UUID category=estimation.category(fact,false);
+            if(estimation.cashPair(fact))return Plan.review("ALREADY_CASH_PAIRED");
+            boolean estimatedIncome=direction==Direction.IN&&fact.categoryId()==null&&estimation.estimatedIncome(id);
+            UUID category=estimation.category(fact,estimatedIncome);
             if(category!=null)return new Plan("CATEGORY","CATEGORY_REFERENCE_OR_FALLBACK",category,
                    commands.fingerprint(List.of("CATEGORY",cash(fact),category)),category);
             if(direction==Direction.IN&&activeAccount!=null&&!fact.manual()&&fact.categoryId()==null
-                    && !estimation.existingRelation(id)&&!estimation.estimatedIncome(id)&&!estimation.reserved(fact)
+                    && !estimation.existingRelation(id)&&!estimatedIncome&&!estimation.reserved(fact)
                     && !MoneyFinancialEvidence.ownerProtected(db,owner,id)
                     && MoneyFinancialEvidence.reviewConflict(db,owner,fact)==null
                     && MoneyFinancialEvidence.transfer(db,owner,money,fact,accounts)==null
