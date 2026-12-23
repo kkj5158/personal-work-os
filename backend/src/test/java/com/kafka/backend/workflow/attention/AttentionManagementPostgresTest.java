@@ -434,11 +434,13 @@ class AttentionManagementPostgresTest {
   }
   SecurityContextHolder.clearContext();
   assertThat(service.board(null,null,null,null,false,null).goals().get(id).activityCount).isEqualTo(5);
-  var anonymous=command("observe",Map.of("phase","START","title","관람 예약","fact","공연 찾아보기"));
+  var host="anon_"+"2".repeat(64);
+  var room=UUID.randomUUID().toString();
+  var anonymous=command("observe",Map.of("phase","START","title","관람 예약","fact","공연 찾아보기","conversationId",host));
   UUID issued=UUID.fromString(anonymous.get("goalId").toString());
   device(owner,device);
   var attach=new AttentionGoals.BrowserReport(scope,
-    new AttentionGoals.BrowserEvent(UUID.randomUUID(),issued,ref,Instant.now(),"인계",List.of("전달"),"ATTACH"));
+    new AttentionGoals.BrowserEvent(UUID.randomUUID(),issued,room,Instant.now(),"인계",List.of("전달"),"ATTACH"));
   assertThat(service.browserGoal(attach).get("goalId")).isEqualTo(issued);
   assertThat(service.browserGoal(attach).get("goalId")).isEqualTo(issued);
   var swapped=new AttentionGoals.BrowserReport(scope,new AttentionGoals.BrowserEvent(
@@ -447,7 +449,35 @@ class AttentionManagementPostgresTest {
   SecurityContextHolder.clearContext();
   var attached=service.board(null,null,null,null,false,null).goals().get(issued);
   assertThat(attached.activityCount).isEqualTo(1);
-  assertThat(attached.links).containsExactly(new AttentionGoals.Link("CHATGPT",ref,"https://chatgpt.com/c/"+ref));
+  assertThat(attached.links).containsExactly(new AttentionGoals.Link("CHATGPT",room,"https://chatgpt.com/c/"+room));
+  device(owner,device);
+  var target=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,room,Instant.now(),
+    "[연습] 여행 기록 화면 기획",List.of("날짜 조건","장소 필터"),"START");
+  var first=service.browserGoal(new AttentionGoals.BrowserReport(scope,target)).get("goalId");
+  SecurityContextHolder.clearContext();
+  var observed=Map.<String,Object>of("phase","START","title","여행 기록 화면 기획","conversationId",host,
+     "requestId",UUID.randomUUID().toString(),"fact","날짜 조건 및 장소 필터");
+  var noEvidence=new HashMap<>(observed);
+  noEvidence.put("conversationId","anon_"+"3".repeat(64));
+  noEvidence.put("requestId",UUID.randomUUID().toString());
+  assertThat(command("observe",noEvidence).get("goalId").toString()).isNotEqualTo(first.toString());
+  var different=new HashMap<>(observed);
+  different.put("fact","날짜 조건만 기획");
+  different.put("requestId",UUID.randomUUID().toString());
+  assertThat(command("observe",different).get("goalId").toString()).isNotEqualTo(first.toString());
+  assertThat(command("observe",observed).get("goalId").toString()).isEqualTo(first.toString());
+  assertThat(command("observe",observed).get("goalId").toString()).isEqualTo(first.toString());
+  var actual=service.board(null,null,null,null,false,null).goals().get(first);
+  assertThat(actual.links).hasSize(1);
+  assertThat(actual.activityCount).isEqualTo(1);
+  device(owner,device);
+  var secondTarget=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,room,Instant.now(),
+    "여행 기록 화면 기획",List.of("날짜 조건","장소 필터"),"START");
+  var secondGoal=service.browserGoal(new AttentionGoals.BrowserReport(scope,secondTarget)).get("goalId");
+  SecurityContextHolder.clearContext();
+  var ambiguous=new HashMap<>(observed);
+  ambiguous.put("requestId",UUID.randomUUID().toString());
+  assertThat(command("observe",ambiguous).get("goalId").toString()).isNotIn(first.toString(),secondGoal.toString());
   service.revokeBrowser(scope);
   device(owner,device);
   assertThatThrownBy(()->service.browserGoal(req)).hasMessage("BROWSER_CONSENT_REQUIRED");

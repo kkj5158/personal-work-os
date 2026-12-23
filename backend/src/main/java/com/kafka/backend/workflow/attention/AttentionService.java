@@ -353,7 +353,7 @@ public class AttentionService {
                 and revoked_at is null for update
             """, UUID.class,report.scopeId(),owner(),device.credentialId()).isEmpty())
             throw error(403,"BROWSER_CONSENT_REQUIRED");
-        return goals().browser(report.event());
+        return goals().browser(report.event(),report.scopeId());
     }
 
     public boolean activeBrowserScope(UUID scope) {
