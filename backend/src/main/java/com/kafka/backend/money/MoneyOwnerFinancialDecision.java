@@ -12,7 +12,7 @@ import static com.kafka.backend.money.MoneyService.require;
 
 /** The transaction still owns the cash leg. This table records the owner intention and its last disposition. */
 final class MoneyOwnerFinancialDecision {
-    static final String JOIN = " left join money_owner_financial_decisions d on d.user_id=t.user_id and d.transaction_id=t.id ";
+    static final String JOIN = " left join money_read_financial_decisions d on d.user_id=t.user_id and d.transaction_id=t.id ";
     static final String CANONICAL = "case when t.meaning_state='UNRESOLVED' then 'UNRESOLVED' else t.type end";
     static final String DERIVED = MoneySavingsReadService.displayTypeSql("t");
     static final String DISPLAY = "coalesce(d.declared_type,case when t.meaning_state='UNRESOLVED' then 'UNRESOLVED' when "

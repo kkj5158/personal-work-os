@@ -93,7 +93,7 @@ public class MoneyAccountLedgerService {
   for(var origin:db.queryForList("""
    select distinct on(a.subject_id) a.subject_id,a.next_value->>'origin' as origin,a.next_value->>'reason' as reason
      from money_meaning_audit a join money_transactions t on t.user_id=a.user_id and t.id=a.subject_id
-     left join money_owner_financial_decisions d on d.user_id=t.user_id and d.transaction_id=t.id
+     left join money_read_financial_decisions d on d.user_id=t.user_id and d.transaction_id=t.id
     where a.user_id=? and a.subject_id=any(?) and a.action in ('FINANCIAL_ENGINE_OWNER_CONFIRM','FINANCIAL_ENGINE_AUTO_CONFIRM',
       'INTEGRITY_ESTIMATE','INTEGRITY_CATEGORY_ESTIMATE','INTEGRITY_REFUND_LINK','INTEGRITY_REFUND_ESTIMATE',
       'INTEGRITY_RELATION_ESTIMATE')

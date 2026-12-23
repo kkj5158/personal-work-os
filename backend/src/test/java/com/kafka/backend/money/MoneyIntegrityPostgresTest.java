@@ -169,6 +169,38 @@ class MoneyIntegrityPostgresTest {
         });
     }
 
+    @Test void observedLoanDebitContributesTotalWithoutInventingAnAllocationOrOwnerDecision(){
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var sut=service(e,owner);
+            var spending=account(e.money(),"9842");
+            var admitted=admit(e.money(),spending,true,990,"합성 대출상환",AT,false,
+                    "입출금통장(9842)","합성 대출상환");
+            var mapper=JsonMapper.builder().findAndAddModules().build();
+            new MoneyMeaningService(e.db(),()->owner,mapper).saveTracking(
+                    new MoneyMeaningService.TrackingInput(List.of(spending.id()),List.of(),0L));
+            var cash=e.product().balance(spending.id()).amount();
+            sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,0L,true));
+            var run=sut.inspectNow();
+            assertThat(run).containsEntry("applied",1);
+            assertThat(new MoneyOwnerFinancialDecision(e.db(),owner).fact(admitted.id(),false))
+                    .containsEntry("display_type","LOAN_PAYMENT").containsEntry("relationStatus","LOAN_SPLIT_PENDING")
+                    .containsEntry("decisionActorId",null).containsEntry("loan_id",null).containsEntry("principal",null);
+            var reads=new MoneyV4ReadService(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(e.db()),()->owner);
+            var actual=reads.summary(FROM,FROM.plusMonths(1).minusDays(1),"KRW",null);
+            assertThat(actual.loanRepayment()).isEqualByComparingTo("990");
+            assertThat(actual.consumption()).isEqualByComparingTo("0");
+            assertThat(reads.summary(FROM,FROM.plusMonths(1).minusDays(1),"KRW",null,true).loanRepayment()).isEqualByComparingTo("0");
+            assertThat(e.product().balance(spending.id()).amount()).isEqualByComparingTo(cash);
+            assertThat(e.money().transaction(admitted.id()).sources()).isEqualTo(admitted.sources());
+            assertThat(sut.undo((UUID)run.get("id"),true,new MoneyIntegrityService.Undo(UUID.randomUUID())))
+                    .containsEntry("status","APPLIED");
+            assertThat(new MoneyOwnerFinancialDecision(e.db(),owner).fact(admitted.id(),false))
+                    .containsEntry("display_type","UNRESOLVED");
+            assertThat(sut.inspectNow()).containsEntry("applied",0);
+        });
+    }
+
     @Test void matchingAtmCashLegsKeepTheirOwnTimesAndUndoTogether(){
         fixture.check(e->{
             var owner=MoneyPostgresIntegrationTest.OWNER;

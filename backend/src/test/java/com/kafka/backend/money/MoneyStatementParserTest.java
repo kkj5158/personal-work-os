@@ -11,6 +11,22 @@ import java.util.zip.*;
 import static org.assertj.core.api.Assertions.*;
 
 class MoneyStatementParserTest {
+ @Test void keepsWooriNativeMinuteAndRequiresOriginalSourceAttestation(){
+  String source="""
+   {"formatVersion":"BANK_NATIVE_REPLAY_V1","provider":"WOORI","sourceFileSha256":"%s",
+    "accountSuffix":"1234","openingBalance":18000,"closingBalance":13000,"rows":[
+     {"rowHash":"%s","occurredAt":"2026-10-01T01:05:00Z","precision":"MINUTE",
+      "outflow":5000,"inflow":0,"balanceAfter":13000,"sourceSheet":0,"sourceRow":7,"description":"합성 지급"}
+    ]}
+   """.formatted("a".repeat(64),"b".repeat(64));
+  var nativeParser=new MoneyNativeReplayParser();
+  var parsed=nativeParser.parse(source.getBytes(StandardCharsets.UTF_8),"NATIVE_JSON","WOORI");
+  assertThat(parsed.rows().getFirst().timePrecision()).isEqualTo("MINUTE");
+  assertThat(parsed.rows().getFirst().nativeSourceRow()).isEqualTo(7);
+  assertThat(parsed.verification()).isEqualTo("OWNER_ATTESTATION_REQUIRED");
+  assertThatThrownBy(()->nativeParser.parse(source.replace("01:05:00","01:05:03")
+      .getBytes(StandardCharsets.UTF_8),"NATIVE_JSON","WOORI")).hasMessageContaining("MINUTE_PRECISION");
+ }
  String html(){return "<html><table><tr><td>No</td><td>거래일시</td><td>출금</td><td>입금</td><td>거래후 잔액</td><td>거래내용</td></tr>"+
   "<tr><td>1</td><td>2026-11-17 12:31:19</td><td>50000</td><td>0</td><td>11645</td><td>synthetic transfer</td>"+"<td></td>".repeat(7)+"</tr>"+
   "<tr><td>2</td><td>2026-11-17 12:30:00</td><td>0</td><td>60000</td><td>61645</td><td>synthetic receipt</td>"+"<td></td>".repeat(7)+"</tr>"+

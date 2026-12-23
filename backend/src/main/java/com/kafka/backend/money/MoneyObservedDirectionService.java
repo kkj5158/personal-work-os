@@ -112,9 +112,12 @@ public class MoneyObservedDirectionService {
         var observed=java.time.Instant.ofEpochSecond(epoch.longValue(),epoch.remainder(BigDecimal.ONE).movePointRight(9).longValueExact());
         var zone=ZoneId.of("Asia/Seoul");
         boolean sameDay=observed.atZone(zone).toLocalDate().equals(t.occurredAt().atZone(zone).toLocalDate());
-        boolean sameTime="DAY".equals(row.get("precision")) || "DAY".equals(t.occurrencePrecision())
-            ? sameDay
-            : observed.equals(t.occurredAt()) || exactPrimary && sameDay && MoneyStatementReconciliationService.near(observed,t.occurredAt());
+        boolean sameTime=switch (Objects.toString(row.get("precision"),"SECOND")) {
+            case "DAY" -> sameDay;
+            case "MINUTE" -> observed.equals(t.occurredAt().truncatedTo(java.time.temporal.ChronoUnit.MINUTES));
+            default -> "DAY".equals(t.occurrencePrecision())?sameDay
+                    : observed.equals(t.occurredAt())||exactPrimary&&sameDay&&MoneyStatementReconciliationService.near(observed,t.occurredAt());
+        };
         return Boolean.TRUE.equals(row.get("same_identity")) && direction.name().equals(row.get("direction"))
             && Objects.equals(row.get("account_id"),direction==Direction.OUT?t.fromAccountId():t.toAccountId())
             && t.currency().equals(row.get("currency")) && t.amount().compareTo((BigDecimal)row.get("amount"))==0 && sameTime;
