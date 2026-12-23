@@ -63,7 +63,11 @@ final class MoneyStatisticalLedgerCoverage {
               and s.verification in ('BANK_PDF_TABLE','OWNER_ATTESTED_NATIVE_REPLAY')
               and s.date_from<=(?::timestamptz at time zone 'Asia/Seoul')::date
               and s.date_to>(?::timestamptz at time zone 'Asia/Seoul')::date
-            """,BigDecimal.class,at,owner,account,currency,at,at);
+              and (s.verification='BANK_PDF_TABLE' or exists (
+                select 1 from money_statement_rows later
+                where later.user_id=s.user_id and later.statement_id=s.id and later.account_id=s.account_id
+                  and later.occurred_at>?))
+            """,BigDecimal.class,at,owner,account,currency,at,at,at);
         if(values.size()!=1)return unknown(values.isEmpty()?"STATEMENT_WINDOW_MISSING":"STATEMENT_WINDOWS_DISAGREE");
         return new Result(values.getFirst(),null,null);
     }

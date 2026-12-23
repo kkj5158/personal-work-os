@@ -33,7 +33,26 @@ public class MoneyStatisticalAccountService {
             AND c.effective_at=h.effective_at AND c.recorded_at<=cutoff.at_time
           WHERE h.account_id=a.id AND h.user_id=a.user_id AND h.effective_at<=cutoff.at_time
           ORDER BY h.effective_at DESC LIMIT 1
-        ) fund ON true
+        ) recorded_fund ON true
+        LEFT JOIN LATERAL (
+          SELECT h.fund_group,h.savings_subtype AS subtype
+          FROM money_account_fund_group_history h
+          WHERE h.account_id=a.id AND h.user_id=a.user_id
+            AND recorded_fund.fund_group IS NULL
+            AND EXISTS (SELECT 1 FROM money_integrity_membership_estimates e
+              WHERE e.user_id=a.user_id AND e.account_id=a.id AND e.undone_at IS NULL
+                AND e.valid_from<=cutoff.at_time AND cutoff.at_time<e.valid_until)
+            AND EXISTS (SELECT 1 FROM money_bank_statements s JOIN money_statement_rows r
+                ON r.user_id=s.user_id AND r.statement_id=s.id AND r.account_id=s.account_id
+              WHERE s.user_id=a.user_id AND s.account_id=a.id AND s.currency='KRW' AND r.occurred_at<=cutoff.at_time
+                AND s.verification IN ('BANK_PDF_TABLE','OWNER_ATTESTED_NATIVE_REPLAY'))
+          ORDER BY h.effective_at LIMIT 1
+        ) inferred_fund ON true
+        CROSS JOIN LATERAL (
+          SELECT coalesce(recorded_fund.fund_group,inferred_fund.fund_group) AS fund_group,
+                 coalesce(recorded_fund.subtype,inferred_fund.subtype) AS subtype,
+                 recorded_fund.fund_group IS NULL AND inferred_fund.fund_group IS NOT NULL AS estimated
+        ) fund
         CROSS JOIN LATERAL (
           SELECT fund.fund_group, fund.subtype,
             money_tracked_at(a.user_id,a.id,'SAVINGS',cutoff.at_time) AS savings_tracked,
@@ -49,7 +68,8 @@ public class MoneyStatisticalAccountService {
             WHEN money_tracked_at(a.user_id,a.id,'INCOME',cutoff.at_time) THEN 'INCOME'
             WHEN money_tracked_at(a.user_id,a.id,'EXPENSE',cutoff.at_time) THEN 'CONSUMPTION'
             ELSE 'NOT_SELECTED' END AS purpose,
-            (SELECT version FROM money_tracking_settings WHERE user_id=a.user_id) AS version
+            (SELECT version FROM money_tracking_settings WHERE user_id=a.user_id) AS version,
+            fund.estimated
         ) purpose
         """;
     private final JdbcTemplate db;
@@ -144,7 +164,7 @@ public class MoneyStatisticalAccountService {
         var accounts = db.query("""
             SELECT a.id,a.display_name,purpose.purpose,coalesce(membership.archived,estimate.archived) IS NULL,
               purpose.fund_group,purpose.subtype,purpose.savings_tracked,purpose.installment_tracked,
-              membership.archived IS NULL AND estimate.account_id IS NOT NULL
+              (membership.archived IS NULL AND estimate.account_id IS NOT NULL) OR purpose.estimated
             FROM money_accounts a
             """ + PURPOSE_JOIN + """
             LEFT JOIN LATERAL (
@@ -154,7 +174,7 @@ public class MoneyStatisticalAccountService {
             ) membership ON true
             LEFT JOIN money_integrity_membership_estimates estimate ON estimate.user_id=a.user_id AND estimate.account_id=a.id
               AND estimate.undone_at IS NULL AND estimate.valid_from<=cutoff.at_time AND cutoff.at_time<estimate.valid_until
-            WHERE a.user_id=? AND a.created_at<=?
+            WHERE a.user_id=? AND (a.created_at<=? OR estimate.account_id IS NOT NULL)
               AND coalesce(NOT coalesce(membership.archived,estimate.archived)
                   AND coalesce(membership.include_in_statistics,estimate.include_in_statistics),true)
             ORDER BY a.fund_order,a.id

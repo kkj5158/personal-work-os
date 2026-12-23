@@ -50,8 +50,8 @@ public class MoneyFinancialEngineOrbitController {
             @RequestParam(required=false) java.time.Instant asOf,
             @RequestParam(defaultValue="false") boolean excludeEstimated) {
         MoneyService.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=366,"조회 기간을 확인하세요.");
-        return console.envelope(Map.of("flows",metrics.summary(from,to,currency,accountIds,excludeEstimated),
-            "incomeComposition",metrics.incomeComposition(from,to,currency,accountIds,excludeEstimated),
+        var period=metrics.periodComposition(from,to,currency,accountIds,excludeEstimated);
+        return console.envelope(Map.of("flows",period.flows(),"incomeComposition",period.incomeComposition(),
             "balances",statisticalAccounts.snapshot(to,currency,accountIds,asOf)));
     }
 
