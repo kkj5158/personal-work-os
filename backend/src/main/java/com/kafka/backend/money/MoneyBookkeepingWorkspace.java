@@ -144,13 +144,17 @@ public class MoneyBookkeepingWorkspace {
 
     /** A chart slice supplies membership and contribution. The ledger supplies the edit fields. */
     public TablePage table(Filter f, SliceBucket bucket, String category) {
+        return table(f,bucket,category,false);
+    }
+
+    public TablePage table(Filter f, SliceBucket bucket, String category, boolean autoEstimated) {
         require(!Boolean.TRUE.equals(f.allPeriods()) && f.from()!=null && f.to()!=null
                 && !f.to().isBefore(f.from()) && ChronoUnit.DAYS.between(f.from(),f.to())<=366,
                 "조회 기간은 1일부터 367일까지 선택하세요.");
         boolean provisional=bucket==SliceBucket.PROVISIONAL_IN || bucket==SliceBucket.PROVISIONAL_OUT;
         require(bucket==null || provisional ? category==null : category!=null && !category.isBlank(), "구성 분류를 확인하세요.");
         if(f.baseDirection()!=null) require(Set.of("INCOME","EXPENSE","TRANSFER").contains(f.baseDirection()), "입금·출금·이체 중 선택하세요.");
-        String currency=bucket!=null && f.currency()==null ? "KRW" : f.currency();
+        String currency=(bucket!=null||autoEstimated) && f.currency()==null ? "KRW" : f.currency();
         require(currency==null || currency.matches("[A-Z]{3}"), "통화 코드를 확인하세요.");
         int limit=f.limit()==null?50:f.limit(), offset=f.offset()==null?0:f.offset();
         validatePage(limit,offset);
@@ -161,7 +165,7 @@ public class MoneyBookkeepingWorkspace {
                 .addValue("end",Timestamp.from(f.to().plusDays(1).atStartOfDay(SEOUL).toInstant()))
                 .addValue("limit",limit).addValue("offset",offset).addValue("currency",currency);
         var sql=new StringBuilder("WITH ");
-        String membership="", contribution="null::numeric", chartCategory="null::uuid";
+        String membership="", contribution=autoEstimated?"t.amount":"null::numeric", chartCategory="null::uuid";
         if(bucket!=null) {
             params.addValue("bucket",bucket.name()).addValue("previewAdmission",false);
             sql=new StringBuilder(MoneyV4ReadService.facts).append("""
@@ -178,7 +182,7 @@ public class MoneyBookkeepingWorkspace {
             chartCategory="m.assigned_category";
         }
         // Keep the chart's historical tracking perspective, including the original leg of a refund.
-        sql.append("candidates as (select t.id,t.occurred_at,")
+        sql.append("candidates as (select t.id,t.occurred_at,t.amount as cash_amount,")
             .append(MoneyOwnerFinancialDecision.CASH_DIRECTION).append(" as direction,")
             .append(contribution).append(" as contribution,").append(chartCategory).append(" as chart_category")
             .append(" from money_transactions t").append(MoneyOwnerFinancialDecision.JOIN).append(membership)
@@ -198,6 +202,11 @@ public class MoneyBookkeepingWorkspace {
                 }
             }
         }
+        if(autoEstimated) sql.append(" and t.meaning_state='CONFIRMED' and (")
+                .append("(d.transaction_id is null and ").append(MoneyIntegrityEstimation.ESTIMATE).append(") or ")
+                .append(MoneyIntegrityEstimation.CATEGORY_ESTIMATE).append(" or ")
+                .append("(t.type='REFUND' and t.refund_of is null and ").append(MoneyIntegrityEstimation.REFUND_ESTIMATE).append(") or ")
+                .append(MoneyIntegrityEstimation.RELATION_ESTIMATE).append(")");
         if(currency!=null) sql.append(" and t.currency=:currency");
         if(f.minAmount()!=null) {sql.append(" and t.amount>=:minAmount");params.addValue("minAmount",f.minAmount());}
         if(f.maxAmount()!=null) {sql.append(" and t.amount<=:maxAmount");params.addValue("maxAmount",f.maxAmount());}
@@ -248,15 +257,17 @@ public class MoneyBookkeepingWorkspace {
                        count(*) filter(where direction='TRANSFER') as transfer
                 from matching
                 """.formatted(selection,selection),params);
+        String order=autoEstimated?"cash_amount desc,occurred_at desc,id":"occurred_at desc,id";
+        String pageOrder=autoEstimated?"p.cash_amount desc,p.occurred_at desc,p.id":"p.occurred_at desc,p.id";
         var items=named.queryForList(sql+"""
-                , page as (select * from matching where %s order by occurred_at desc,id limit :limit offset :offset)
+                , page as (select * from matching where %s order by %s limit :limit offset :offset)
                 select t.*, %s, p.contribution as "contributionAmount", p.chart_category as "contributionCategoryId"
                 from page p join money_transactions t on t.user_id=:owner and t.id=p.id
-                %s order by p.occurred_at desc,p.id
-                """.formatted(selection,MoneyOwnerFinancialDecision.FIELDS,MoneyOwnerFinancialDecision.JOIN),params);
+                %s order by %s
+                """.formatted(selection,order,MoneyOwnerFinancialDecision.FIELDS,MoneyOwnerFinancialDecision.JOIN,pageOrder),params);
         clean(items);
         ledger.enrich(items,null,false);
-        return new TablePage(items,number(summary,"total"),bucket==null?null:(BigDecimal)summary.get("amount"),currency,
+        return new TablePage(items,number(summary,"total"),bucket==null&&!autoEstimated?null:(BigDecimal)summary.get("amount"),currency,
                 Map.of("ALL",number(summary,"all_rows"),"INCOME",number(summary,"income"),
                         "EXPENSE",number(summary,"expense"),"TRANSFER",number(summary,"transfer")));
     }

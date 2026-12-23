@@ -19,8 +19,9 @@ public class MoneyV4ReadController {
 
     @GetMapping("/summary")
     public MoneyV4ReadService.Metrics summary(@RequestParam LocalDate from, @RequestParam LocalDate to,
-                                               @RequestParam(defaultValue="KRW") String currency, @RequestParam(required=false) String accountIds) {
-        return reads.summary(from, to, currency, accountIds);
+                                               @RequestParam(defaultValue="KRW") String currency, @RequestParam(required=false) String accountIds,
+                                               @RequestParam(defaultValue="false") boolean excludeEstimated) {
+        return reads.summary(from, to, currency, accountIds,excludeEstimated);
     }
 
     @GetMapping("/consumption-days")

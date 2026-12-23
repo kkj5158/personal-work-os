@@ -13,9 +13,43 @@ WITH facts AS (
                    AND a.action IN ('FINANCIAL_ENGINE_AUTO_CONFIRM','FINANCIAL_ENGINE_OWNER_CONFIRM')
                    AND a.next_value->>'type'='INCOME')) AS admitted_income,
            t.observed_direction, d.declared_type, d.relation_status, d.semantic_category_id,
+           (d.transaction_id IS NULL AND EXISTS (SELECT 1 FROM money_meaning_audit a
+               WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_ESTIMATE'
+                 AND a.next_value->>'type'=t.type
+                 AND NOT EXISTS(SELECT 1 FROM money_meaning_audit u WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id
+                   AND u.action='INTEGRITY_UNDO' AND u.next_value->>'changeId'=a.next_value->>'changeId'))) AS estimated_type,
+           (t.type='REFUND' AND t.refund_of IS NULL AND EXISTS (SELECT 1 FROM money_meaning_audit a
+               WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_REFUND_ESTIMATE'
+                 AND NOT EXISTS(SELECT 1 FROM money_meaning_audit u WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id
+                   AND u.action='INTEGRITY_UNDO' AND u.next_value->>'changeId'=a.next_value->>'changeId'))) AS estimated_refund,
+           (EXISTS (SELECT 1 FROM money_meaning_audit a WHERE a.user_id=t.user_id AND a.subject_id=t.id
+                AND a.action='INTEGRITY_RELATION_ESTIMATE' AND a.next_value->>'reason'=d.declared_type
+                AND NOT EXISTS(SELECT 1 FROM money_meaning_audit u WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id
+                  AND u.action='INTEGRITY_UNDO' AND u.next_value->>'changeId'=a.next_value->>'changeId'))) AS estimated_relation,
+           EXISTS(SELECT 1 FROM money_meaning_audit a
+               JOIN money_transactions peer ON peer.user_id=a.user_id AND peer.id=(a.next_value->>'peerId')::uuid
+               WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_CASH_PAIR'
+                 AND a.next_value->>'version'=t.version::text AND a.next_value->>'peerVersion'=peer.version::text
+                 AND NOT peer.excluded AND peer.merged_into IS NULL) AS cash_pair,
            fh.fund_group AS from_group, th.fund_group AS to_group,
            money_tracked_at(t.user_id,t.to_account_id,'INCOME',t.occurred_at) AS income_tracked,
            money_tracked_at(t.user_id,t.from_account_id,'EXPENSE',t.occurred_at) AS expense_tracked,
+           money_tracked_at(t.user_id,t.to_account_id,'EXPENSE',t.occurred_at) AS refund_account_tracked,
+           NOT EXISTS (SELECT 1 FROM money_tracking_selections s WHERE s.user_id=t.user_id
+                        AND s.kind='INCOME' AND s.effective_at<=t.occurred_at)
+             AND NOT EXISTS (SELECT 1 FROM money_tracking_interval_corrections c WHERE c.user_id=t.user_id
+                        AND c.account_id=t.to_account_id AND c.kind='INCOME'
+                        AND c.valid_from<=t.occurred_at AND t.occurred_at<c.valid_until) AS missing_income_history,
+           NOT EXISTS (SELECT 1 FROM money_tracking_selections s WHERE s.user_id=t.user_id
+                        AND s.kind='EXPENSE' AND s.effective_at<=t.occurred_at)
+             AND NOT EXISTS (SELECT 1 FROM money_tracking_interval_corrections c WHERE c.user_id=t.user_id
+                        AND c.account_id=t.from_account_id AND c.kind='EXPENSE'
+                        AND c.valid_from<=t.occurred_at AND t.occurred_at<c.valid_until) AS missing_expense_history,
+           NOT EXISTS (SELECT 1 FROM money_tracking_selections s WHERE s.user_id=t.user_id
+                        AND s.kind='EXPENSE' AND s.effective_at<=original.occurred_at)
+             AND NOT EXISTS (SELECT 1 FROM money_tracking_interval_corrections c WHERE c.user_id=t.user_id
+                        AND c.account_id=original.from_account_id AND c.kind='EXPENSE'
+                        AND c.valid_from<=original.occurred_at AND original.occurred_at<c.valid_until) AS missing_original_history,
            money_tracked_at(t.user_id,original.from_account_id,'EXPENSE',original.occurred_at)
              AND NOT coalesce((ob.overrides->>'excluded')::boolean,false) AS original_tracked,
            coalesce(src.include_in_statistics,true) AND coalesce(dest.include_in_statistics,true) AS statistics_accounts
@@ -42,8 +76,9 @@ WITH facts AS (
       AND t.type NOT IN ('INITIAL_BALANCE','BALANCE_ADJUSTMENT')
 ), classified AS (
     SELECT f.*, coalesce(cp.basis, pp.basis) AS income_basis,
-           CASE WHEN f.declared_type='LOAN_PAYMENT' AND f.relation_status='LOAN_SPLIT_PENDING'
-                     AND f.source_type='EXPENSE' AND f.meaning_state='UNRESOLVED'
+           CASE WHEN f.estimated_relation AND f.declared_type in ('SAVINGS','SAVINGS_WITHDRAWAL') THEN f.declared_type
+                WHEN f.declared_type='LOAN_PAYMENT' AND f.relation_status='LOAN_SPLIT_PENDING'
+                     AND f.source_type='EXPENSE' AND (f.meaning_state='UNRESOLVED' OR f.estimated_relation)
                      AND f.from_account_id IS NOT NULL AND f.to_account_id IS NULL THEN 'LOAN_PAYMENT'
                 WHEN f.meaning_state='CONFIRMED' THEN f.source_type END AS applied_type
     FROM facts f
@@ -52,9 +87,12 @@ WITH facts AS (
     LEFT JOIN money_v4_income_categories pp ON pp.user_id=c.user_id AND pp.category_id=c.parent_id
 ), contributions AS (
     SELECT classified.*, CASE
+      WHEN cash_pair THEN NULL
       WHEN meaning_state='UNRESOLVED' AND declared_type IS NULL AND observed_direction=source_type AND source_type='INCOME' AND income_tracked THEN 'PROVISIONAL_IN'
       WHEN meaning_state='UNRESOLVED' AND declared_type IS NULL AND observed_direction=source_type AND source_type='EXPENSE' AND expense_tracked THEN 'PROVISIONAL_OUT'
-      WHEN applied_type='INCOME' AND declared_type IS DISTINCT FROM 'REFUND' AND income_tracked AND (income_basis='QUALIFIED' OR ((declared_type='INCOME' OR (declared_type IS NULL AND admitted_income)) AND assigned_category IS NULL)) THEN 'I'
+      WHEN applied_type='INCOME' AND declared_type IS DISTINCT FROM 'REFUND' AND income_tracked
+        AND (income_basis='QUALIFIED' OR (estimated_type AND income_basis IS DISTINCT FROM 'FAMILY_SUPPORT')
+             OR ((declared_type='INCOME' OR (declared_type IS NULL AND admitted_income)) AND assigned_category IS NULL)) THEN 'I'
       WHEN applied_type='INCOME' AND declared_type IS DISTINCT FROM 'REFUND'
         AND declared_type IS DISTINCT FROM 'LOAN_RECEIPT' AND declared_type IS DISTINCT FROM 'TRANSFER'
         AND from_account_id IS NULL AND to_account_id IS NOT NULL AND income_tracked
@@ -64,8 +102,11 @@ WITH facts AS (
       WHEN applied_type='INCOME' AND declared_type IS DISTINCT FROM 'REFUND' AND income_tracked IS NULL THEN 'UNKNOWN_TRACKING'
       WHEN applied_type='REFUND' AND refund_tracking_account IS NOT NULL AND original_tracked IS NULL THEN 'UNKNOWN_TRACKING'
       WHEN applied_type='REFUND' AND original_tracked THEN 'E'
+      WHEN applied_type='REFUND' AND estimated_refund AND refund_account_tracked THEN 'E'
       WHEN applied_type='EXPENSE' AND expense_tracked THEN 'E'
       WHEN applied_type='LOAN_PAYMENT' AND expense_tracked THEN 'L'
+      WHEN applied_type='SAVINGS' AND estimated_relation AND statistics_accounts THEN 'SI'
+      WHEN applied_type='SAVINGS_WITHDRAWAL' AND estimated_relation AND statistics_accounts THEN 'SO'
       WHEN applied_type='TRANSFER' AND statistics_accounts AND (from_group IS NULL OR to_group IS NULL) THEN 'UNKNOWN_SAVINGS'
       WHEN applied_type='TRANSFER' AND statistics_accounts AND from_group<>'SAVINGS' AND to_group='SAVINGS' THEN 'SI'
       WHEN applied_type='TRANSFER' AND statistics_accounts AND from_group='SAVINGS' AND to_group<>'SAVINGS' THEN 'SO'

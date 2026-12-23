@@ -20,6 +20,9 @@ public class MoneyIntegrityController {
     @PostMapping("/preview") public Map<String,Object> preview(@RequestBody MoneyIntegrityService.Trial input){return integrity.preview(input);}
     @PutMapping("/policy") public MoneyIntegrityService.Policy policy(@RequestBody MoneyIntegrityService.Change input){return integrity.changePolicy(input);}
     @PostMapping("/scan") public Map<String,Object> inspect(){return integrity.inspectNow();}
+    @PostMapping("/tracking-estimates/undo") public Map<String,Object> undoTracking(@RequestBody MoneyIntegrityService.Undo input){
+        return integrity.undoTracking(input);
+    }
     @PostMapping("/runs/{id}/undo") public Map<String,Object> undoRun(@PathVariable UUID id,@RequestBody MoneyIntegrityService.Undo input){
         return integrity.undo(id,true,input);
     }

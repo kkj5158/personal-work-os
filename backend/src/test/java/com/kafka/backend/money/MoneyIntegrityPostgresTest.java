@@ -131,4 +131,65 @@ class MoneyIntegrityPostgresTest {
             assertThat(service(e,otherId).history()).isEmpty();
         });
     }
+
+    @Test void v6ReconsidersPreviouslyObservedCashAndSeparatesEstimateFromConfirmedTotals(){
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var sut=service(e,owner);
+            var spending=account(e.money(),"9842");
+            var admitted=admit(e.money(),spending,true,900,"합성 외부거래",AT,false,
+                    "입출금통장(9842)","합성 외부거래");
+            var mapper=JsonMapper.builder().findAndAddModules().build();
+            var meaning=new MoneyMeaningService(e.db(),()->owner,mapper);
+            meaning.saveTracking(new MoneyMeaningService.TrackingInput(List.of(spending.id()),List.of(),0L));
+            var cash=e.product().balance(spending.id()).amount();
+            sut.changePolicy(policy(true,0));
+            sut.processDue();
+            assertThat(e.money().transaction(admitted.id()).meaningState()).isEqualTo("UNRESOLVED");
+            var preview=sut.preview(new MoneyIntegrityService.Trial(FROM,true,true,true,true));
+            assertThat(((Map<?,?>)preview.get("counts")).containsKey("ESTIMATE")).isTrue();
+            var v6=sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,1L,true));
+            assertThat(v6.estimate()).isTrue();
+            sut.processDue();
+            var reads=new MoneyV4ReadService(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(e.db()),()->owner);
+            assertThat(reads.summary(FROM,FROM.plusMonths(1).minusDays(1),"KRW",null).consumption()).isEqualByComparingTo("900");
+            assertThat(reads.summary(FROM,FROM.plusMonths(1).minusDays(1),"KRW",null,true).consumption()).isEqualByComparingTo("0");
+            assertThat(e.product().balance(spending.id()).amount()).isEqualByComparingTo(cash);
+            assertThat(e.money().transaction(admitted.id()).sources()).isEqualTo(admitted.sources());
+            var run=(UUID)sut.history().stream().filter(receipt->((Number)receipt.get("policy_version")).longValue()==v6.version())
+                    .findFirst().orElseThrow().get("id");
+            assertThat(sut.undo(run,true,new MoneyIntegrityService.Undo(UUID.randomUUID()))).containsEntry("status","APPLIED");
+            assertThat(sut.inspectNow()).containsEntry("applied",0);
+            assertThat(sut.undoTracking(new MoneyIntegrityService.Undo(UUID.randomUUID()))).containsEntry("status","APPLIED");
+            assertThat(reads.summary(FROM,FROM.plusMonths(1).minusDays(1),"KRW",null).consumption()).isEqualByComparingTo("0");
+            var firstSeen=admit(e.money(),spending,true,1200,"새로운 합성 외부거래",AT.plusSeconds(120),false,
+                    "입출금통장(9842)","새로운 합성 외부거래");
+            sut.processDue();
+            assertThat(e.money().transaction(firstSeen.id()).meaningState()).isEqualTo("CONFIRMED");
+        });
+    }
+
+    @Test void matchingAtmCashLegsKeepTheirOwnTimesAndUndoTogether(){
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var sut=service(e,owner);
+            var account=account(e.money(),"9842");
+            var credit=admit(e.money(),account,false,33000,"합성 ATM입금",AT,false,"합성 ATM입금","입출금통장(9842)");
+            var debit=admit(e.money(),account,true,33000,"합성 ATM출금",AT.plusSeconds(120),false,"입출금통장(9842)","합성 ATM출금");
+            e.db().update("update money_transactions set observed_direction=type where user_id=? and id in (?,?)",owner,credit.id(),debit.id());
+            var cash=e.product().balance(account.id()).amount();
+            sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,0L,true));
+            var run=sut.inspectNow();
+            assertThat(run).containsEntry("applied",1).containsEntry("failed",0);
+            assertThat(e.money().transaction(credit.id()).occurredAt()).isEqualTo(credit.occurredAt());
+            assertThat(e.money().transaction(debit.id()).occurredAt()).isEqualTo(debit.occurredAt());
+            assertThat(e.money().transaction(credit.id()).type()).isEqualTo(TransactionType.INCOME);
+            assertThat(e.money().transaction(debit.id()).type()).isEqualTo(TransactionType.EXPENSE);
+            assertThat(e.product().balance(account.id()).amount()).isEqualByComparingTo(cash);
+            assertThat(new MoneyOwnerFinancialDecision(e.db(),owner).fact(debit.id(),false)).containsEntry("display_type","TRANSFER");
+            assertThat(sut.undo((UUID)run.get("id"),true,new MoneyIntegrityService.Undo(UUID.randomUUID()))).containsEntry("status","APPLIED");
+            assertThat(e.money().transaction(credit.id()).meaningState()).isEqualTo("UNRESOLVED");
+            assertThat(e.money().transaction(debit.id()).meaningState()).isEqualTo("UNRESOLVED");
+        });
+    }
 }
