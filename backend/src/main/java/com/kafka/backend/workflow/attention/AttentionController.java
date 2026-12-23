@@ -42,6 +42,10 @@ public class AttentionController {
     @GetMapping("/snapshot") public ResponseEntity<Snapshot> snapshot(@RequestHeader(value="If-None-Match",required=false)String previous){var read=service.conditionalSnapshot(previous);return read.snapshot()==null?ResponseEntity.status(304).cacheControl(CacheControl.noCache().cachePrivate()).eTag(read.etag()).build():ResponseEntity.ok().cacheControl(CacheControl.noCache().cachePrivate()).eTag(read.etag()).body(read.snapshot());}
     @GetMapping("/items") public History history(@RequestParam String status,@RequestParam(required=false)String cursor,@RequestParam(required=false,name="q")String query){return service.history(status,cursor,query);}
     @GetMapping("/items/{id}") public Item item(@PathVariable UUID id){return service.item(id);}
+    @PostMapping(value="/browser-goals",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Map<String,Object>> browserGoal(@RequestBody AttentionGoals.BrowserReport input) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.browserGoal(input));
+    }
     @GetMapping("/browser-scopes") public java.util.List<AttentionService.BrowserScope> browserScopes(){return service.browserScopes();}
     @GetMapping("/browser-scopes/{scope}/active") public ResponseEntity<Void> activeBrowser(@PathVariable UUID scope){
         return ResponseEntity.status(service.activeBrowserScope(scope)?204:403).cacheControl(CacheControl.noStore()).build();

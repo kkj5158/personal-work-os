@@ -342,6 +342,20 @@ public class AttentionService {
         if(db.update("update attention_browser_scopes set revoked_at=coalesce(revoked_at,current_timestamp) where id=? and user_id=?",scopeId,owner())!=1)
             throw error(404,"UNKNOWN_SCOPE");
     }
+    public Map<String,Object> browserGoal(AttentionGoals.BrowserReport report) {
+        var device=principal();
+        if(device==null || device.producer() || report==null || report.scopeId()==null)
+            throw error(403,"BROWSER_DEVICE_REQUIRED");
+        lock();
+        // Serialize consent changes and ownership checks with the observation.
+        if(db.queryForList("""
+            select id from attention_browser_scopes where id=? and user_id=? and credential_id=?
+                and revoked_at is null for update
+            """, UUID.class,report.scopeId(),owner(),device.credentialId()).isEmpty())
+            throw error(403,"BROWSER_CONSENT_REQUIRED");
+        return goals().browser(report.event());
+    }
+
     public boolean activeBrowserScope(UUID scope) {
         var device=principal();
         if(device==null || device.producer()) throw error(403,"BROWSER_DEVICE_REQUIRED");

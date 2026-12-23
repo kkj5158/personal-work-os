@@ -28,7 +28,7 @@ public class AttentionSecurity {
         String path=r.getRequestURI().substring(r.getContextPath().length()),method=r.getMethod();
         String base="/api/workflow/attention";
         if(auth.producer())return "POST".equals(method)&&(path.equals(base+"/items")||path.equals(base+"/source-resolution"));
-        if("POST".equals(method)&&path.equals(base+"/browser-content/items"))return true;
+        if("POST".equals(method)&&(path.equals(base+"/browser-content/items")||path.equals(base+"/browser-goals")))return true;
         if("POST".equals(method)&&path.equals(AttentionDesktopContentController.BASE+"/reports"))return true;
         if("GET".equals(method)&&path.matches(base+"/browser-scopes/[0-9a-f-]{36}/active"))return true;
         if("GET".equals(method)&&path.matches(AttentionDesktopContentController.BASE+"/scopes/[0-9a-f-]{36}"))return true;

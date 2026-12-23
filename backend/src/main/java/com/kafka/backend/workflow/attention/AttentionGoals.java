@@ -169,6 +169,48 @@ final class AttentionGoals {
         return id;
     }
 
+    record BrowserReport(UUID scopeId, BrowserEvent event) {}
+    record BrowserEvent(UUID requestId, UUID goalId, String conversationId, Instant submittedAt,
+                        String title, List<String> steps, String phase) {}
+
+    Map<String,Object> browser(BrowserEvent in) {
+        if(!db.queryForObject("select chat_goals from attention_queues where user_id=?",Boolean.class,user))
+            throw new AttentionException(403,"GOAL_CONSENT_REQUIRED");
+        if(in==null || in.requestId()==null || in.conversationId()==null ||
+           !in.conversationId().matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}") ||
+           in.submittedAt()==null || in.submittedAt().isAfter(Instant.now().plusSeconds(30)) ||
+           in.submittedAt().isBefore(Instant.now().minusSeconds(86400)) ||
+           in.phase()==null || !Set.of("START","PROGRESS").contains(in.phase()) ||
+           ("START".equals(in.phase())!=(in.goalId()==null)) ||
+           in.steps()==null || in.steps().isEmpty() || in.steps().size()>8)
+            throw new AttentionException(400,"INVALID_BROWSER_GOAL");
+        String title=safe(in.title(),96);
+        String ref=in.conversationId();
+        var steps=new LinkedHashMap<String,Change>();
+        for(String name:in.steps()){
+            String value=safe(name,80);
+            if(key(value).isBlank())throw new AttentionException(400,"INVALID_STEP");
+            steps.putIfAbsent(key(value),new Change(value,"OPEN",null));
+        }
+        String stream="browser:"+in.requestId();
+        if(in.goalId()!=null){
+            if(!Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from attention_goal_events where user_id=? and origin='CHATGPT'
+                    and item_id=? and payload->>'reference'=?)
+                """,Boolean.class,user,in.goalId(),ref)))throw new AttentionException(409,"GOAL_CHANGED");
+            // A new mention must not undo a manual edit or an existing verdict.
+            var item=queue.itemForOwner(user,in.goalId());
+            var existing=views(List.of(item)).get(in.goalId());
+            steps.keySet().removeAll(existing.index.keySet());
+        }
+        String summary=title+" · "+String.join(" / ",in.steps());
+        var event=new Event(in.phase(),summary,List.copyOf(steps.values()),ref,
+            "https://chatgpt.com/c/"+ref,List.of(),List.of(),List.of());
+        UUID id=observe("CHATGPT",in.requestId(),stream,0,in.submittedAt(),in.goalId(),
+            title,null,event,AttentionContent.digest(json.writeValueAsBytes(in)));
+        return Map.of("goalId",id,"queueRevision",queue.revision());
+    }
+
     Map<String,Object> chat(Map<String,Object> input){
         if(!db.queryForObject("select chat_goals from attention_queues where user_id=?",Boolean.class,user))
             throw new AttentionException(403,"GOAL_CONSENT_REQUIRED");

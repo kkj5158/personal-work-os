@@ -373,6 +373,43 @@ class AttentionManagementPostgresTest {
   }catch(java.security.GeneralSecurityException e){throw new AssertionError(e);}
  }
 
+ @Test void approvedBrowserUsesCanonicalSourceAndReplaysOneRequest() {
+  UUID device=UUID.randomUUID();
+  db.update("insert into attention_credentials(id,user_id,kind,device_name,namespace,token_hash,expires_at) values(?,?,'DEVICE','fixture','fixture',?,now()+interval '1 day')",device,owner,"1".repeat(64));
+  UUID scope=service.allowBrowser(device).scopeId();
+  var ref=UUID.randomUUID().toString();
+  var step=List.of("필터","필터","예약");
+  var event=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,ref,Instant.now(),"공간 예약",step,"START");
+  var req=new AttentionGoals.BrowserReport(scope,event);
+  assertThatThrownBy(()->service.browserGoal(req)).hasMessage("BROWSER_DEVICE_REQUIRED");
+  device(owner,device);
+  assertThatThrownBy(()->service.browserGoal(req)).hasMessage("GOAL_CONSENT_REQUIRED");
+  SecurityContextHolder.clearContext();
+  service.chatConsent(true);
+  device(owner,UUID.randomUUID());
+  assertThatThrownBy(()->service.browserGoal(req)).hasMessage("BROWSER_CONSENT_REQUIRED");
+  device(owner,device);
+  var receipt=service.browserGoal(req);
+  assertThat(service.browserGoal(req)).isEqualTo(receipt);
+  var id=(UUID)receipt.get("goalId");
+  assertThat(service.item(id).source().url()).isEqualTo("https://chatgpt.com/c/"+ref);
+  for(String bad:List.of("anon_abcdef","https://chatgpt.com/c/"+ref,ref+"/..")){
+   var invalid=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,bad,Instant.now(),"예약",step,"START");
+   assertThatThrownBy(()->service.browserGoal(new AttentionGoals.BrowserReport(scope,invalid))).hasMessage("INVALID_BROWSER_GOAL");
+  }
+  var other=new AttentionGoals.BrowserEvent(UUID.randomUUID(),id,UUID.randomUUID().toString(),Instant.now(),"예약",step,"PROGRESS");
+  assertThatThrownBy(()->service.browserGoal(new AttentionGoals.BrowserReport(scope,other))).hasMessage("GOAL_CHANGED");
+  var follow=new AttentionGoals.BrowserReport(scope,new AttentionGoals.BrowserEvent(UUID.randomUUID(),id,ref,Instant.now(),"추가 요청",List.of("필터","날짜"),"PROGRESS"));
+  assertThat(service.browserGoal(follow).get("goalId")).isEqualTo(id);
+  assertThat(service.browserGoal(follow).get("goalId")).isEqualTo(id);
+  SecurityContextHolder.clearContext();
+  var view=service.board(null,null,null,null,false,null).goals().get(id);
+  assertThat(view.activityCount).isEqualTo(2);
+  assertThat(view.steps.size()).isEqualTo(3);
+  service.revokeBrowser(scope);
+  device(owner,device);
+  assertThatThrownBy(()->service.browserGoal(req)).hasMessage("BROWSER_CONSENT_REQUIRED");
+ }
  @Test void goalLifecycle() {
   UUID request=UUID.randomUUID();
   var start=Map.<String,Object>of("requestId",request.toString(),"phase","START","conversationId","synthetic-room",
