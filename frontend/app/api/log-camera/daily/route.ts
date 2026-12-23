@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { createSupabaseProxyClient } from "@/lib/supabase/proxyClient";
 import { isAuthRequired } from "@/lib/supabase/env";
-import { openDailyDrive } from "@/lib/log/dailyDrive";
+import { dailyWeek, openDailyDrive } from "@/lib/log/dailyDrive";
 
 const headers = {
   "Cache-Control": "private, no-store",
@@ -23,9 +23,13 @@ export async function GET(request: NextRequest) {
     const { data, error } = await auth.supabase.auth.getUser();
     if (error || data.user?.id !== owner) return fail(404);
     const params = request.nextUrl.searchParams;
+    const through = params.get("through") ?? "";
+    const older = params.get("older") ?? "";
+    if ((through && !dailyWeek(through)) || (older && !/^20\d{2}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(older)))
+      return fail(400);
     const drive = await openDailyDrive(root, credentials, request.signal);
     if (!params.has("id"))
-      return Response.json(await drive.list(), { headers });
+      return Response.json(await drive.list(through, older), { headers });
     const view = params.get("view");
     if (view !== "thumb" && view !== "image") return fail(400);
     const image = await drive.image(params.get("id")!, view === "thumb");

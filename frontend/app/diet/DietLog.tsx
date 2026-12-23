@@ -5,6 +5,7 @@ import Link from "next/link";
 import { isDietDate, today } from "@/lib/diet/model";
 import { dailyNotesApi, type DailyNote } from "@/lib/diet/dailyNote";
 import type { DietStore } from "@/lib/diet/types";
+import { LogPhotoSourceContext } from "@/lib/log/scope";
 import LogApp from "../blog/LogApp";
 import { ChecklistRecordSection } from "./ChecklistRecord";
 import { RecordSection } from "./Record";
@@ -27,7 +28,11 @@ export default function DietLog({ store, initialDate }: { store: DietStore; init
   return <section>
     <header className="diet-heading log-entry-domain-header"><h1>다이어트 LOG</h1><span id="log-entry-header-slot" /></header>
     <div className="diet-log-layout">
-      <div className="diet-log-feed"><LogApp scope="diet"/></div>
+      <div className="diet-log-feed">
+        <LogPhotoSourceContext.Provider value="diet">
+          <LogApp scope="diet" />
+        </LogPhotoSourceContext.Provider>
+      </div>
       <aside className="diet-log-day" aria-label="선택한 날짜의 다이어트 기록">
         <div className="diet-toolbar">
           <input aria-label="LOG 기준 날짜" type="date" value={date} onChange={event => {

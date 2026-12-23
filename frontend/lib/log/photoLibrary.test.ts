@@ -9,7 +9,7 @@ import {
   toggleGroup,
   type LibraryItem,
 } from "./photoLibrary";
-import { fromDailyFile, openDailyDrive } from "./dailyDrive";
+import { dailyWeek, fromDailyFile, openDailyDrive } from "./dailyDrive";
 import { generateKeyPairSync } from "node:crypto";
 const diet: LibraryItem = {
   source: "diet",
@@ -24,6 +24,7 @@ test("Selection order and identity span tabs, including identical IDs across dif
   assert.deepEqual(items, [diet, daily]);
   assert.deepEqual(toggleGroup(items, [daily], 2), [diet]);
   assert.deepEqual(toggleGroup(items, [daily, diet], 2), []);
+  assert.deepEqual(toggleGroup([], [diet, diet], 1), [diet]);
   assert.deepEqual(groupPhotos([diet, daily, diet], "")[0][1], [daily, diet]);
   assert.deepEqual(groupPhotos([diet, daily], "2026-12-21"), []);
 });
@@ -96,6 +97,11 @@ test("Daily capture name, time, mime, and trash filtering", () => {
     null,
   );
 });
+test("Daily date filtering uses the capture ISO week across calendar years", () => {
+  assert.equal(dailyWeek("2021-01-01"), "2020-W53");
+  assert.equal(dailyWeek("2024-12-30"), "2025-W01");
+  assert.equal(dailyWeek("2026-02-30"), null);
+});
 test("Read-only Drive traversal respects pagination, folder membership and rejects unrelated thumbnails", async (t) => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const credentials = JSON.stringify({
@@ -116,6 +122,8 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
     parents: ["year"],
     mimeType: folder,
   };
+  const olderWeek = { ...week, id: "older", name: "2026-W51" };
+  const oldestWeek = { ...week, id: "oldest", name: "2026-W50" };
   let reads = 0;
   t.mock.method(globalThis, "fetch", async (input: string) => {
     const url = new URL(input);
@@ -124,7 +132,8 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
     assert.equal(url.host, "www.googleapis.com");
     const q = url.searchParams.get("q");
     if (q?.includes("'base'")) return Response.json({ files: [year] });
-    if (q?.includes("'year'")) return Response.json({ files: [week] });
+    if (q?.includes("'year'")) return Response.json({ files: [week, olderWeek, oldestWeek] });
+    if (q?.includes("'oldest'")) return Response.json({ files: [] });
     if (q?.includes("'week'"))
       return Response.json(
         url.searchParams.has("pageToken")
@@ -150,7 +159,9 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
     credentials,
     new AbortController().signal,
   );
-  assert.deepEqual(await drive.list(), [daily]);
+  assert.deepEqual(await drive.list(), { items: [daily], older: "2026-W51" });
+  assert.deepEqual(await drive.list("", "2026-W51"), { items: [], older: null });
+  assert.deepEqual(await drive.list("2026-12-21"), { items: [], older: "2026-W51" });
   assert.equal(await drive.image("d", true), null);
   assert.equal((await drive.image("d", false))?.type, "image/jpeg");
   year.parents = ["unrelated"];
