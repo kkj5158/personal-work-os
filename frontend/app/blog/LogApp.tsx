@@ -2,16 +2,22 @@
 import { ApiError } from "@/lib/api/client";
 import { MAX_LOG_TEXT, nextPartDisabled, submittedParts } from "@/lib/log/threadParts";
 import { useLogScope, LogScopeContext } from "@/lib/log/scope";
+import { usePathname, useSearchParams } from "next/navigation";
+import { createPortal } from "react-dom";
+import { logEntryForRoute, logLink, type EntryProfiles, type LogEntryKey } from "@/lib/log/entryProfiles";
 import { DietThreadsProvider, useDietThreads } from "../diet/DietThreads";
 import {
+  Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { useShellNavigationGuard } from "@/components/GlobalTabs";
+import { isAuthRequired } from "@/lib/supabase/env";
+import { LogTabVisit, useShellNavigationGuard } from "@/components/GlobalTabs";
 import {
   activateWebLogProfile,
   errorText,
@@ -61,6 +67,7 @@ import { LogPost, ReplyCard, age } from "./LogPost";
 import { ProfileManager } from "./LogProfiles";
 import { LogProfileShortcuts } from "./LogProfileShortcuts";
 import { LogThreadComposer } from "./LogThreadComposer";
+import { EntryProfileDialog, EntrySettingsButton, entryControl } from "./LogEntryProfiles";
 import "./log.css";
 
 type Guard = (() => Promise<boolean>) | null;
@@ -98,6 +105,10 @@ function Timeline({
   activate,
   switching,
   settings,
+  entrySettings,
+  entryTarget,
+  titleEntrySettings,
+  linkedPost,
   notify,
 }: {
   state: State;
@@ -109,6 +120,10 @@ function Timeline({
   activate: (id: string) => void;
   switching: boolean;
   settings: () => Promise<void>;
+  entrySettings?: () => void;
+  entryTarget?: string | null;
+  titleEntrySettings?: boolean;
+  linkedPost?: string | null;
   notify: (message: string) => void;
 }) {
   const scope = useLogScope();
@@ -156,13 +171,7 @@ function Timeline({
     draftConflict = useRef(false),
     draftError = useRef(false),
     publishingRef = useRef(false),
-    pendingJump = useRef<string | null>(null);
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const post = params.get("postId");
-    if (params.get("profileId") === pid && post && /^[0-9a-f-]{36}$/i.test(post))
-      pendingJump.current = post;
-  }, [pid]);
+    pendingJump = useRef(linkedPost ?? null);
   const setEditorGuard = useCallback((id: string, fn: Guard) => {
     if (fn) editorGuards.current.set(id, fn);
     else editorGuards.current.delete(id);
@@ -680,6 +689,7 @@ function Timeline({
             <span>LOG</span>
           </div>
           <button
+            data-log-entry-control
             title="메뉴"
             aria-label="메뉴"
             onClick={() => void settings()}
@@ -721,6 +731,7 @@ function Timeline({
           <Icon name="search" />
         </button>
         <button
+          data-log-entry-control
           className="mobile-logo"
           title="LOG 설정"
           onClick={() => void settings()}
@@ -747,6 +758,8 @@ function Timeline({
                   : "내 기록"}
           </h1>
           <div className="header-actions">
+            {entrySettings && titleEntrySettings &&
+              <EntrySettingsButton open={entrySettings} disabled={switching} />}
             {privateJournal ? (
               <LogProfileShortcuts
                 owner={owner}
@@ -772,6 +785,7 @@ function Timeline({
             </button>
             <button
               className="icon-btn"
+              data-log-entry-control
               title="LOG 설정"
               onClick={() => void settings()}
             >
@@ -802,6 +816,8 @@ function Timeline({
           {view === "profile" && (
             <>
               <section className="profile-cover">
+                {entrySettings && <EntrySettingsButton open={entrySettings} disabled={switching}
+                  badge={entryTarget ? (entryTarget === pid ? "진입 프로필" : "임시 전환") : "미설정"} />}
                 <div className="profile-main">
                   <div>
                     <h2 className="profile-title">{profile.name}</h2>
@@ -1251,11 +1267,17 @@ function Settings({
   close,
   changed,
   notify,
+  entrySettings,
+  suspended,
+  prepareMutation,
 }: {
   state: State;
   close: () => void;
   changed: () => Promise<void>;
   notify: (message: string) => void;
+  entrySettings?: React.ReactNode;
+  suspended?: boolean;
+  prepareMutation: () => Promise<boolean>;
 }) {
   const file = useRef<HTMLInputElement>(null);
   const [backup, setBackup] = useState<Backup | null>(null),
@@ -1288,7 +1310,7 @@ function Settings({
     }
   }
   async function runImport() {
-    if (!backup) return;
+    if (!backup || !(await prepareMutation())) return;
     setBusy(true);
     setError("");
     try {
@@ -1321,6 +1343,7 @@ function Settings({
   return (
     <Modal
       title="LOG 설정"
+      suspended={suspended}
       close={() => {
         if (!busy) close();
       }}
@@ -1331,6 +1354,7 @@ function Settings({
           개인 전용 LOG · 모든 기록은 내 POS 계정에 저장됩니다.
         </p>
         <div style={{ display: "grid", gap: 9 }}>
+          {entrySettings && <fieldset disabled={busy} className="log-entry-manager-control">{entrySettings}</fieldset>}
           <button
             className="btn-outline"
             disabled={busy}
@@ -1442,19 +1466,35 @@ type LogPresentation = {
 
 export default function LogApp({ scope = "blog", embedded = scope === "diet", requireSharedJournal = false, preserveInlineEditOn }:
   LogPresentation & { scope?: LogScope }) {
-  const surface = <LogSurface key={scope} embedded={embedded} requireSharedJournal={requireSharedJournal}
-    preserveInlineEditOn={preserveInlineEditOn}/>;
+  const surface = <Suspense fallback={<div className="pos-log" role="status">LOG 불러오는 중…</div>}>
+    <LogRoute scope={scope} embedded={embedded} requireSharedJournal={requireSharedJournal}
+      preserveInlineEditOn={preserveInlineEditOn} />
+  </Suspense>;
   return <LogScopeContext.Provider value={scope}>
     {scope === "diet" ? <DietThreadsProvider>{surface}</DietThreadsProvider> : surface}
   </LogScopeContext.Provider>;
 }
 
-function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: LogPresentation) {
+function LogRoute({ scope, ...presentation }: LogPresentation & { scope: LogScope }) {
+  const path = usePathname();
+  const params = useSearchParams();
+  const entry = path ? logEntryForRoute(`${path}?${params ?? ""}`) : undefined;
+  const visits = useContext(LogTabVisit);
+  const link = params ? logLink(params) : { profileId: null, postId: null };
+  return <LogSurface key={`${scope}:${entry}:${entry ? visits[entry] ?? 0 : 0}:${link.profileId ?? ""}:${link.postId ?? ""}`}
+    {...presentation} entry={entry} linkedProfile={link.profileId} linkedPost={link.postId} />;
+}
+
+function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn, entry, linkedProfile, linkedPost }:
+  LogPresentation & { entry?: LogEntryKey; linkedProfile: string | null; linkedPost: string | null }) {
   const scope = useLogScope();
   const [state, setState] = useState<State | null>(null),
     [error, setError] = useState(""),
     [manager, setManager] = useState<{ edit?: string } | null>(null),
     [settings, setSettings] = useState(false),
+    [entryOpen, setEntryOpen] = useState(false),
+    [applyTarget, setApplyTarget] = useState<string | null>(null),
+    [initialPost, setInitialPost] = useState<string | null>(null),
     [toast, setToast] = useState(""),
     [epoch, setEpoch] = useState(0),
     [switching, setSwitching] = useState(false);
@@ -1464,7 +1504,10 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
   const visibleProfile = useRef<string | undefined>(undefined);
   const visibleSharedJournal = useRef(false);
   const visibleOrderRevision = useRef(0);
-  const deepLinkRead = useRef(false);
+  const authIdentity = useRef<string | null | undefined>(undefined);
+  const entered = useRef(false);
+  const entryOrigin = useRef<HTMLElement | null>(null);
+  const preferences = useRef<EntryProfiles | undefined>(undefined);
   const switchQueue = useRef<Promise<void> | null>(null);
   const switchGroup = useRef<symbol | null>(null);
   const confirmed = useRef<State | null>(null);
@@ -1473,6 +1516,17 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
     guard.current = fn;
   }, []);
   const notify = useCallback((message: string) => setToast(message), []);
+  const invalidate = useCallback(() => { generation.current++; }, []);
+  const preserveInline = useCallback((target: EventTarget | null) =>
+    entryControl(target) || !!preserveInlineEditOn?.(target), [preserveInlineEditOn]);
+  const readPreferences = useCallback((next: State): State => {
+    const known = preferences.current;
+    if (known?.ownerId === next.ownerId && known.revision > (next.entryProfiles?.revision ?? -1)) {
+      return { ...next, entryProfiles: known };
+    }
+    preferences.current = next.entryProfiles;
+    return next;
+  }, []);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 4000);
@@ -1482,23 +1536,30 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
     if (switchQueue.current) return;
     const seq = ++generation.current;
     try {
-      const raw = await loadState(scope);
-      if (seq !== generation.current || (owner.current === raw.ownerId &&
+      const raw = await loadState(scope, AbortSignal.timeout(12000));
+      if (seq !== generation.current ||
+        (isAuthRequired() && authIdentity.current !== undefined && authIdentity.current !== raw.ownerId) ||
+        (owner.current === raw.ownerId &&
         (raw.profileOrderRevision ?? 0) < visibleOrderRevision.current)) return;
       if (requireSharedJournal && raw.sharedJournal !== true) {
         setState(null);
         setSettings(false);
         setManager(null);
+        setEntryOpen(false);
+        setApplyTarget(null);
         guard.current = null;
         visibleProfile.current = undefined;
         visibleSharedJournal.current = false;
         setError("공용 LOG가 활성화되지 않아 이 화면에서 기록을 열 수 없습니다.");
         return;
       }
-      const deepLink = raw.sharedJournal && !deepLinkRead.current
-        ? new URLSearchParams(window.location.search).get("profileId")
-        : null;
-      const result = webLogSelection(raw, deepLink);
+      if (entry && raw.entryProfiles?.ownerId !== raw.ownerId)
+        throw new Error("진입 프로필 설정을 불러오지 못했습니다.");
+      const sameOwner = owner.current === raw.ownerId;
+      const entering = !sameOwner || !entered.current;
+      const current = readPreferences(raw);
+      const result = webLogSelection(current, entering ? linkedProfile : visibleProfile.current,
+        entering && entry ? current.entryProfiles?.selections[entry] : undefined);
       const nextProfile = selectedProfile(result)?.id;
       const changing = visibleProfile.current !== nextProfile || visibleSharedJournal.current !== !!result.sharedJournal;
       if (owner.current === result.ownerId && changing && guard.current && !(await guard.current())) {
@@ -1510,9 +1571,13 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
         setEpoch((x) => x + 1);
         setManager(null);
         setSettings(false);
+        setEntryOpen(false);
+        setApplyTarget(null);
         guard.current = null;
       }
-      if (raw.sharedJournal) deepLinkRead.current = true;
+      if (entering) setInitialPost(linkedProfile === nextProfile ? linkedPost : null);
+      else if (changing) setInitialPost(null);
+      entered.current = true;
       rememberWebLogSelection(result);
       owner.current = result.ownerId;
       visibleOrderRevision.current = result.profileOrderRevision ?? 0;
@@ -1523,7 +1588,7 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
     } catch (e) {
       if (seq === generation.current) setError(errorText(e));
     }
-  }, [notify, scope, requireSharedJournal]);
+  }, [entry, linkedPost, linkedProfile, notify, readPreferences, scope, requireSharedJournal]);
   useEffect(() => {
     const timer = setTimeout(() => void refresh(), 0);
     const sync = () => void refresh();
@@ -1531,28 +1596,37 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
     window.addEventListener("focus", sync);
     const supabase = createSupabaseBrowserClient();
     const { data } = supabase?.auth.onAuthStateChange((_event, session) => {
-      if (owner.current && session?.user.id !== owner.current) {
-        generation.current++;
+      const previous = authIdentity.current;
+      authIdentity.current = session?.user.id ?? null;
+      if (isAuthRequired() && authIdentity.current !== (owner.current ?? previous) && (owner.current || previous !== undefined)) {
+        invalidate();
         owner.current = null;
-        deepLinkRead.current = false;
+        entered.current = false;
+        preferences.current = undefined;
         switchQueue.current = null;
         switchGroup.current = null;
         setSwitching(false);
         setState(null);
         setManager(null);
         setSettings(false);
+        setEntryOpen(false);
+        setApplyTarget(null);
+        setInitialPost(null);
+        setToast("");
         setEpoch((x) => x + 1);
         guard.current = null;
-        void refresh();
+        setTimeout(() => void refresh(), 0);
       }
     }) ?? { data: null };
     return () => {
+      invalidate();
+      switchGroup.current = null;
       clearTimeout(timer);
       window.removeEventListener("focus", sync);
       unsubscribe();
       data?.subscription.unsubscribe();
     };
-  }, [refresh, scope]);
+  }, [invalidate, refresh, scope]);
   async function ready() {
     if (guard.current && !(await guard.current())) {
       notify("입력을 저장한 뒤 다시 시도해주세요.");
@@ -1562,7 +1636,7 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
   }
   useShellNavigationGuard(async (proceed) => {
     if (switchQueue.current) return;
-    if (manager || settings) {
+    if (manager || settings || entryOpen) {
       notify("대화상자를 닫은 뒤 이동해주세요.");
       return;
     }
@@ -1581,10 +1655,14 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
     const latest = () => current() && intent === switchIntent.current;
     const show = (next: State) => {
       const nextProfile = selectedProfile(next)?.id;
-      if (visibleProfile.current !== nextProfile) setEpoch((x) => x + 1);
+      if (visibleProfile.current !== nextProfile) {
+        setEpoch((x) => x + 1);
+        setInitialPost(null);
+        setApplyTarget(null);
+      }
       visibleProfile.current = nextProfile;
       rememberWebLogSelection(next);
-      setState(next);
+      setState(readPreferences(next));
       setError("");
     };
     // The active selection is a server preference. Serialize writes and only show
@@ -1606,7 +1684,7 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
         try {
           const next = await loadState(scope);
           if (current() && next.ownerId === ownerId && (!requireSharedJournal || next.sharedJournal))
-            confirmed.current = webLogSelection(next);
+            confirmed.current = webLogSelection(next, visibleProfile.current);
         } catch {
           // The next foreground refresh reconciles with the server.
         }
@@ -1633,15 +1711,48 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
     });
   }
   async function openSettings() {
-    if (switchQueue.current || !(await ready())) return;
+    if (switchQueue.current) return;
     if (scope === "diet") { setManager({ edit: state?.activeProfileId ?? undefined }); return; }
     setSettings(true);
   }
+  function openEntrySettings() {
+    if (!entry || !state?.entryProfiles || switchQueue.current) return;
+    entryOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setEntryOpen(true);
+  }
+  function closeEntrySettings() {
+    setEntryOpen(false);
+    requestAnimationFrame(() => entryOrigin.current?.focus({ preventScroll: true }));
+  }
+  function entrySaved(next: EntryProfiles, previous: EntryProfiles) {
+    if (next.ownerId !== owner.current || !entry) return;
+    generation.current++;
+    const current = preferences.current;
+    const saved = current?.ownerId === next.ownerId && current.revision > next.revision ? current : next;
+    preferences.current = saved;
+    setState(old => old?.ownerId === next.ownerId ? { ...old, entryProfiles: saved } : old);
+    const target = next.selections[entry];
+    if (target === saved.selections[entry] && target !== previous.selections[entry]) {
+      setApplyTarget(target && target !== visibleProfile.current ? target : null);
+    }
+    if (target && target !== previous.selections[entry] && target !== visibleProfile.current) setToast("");
+    else notify("진입 프로필 설정을 저장했습니다.");
+    notifyProfileChange();
+    closeEntrySettings();
+  }
   const profile = selectedProfile(state);
+  const entryPrefs = state?.entryProfiles;
+  const entryTarget = entry && entryPrefs ? entryPrefs.selections[entry] : null;
+  const canConfigure = !!entry && !!entryPrefs;
+  const entryMenu = canConfigure && <EntrySettingsButton menu open={openEntrySettings} disabled={switching} />;
+  const titleSlot = canConfigure && typeof document !== "undefined" ? document.getElementById("log-entry-header-slot") : null;
+  const liveApplyTarget = applyTarget && applyTarget === entryTarget && state?.profiles.some(p => p.id === applyTarget)
+    ? applyTarget : null;
   const Content = embedded ? "div" : "main";
   return (
     <div className={embedded ? "pos-log page pos-log-embedded" : "pos-log page"}>
       <LogSymbols />
+      {titleSlot && createPortal(<EntrySettingsButton open={openEntrySettings} disabled={switching} />, titleSlot)}
       {error && (
         <div className="error-banner" role="alert">
           {error}
@@ -1661,13 +1772,17 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
           state={state}
           profile={profile}
           embedded={embedded}
-          preserveInlineEditOn={preserveInlineEditOn}
+          preserveInlineEditOn={preserveInline}
           register={register}
           manage={manage}
           activate={(id) => void activate(id).catch((failure) => notify(errorText(failure)))}
           switching={switching}
           settings={openSettings}
           notify={notify}
+          entrySettings={canConfigure ? openEntrySettings : undefined}
+          entryTarget={entryTarget}
+          titleEntrySettings={!titleSlot}
+          linkedPost={initialPost}
         />
       ) : (
         state && (
@@ -1698,6 +1813,7 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
             <Content className="center-shell">
               <div className="page-header">
                 <h1>LOG</h1>
+                {!titleSlot && canConfigure && <EntrySettingsButton open={openEntrySettings} />}
                 <button
                   className="icon-btn"
                   title="LOG 설정"
@@ -1725,19 +1841,26 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
       {state && manager && (
         <ProfileManager
           state={state}
+          entryProfile={entryTarget}
+          entrySettings={entryMenu}
+          suspended={entryOpen}
+          prepare={ready}
           initialEdit={manager.edit}
           close={() => setManager(null)}
           change={(result) => {
             if (result.ownerId !== owner.current ||
               (result.profileOrderRevision ?? 0) < visibleOrderRevision.current) return;
             visibleOrderRevision.current = result.profileOrderRevision ?? 0;
-            const next = webLogSelection(result);
+            const next = webLogSelection(readPreferences(result), visibleProfile.current);
             rememberWebLogSelection(next);
             const changed = selectedProfile(next)?.id !== visibleProfile.current;
             visibleProfile.current = selectedProfile(next)?.id;
             generation.current++;
             setState(next);
-            if (changed) setEpoch((n) => n + 1);
+            if (changed) {
+              setEpoch((n) => n + 1);
+              setInitialPost(null);
+            }
           }}
           activate={activate}
         />
@@ -1745,13 +1868,31 @@ function LogSurface({ embedded, requireSharedJournal, preserveInlineEditOn }: Lo
       {state && settings && scope === "blog" && (
         <Settings
           state={state}
+          entrySettings={entryMenu}
+          suspended={entryOpen}
+          prepareMutation={ready}
           close={() => setSettings(false)}
           changed={refresh}
           notify={notify}
         />
       )}
+      {entryOpen && state && entry && entryPrefs && (
+        <EntryProfileDialog entry={entry} state={{ ...state, entryProfiles: entryPrefs }} scope={scope}
+          close={closeEntrySettings} saved={entrySaved} reload={async () => {
+            const next = await loadState(scope, AbortSignal.timeout(8000));
+            void refresh();
+            return next;
+          }} />
+      )}
       <div className="toast-host" aria-live="polite">
         {toast && <div className="toast">{toast}</div>}
+        {liveApplyTarget && <div className="toast log-entry-apply">
+          <span>다음 진입부터 설정한 프로필이 열립니다.</span>
+          <button type="button" data-log-entry-control disabled={switching} onClick={() =>
+            void activate(liveApplyTarget).then(() => setApplyTarget(null)).catch(failure => notify(errorText(failure)))
+          }>지금 적용</button>
+          <button type="button" aria-label="안내 닫기" data-log-entry-control onClick={() => setApplyTarget(null)}>×</button>
+        </div>}
       </div>
     </div>
   );

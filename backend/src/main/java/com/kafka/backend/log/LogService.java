@@ -199,6 +199,59 @@ public class LogService {
   }
 
   private static final String PROFILE_ORDER = "manual_rank nulls last,created_at,id";
+  private static final Set<String> ENTRY_KEYS = Set.of("BLOG", "DIET", "MONEY", "STUDY", "WORK", "TRAINING");
+
+  public record EntryProfiles(UUID ownerId, long revision, Map<String, UUID> selections) {}
+
+  private EntryProfiles entryProfiles(UUID owner) {
+    var rows = jdbc.queryForList("""
+        select coalesce(w.entry_profiles_revision,0) as revision,e.entry_key,p.id
+        from (select cast(? as uuid) as owner_id) requested
+        left join public.log_workspaces w using (owner_id)
+        left join public.log_entry_profiles e using (owner_id)
+        left join public.log_profiles p on p.owner_id=e.owner_id and p.id=e.profile_id and p.deleted_at is null
+        """, owner);
+    Map<String, UUID> selections = new LinkedHashMap<>();
+    for (var row : rows) {
+      if (row.get("id") instanceof UUID id) selections.put((String) row.get("entry_key"), id);
+    }
+    return new EntryProfiles(owner, ((Number) rows.getFirst().get("revision")).longValue(), selections);
+  }
+
+  public EntryProfiles updateEntryProfiles(Map<String, Object> body) {
+    UUID owner = owner();
+    long revision = number(body.get("revision"));
+    if (!(body.get("changes") instanceof Map<?, ?> changes) || changes.isEmpty()
+        || !ENTRY_KEYS.containsAll(changes.keySet()))
+      throw error(400, "LOG 화면을 확인해주세요.");
+    Map<String, UUID> requested = new LinkedHashMap<>();
+    for (var change : changes.entrySet()) {
+      requested.put((String) change.getKey(), change.getValue() == null ? null : uuid(change.getValue()));
+    }
+    return locked(owner, () -> {
+      var current = entryProfiles(owner);
+      for (UUID id : requested.values()) {
+        if (id != null) profile(owner, id);
+      }
+      requested.entrySet().removeIf(change ->
+          Objects.equals(change.getValue(), current.selections().get(change.getKey())));
+      if (requested.isEmpty()) return current;
+      if (revision != current.revision())
+        throw error(409, "다른 곳에서 진입 프로필 설정을 변경했습니다. 최신 설정을 확인하고 다시 저장해주세요.");
+      for (var change : requested.entrySet()) {
+        if (change.getValue() == null) {
+          jdbc.update("delete from public.log_entry_profiles where owner_id=? and entry_key=?", owner, change.getKey());
+        } else {
+          jdbc.update("""
+              insert into public.log_entry_profiles(owner_id,entry_key,profile_id) values(?,?,?)
+              on conflict(owner_id,entry_key) do update set profile_id=excluded.profile_id
+              """, owner, change.getKey(), change.getValue());
+        }
+      }
+      jdbc.update("update public.log_workspaces set entry_profiles_revision=entry_profiles_revision+1 where owner_id=?", owner);
+      return entryProfiles(owner);
+    });
+  }
 
   public Map<String, Object> state() {
     UUID o = owner();
@@ -219,6 +272,7 @@ public class LogService {
     result.put("maxImagesPerPost", maxImagesPerPost());
     result.put("maxImageBytes", MAX_IMAGE_BYTES);
     result.put("sharedJournal", sharedJournal());
+    result.put("entryProfiles", entryProfiles(o));
     return result;
   }
 

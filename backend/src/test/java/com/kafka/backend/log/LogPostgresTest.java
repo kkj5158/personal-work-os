@@ -53,8 +53,10 @@ class LogPostgresTest {
         migrate("V144__log_thread_continuations.sql");
       }
       migrate("V145__log_shared_journal_cutover.sql");
-      if (!testName.equals("legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations"))
+      if (!testName.equals("legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations")) {
         migrate("V146__log_thread_composition_and_profile_order.sql");
+        migrate("V146_1__log_entry_profiles.sql");
+      }
     }
     objects = new TestObjects();
     s =
@@ -97,7 +99,43 @@ class LogPostgresTest {
   @Test
   void emptyReadDoesNotSeedOrWrite() {
     assertThat((List<?>) s.state().get("profiles")).isEmpty();
+    assertThat(s.state().get("entryProfiles")).isEqualTo(new LogService.EntryProfiles(OWNER, 0, Map.of()));
     assertThat(db.queryForObject("select count(*) from log_workspaces", Integer.class)).isZero();
+  }
+
+  @Test
+  void entryProfilesAreSharedAcrossScopesIndependentOfActiveProfileAndRevisionChecked() {
+    UUID a = id(profile("entry_a")), b = id(profile("entry_b"));
+    var initial = Map.<String, Object>of("revision", 0, "changes", Map.of("STUDY", a, "MONEY", b, "TRAINING", a));
+    var saved = s.updateEntryProfiles(initial);
+    assertThat(saved).isEqualTo(new LogService.EntryProfiles(OWNER, 1, Map.of("STUDY", a, "MONEY", b, "TRAINING", a)));
+    assertThat(s.updateEntryProfiles(initial)).isEqualTo(saved);
+    assertThat(s.dietScope().state().get("entryProfiles")).isEqualTo(saved);
+    Object active = s.state().get("activeProfileId");
+    denied(() -> s.updateEntryProfiles(Map.of("revision", 0, "changes", Map.of("WORK", a))), 409);
+
+    Map<String, UUID> changes = new LinkedHashMap<>();
+    changes.put("STUDY", null);
+    changes.put("DIET", b);
+    var updated = s.updateEntryProfiles(Map.of("revision", 1, "changes", changes));
+    assertThat(updated.selections()).containsExactlyInAnyOrderEntriesOf(Map.of("MONEY", b, "TRAINING", a, "DIET", b));
+    assertThat(s.state().get("activeProfileId")).isEqualTo(active);
+  }
+
+  @Test
+  void invalidEntrySelectionIsAtomicAndDeletionCannotReviveIt() {
+    UUID a = id(profile("owned_a")), b = id(profile("owned_b"));
+    current.set(OTHER);
+    UUID foreign = id(profile("foreign"));
+    assertThat(s.state().get("entryProfiles")).isEqualTo(new LogService.EntryProfiles(OTHER, 0, Map.of()));
+    current.set(OWNER);
+    denied(() -> s.updateEntryProfiles(Map.of("revision", 0, "changes", Map.of("BLOG", a, "WORK", foreign))), 404);
+    denied(() -> s.updateEntryProfiles(Map.of("revision", 0, "changes", Map.of("/blog", a))), 400);
+    assertThat(s.state().get("entryProfiles")).isEqualTo(new LogService.EntryProfiles(OWNER, 0, Map.of()));
+    s.updateEntryProfiles(Map.of("revision", 0, "changes", Map.of("BLOG", a, "WORK", b)));
+    s.deleteProfile(a, Map.of("revision", 1, "confirm", true));
+    db.update("update public.log_profiles set deleted_at=null where owner_id=? and id=?", OWNER, a);
+    assertThat(s.state().get("entryProfiles")).isEqualTo(new LogService.EntryProfiles(OWNER, 2, Map.of("WORK", b)));
   }
 
   @Test
