@@ -7,7 +7,7 @@ import AttentionSettings from './AttentionSettings';
 import AttentionCard from './AttentionCard';
 import CompletedCleanup from './CompletedCleanup';
 import ManagedConsent from './ManagedConsent';
-import {collectBoard} from './pages';
+import {collectBoard,readBoard} from './pages';
 import GoalBoard from './GoalBoard';
 import {GROUPS,itemGroup,codexThreadUrl} from './cardModel';
 import './attention.css';
@@ -30,19 +30,25 @@ export default function AttentionPage(){
  const refresh=useCallback(async(force=false)=>{
   const request=++serial.current,key=JSON.stringify(filters),changedFilter=key!==filterKey.current;if(changedFilter){filterKey.current=key;tag.current=undefined;}
   try{
-   const first=await attentionApi.board(filters,'',force?undefined:tag.current);if(request<applied.current||key!==filterKey.current)return;
-   setChecked(new Date().toLocaleTimeString('ko-KR'));if(!first.data){applied.current=request;setOffline(false);return;}
    const stale=()=>request<applied.current||key!==filterKey.current;
-   const next=await collectBoard(first.data,async cursor=>(await attentionApi.board(filters,cursor)).data??null,stale);
-   if(!next||stale())return;
+   const {first,next}=await readBoard(async retrying=>{
+     const first=await attentionApi.board(filters,'',force||retrying?undefined:tag.current);
+     const next=!first.data||stale()?null:await collectBoard(first.data,async cursor=>(await attentionApi.board(filters,cursor)).data??null,stale);
+     return {first,next};
+   },stale);
+   if(stale())return;
+   setChecked(new Date().toLocaleTimeString('ko-KR'));
+   setError(previous=>previous.startsWith('목록 변경을 감지')?'':previous);
+   if(!next){applied.current=request;setOffline(false);return;}
    const changedOwner=!!current.current&&next.ownerScope!==current.current.ownerScope;
-   applied.current=request;setOffline(false);tag.current=first.etag??undefined;
+   applied.current=request;setOffline(false);
+   if(!changedOwner&&current.current&&next.queueRevision<current.current.queueRevision){tag.current=undefined;return;}
+   tag.current=first.etag??undefined;
    if (changedOwner){holds.current.clear();drag.current=false;setHeld(0);setDragging(false);setEdit(null);setCapture(false);setUndo(null);setHistory(null);setSettings(false);setRetry(null);setRecovery(null);}
-   if(!changedOwner&&current.current&&next.queueRevision<current.current.queueRevision)return;
    if(!changedOwner&&(holds.current.size||drag.current||working.current)){setIncoming(next);}else{install(next);setIncoming(null);}
   }catch(e){if(request<applied.current||key!==filterKey.current)return;tag.current=undefined;if(e instanceof ApiError&&e.status===409){setError('목록 변경을 감지했습니다. 다음 조회 때 자동으로 갱신합니다.');}else setOffline(true);}
  },[filters,install]);
- useEffect(()=>{void refresh();const timer=setInterval(()=>{if(!document.hidden)void refresh();},10000),focus=()=>void refresh();window.addEventListener('focus',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',focus);};},[refresh]);
+ useEffect(()=>{void refresh();const timer=setInterval(()=>{if(!document.hidden)void refresh();},4000),focus=()=>void refresh();window.addEventListener('focus',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',focus);};},[refresh]);
  const accept=useCallback((result:AttentionMutation)=>{const old=current.current;if(!old||!result.item)return;const item=result.item;const next={...old,queueRevision:Math.max(old.queueRevision,result.queueRevision),items:old.items.map(value=>value.id===item.id&&value.revision<=item.revision?{...item,goal:value.goal,content:value.content??item.content}:value)};install(next);setIncoming(value=>value&&value.queueRevision>result.queueRevision?value:null);setEdit(value=>value?.id===item.id&&value.revision<=item.revision?{...item,goal:value.goal,content:value.content??item.content}:value);tag.current=undefined;},[install]);
  async function mutate(work:()=>Promise<AttentionMutation>){if(working.current||offline)return null;working.current=true;setBusy(true);setError('');try{const result=await work();accept(result);return result;}catch(e){setError(e instanceof ApiError&&e.status===409?'다른 곳에서 바뀌었습니다. 입력 내용은 유지됩니다. 최신 항목을 확인해 주세요.':'저장하지 못했습니다. 입력 내용은 유지됩니다.');if(e instanceof ApiError&&e.details.latest)setEdit(value=>value?.id===(e.details.latest as AttentionItem).id?e.details.latest as AttentionItem:value);return null;}finally{working.current=false;setBusy(false);tag.current=undefined;void refresh(true);}}
  const transition=useCallback(async(item:AttentionItem,group:AttentionGroup,replay?:{body:object;conflict:boolean})=>{

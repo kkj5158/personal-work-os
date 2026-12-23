@@ -1,3 +1,4 @@
+import {ApiError} from '@/lib/api/client';
 import type { AttentionFeed } from '@/lib/api/attention';
 
 // Publish the complete revision atomically. Never mix pages across owners or revisions.
@@ -21,4 +22,16 @@ export async function collectBoard(head:AttentionFeed, load:(cursor:string)=>Pro
     cursor=page.nextCursor;
   }
   return {...head, items, nextCursor:null};
+}
+
+// Retry a read once, from page one. A stale cursor cannot be replayed in isolation.
+// Mutation requests are never passed through this path.
+export async function readBoard<T>(load:(retry:boolean)=>Promise<T>,stale:()=>boolean) {
+  try { return await load(false); }
+  catch(error) {
+    if (stale() || !(error instanceof ApiError) || ![409,503].includes(error.status)) throw error;
+    await new Promise(resolve=>setTimeout(resolve,250));
+    if(stale())throw error;
+    return load(true);
+  }
 }
