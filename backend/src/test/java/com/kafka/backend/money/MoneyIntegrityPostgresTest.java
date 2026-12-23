@@ -119,6 +119,47 @@ class MoneyIntegrityPostgresTest {
         });
     }
 
+    @Test void installmentHistoryCoveredByManualCheckpointDoesNotChangeLiveCash() {
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var account=account(e.money(),"9842");
+            e.db().update("update money_accounts set fund_group='SAVINGS',savings_subtype='INSTALLMENT' where user_id=? and id=?",
+                    owner,account.id());
+            var statement=nativeStatement(e,owner,account.id(),2);
+            var first=bankCredit(e,owner,account.id(),statement,2,AT,900,900);
+            var second=bankCredit(e,owner,account.id(),statement,1,AT.plusSeconds(86400),1100,2000);
+            e.db().update("update money_statement_rows set time_precision='DAY' where id in (?,?)",first,second);
+            e.db().update("insert into money_balance_checkpoints(id,user_id,account_id,amount,verified_at) values(?,?,?,?,?)",
+                    UUID.randomUUID(),owner,account.id(),2000,Timestamp.from(AT.plusSeconds(172800)));
+            var sut=service(e,owner);
+            sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,0L,true));
+            assertThat(sut.inspectNow()).containsEntry("statementRowsAppended",2);
+            assertThat(sut.inspectNow()).containsEntry("statementRowsAppended",0);
+            assertThat(e.product().balance(account.id()).amount()).isEqualByComparingTo("2000");
+            assertThat(e.db().queryForObject("""
+                select count(*) from money_statement_effects x join money_transactions t on t.user_id=x.user_id and t.id=x.transaction_id
+                where x.user_id=? and x.account_id=? and t.occurrence_precision='DAY'
+                """,Integer.class,owner,account.id())).isEqualTo(2);
+        });
+    }
+
+    @Test void independentlyMatchingNotificationAcquiresOnlyOneStatementLink() {
+        fixture.check(e->{
+            var owner=MoneyPostgresIntegrationTest.OWNER;
+            var account=account(e.money(),"9842");
+            var fact=admit(e.money(),account,false,990,"합성 참조",AT,false,"합성 참조","입출금통장(9842)");
+            e.money().finishProcessing(fact.sources().getFirst().rawEventId(),ProcessingState.PROCESSED,"POSTED");
+            var row=bankCredit(e,owner,account.id(),nativeStatement(e,owner,account.id(),1),1,AT.plusSeconds(1),990,900);
+            var sut=service(e,owner);
+            sut.changePolicy(new MoneyIntegrityService.Change(true,true,true,true,FROM,0L,true));
+            assertThat(sut.inspectNow()).containsEntry("statementSourcesLinked",1).containsEntry("statementRowsAppended",0);
+            assertThat(sut.inspectNow()).containsEntry("statementSourcesLinked",0);
+            assertThat(e.db().queryForObject("select transaction_id from money_statement_effects where user_id=? and row_id=?",
+                    UUID.class,owner,row)).isEqualTo(fact.id());
+            assertThat(e.money().transaction(fact.id()).occurredAt()).isEqualTo(fact.occurredAt());
+        });
+    }
+
     @Test void ownerOptInQueueUndoAndPausePreserveCashAndDoNotReplayUndoneEvidence(){
         fixture.check(e->{
             var owner=MoneyPostgresIntegrationTest.OWNER;
