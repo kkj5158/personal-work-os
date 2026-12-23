@@ -2,6 +2,7 @@ import type { ActivityCategory } from "@/lib/api/types";
 
 /** One live WORK classification; an active root or child is selectable. */
 export interface WorkTimeEntry {
+  actualPending?: boolean;
   id: string;
   categoryId: string;
   item: string;

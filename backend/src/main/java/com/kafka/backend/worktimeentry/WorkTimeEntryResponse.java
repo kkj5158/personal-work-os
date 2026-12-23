@@ -14,9 +14,14 @@ public record WorkTimeEntryResponse(
         Integer position,
         LocalTime startTime,
         LocalTime endTime,
-        UUID phaseId
+        UUID phaseId,
+        boolean actualPending
 ) {
     public static WorkTimeEntryResponse from(WorkTimeEntry entry) {
+        return from(entry, entry.getEndAt() != null && entry.getEndAt().isAfter(java.time.OffsetDateTime.now()));
+    }
+
+    public static WorkTimeEntryResponse from(WorkTimeEntry entry, boolean actualPending) {
         return new WorkTimeEntryResponse(
                 entry.getId(),
                 entry.getCategoryId(),
@@ -26,7 +31,7 @@ public record WorkTimeEntryResponse(
                 entry.getPosition(),
                 entry.getStartAt() == null ? null : AppTimeZone.toDisplay(entry.getStartAt()).toLocalTime(),
                 entry.getEndAt() == null ? null : AppTimeZone.toDisplay(entry.getEndAt()).toLocalTime(),
-                entry.getPhaseId()
+                entry.getPhaseId(), actualPending
         );
     }
 }

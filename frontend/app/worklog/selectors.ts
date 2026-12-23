@@ -15,14 +15,22 @@ import { parseTimeOfDayMinutes } from "./format";
 // 재사용, 중복 상태 비교 금지).
 export function getNetWorkMinutes(record: WorkLogRecord): number {
   if (!isWorkdayStatus(record.status)) return 0;
-  return sumWorkTimeEntries(record.workTimeEntries);
+  return sumWorkTimeEntries(record.workTimeEntries.filter(entry => !entry.actualPending))
+    + sumCalendarActuals(record, "WORK_TIME_ENTRY");
 }
 
 // Supplemental Work ("보강근무") is explicitly allowed under every Attendance
 // status (confirmed policy) — unlike getNetWorkMinutes above, this is never
 // gated on isWorkdayStatus.
 export function getSupplementalWorkMinutes(record: WorkLogRecord): number {
-  return sumSupplementalWorkEntries(record.supplementalWorkEntries);
+  return sumSupplementalWorkEntries(record.supplementalWorkEntries.filter(entry => !entry.actualPending))
+    + sumCalendarActuals(record, "SUPPLEMENTAL_WORK_ENTRY");
+}
+
+function sumCalendarActuals(record: WorkLogRecord, type: "WORK_TIME_ENTRY" | "SUPPLEMENTAL_WORK_ENTRY"): number {
+  const linked = type === "WORK_TIME_ENTRY" ? record.workTimeEntries : record.supplementalWorkEntries;
+  return record.calendarActuals?.reduce((total, entry) =>
+    total + (entry.sourceType === type && !linked.some(row => row.id === entry.id) ? entry.minutes : 0), 0) ?? 0;
 }
 
 // The actual-work total shown everywhere "실근무" appears (day summary,

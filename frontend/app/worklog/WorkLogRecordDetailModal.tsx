@@ -66,6 +66,7 @@ interface WorkLogRecordDetailModalProps {
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveError?: string | null;
+  initialFocus?: "clock" | "work";
   criteria: StartTimeCriterion[];
   /** The canonical shared ActivityCategory catalog, passed straight through
    *  to the embedded WorkTimeEntryEditor — see activityCategory.ts. */
@@ -95,7 +96,7 @@ function draftFromRecord(record: WorkLogRecord, categories: ActivityCategory[]):
 // (WorkLogModal's onClose already covers all three paths uniformly). The
 // Today Summary work-time flow now opens the shared 일 (daily) view instead
 // of a standalone modal — see DailyWorkLogView.tsx.
-export function WorkLogRecordDetailModal({ record, onSave, onClose, onDirtyChange, saveError, criteria, categories }: WorkLogRecordDetailModalProps) {
+export function WorkLogRecordDetailModal({ record, onSave, onClose, onDirtyChange, saveError, criteria, categories, initialFocus }: WorkLogRecordDetailModalProps) {
   const [draft, setDraft] = useState<RecordDraft>(() => draftFromRecord(record, categories));
   const dirty = JSON.stringify(draft) !== JSON.stringify(draftFromRecord(record, categories));
   useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false); }, [dirty, onDirtyChange]);
@@ -317,7 +318,9 @@ export function WorkLogRecordDetailModal({ record, onSave, onClose, onDirtyChang
     // v5 §7: a working-attendance record must have a saved active criterion
     // selected before it can be saved — 미설정/직접 입력 no longer exist as
     // valid end states.
-    if (isWorkdayStatus(draft.status) && !isActiveCriterionSnapshot(draft.appliedStartTime, criteria)) {
+    const keepingCriterion = record.clockIn !== null && isWorkdayStatus(record.status)
+      && JSON.stringify(record.appliedStartTime) === JSON.stringify(draft.appliedStartTime);
+    if (isWorkdayStatus(draft.status) && !keepingCriterion && !isActiveCriterionSnapshot(draft.appliedStartTime, criteria)) {
       setCriterionError("출근 기준을 선택해주세요.");
       hasError = true;
     } else {
@@ -486,7 +489,7 @@ export function WorkLogRecordDetailModal({ record, onSave, onClose, onDirtyChang
 
             {isWorkdayStatus(draft.status) ? (
               <>
-                <Field label="출근 시간">
+                <Field label="출근 시간" focus={initialFocus === "clock"}>
                   <TimeTextInput
                     value={draft.clockIn}
                     onChange={(clockIn) => updateDraft({ clockIn })}
@@ -604,7 +607,7 @@ export function WorkLogRecordDetailModal({ record, onSave, onClose, onDirtyChang
         </div>
 
         <div className="flex flex-col gap-5 border-t border-border-default pt-5">
-          <h3 className="text-[15px] font-semibold text-fg-default">업무시간 기록</h3>
+          <h3 tabIndex={-1} data-autofocus={initialFocus === "work" || undefined} className="text-[15px] font-semibold text-fg-default">업무시간 기록</h3>
           <ActualWorkSummaryCard regularMinutes={previewNetWorkMinutes} supplementalMinutes={previewSupplementalMinutes} />
 
           {isWorkdayStatus(draft.status) ? (
@@ -650,9 +653,9 @@ export function WorkLogRecordDetailModal({ record, onSave, onClose, onDirtyChang
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({ label, children, focus }: { label: string; children: ReactNode; focus?: boolean }) {
   return (
-    <div className="flex flex-col gap-1">
+    <div tabIndex={focus ? -1 : undefined} data-autofocus={focus || undefined} className="flex flex-col gap-1">
       <span className="text-xs text-fg-muted">{label}</span>
       {children}
     </div>

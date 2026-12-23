@@ -1,5 +1,6 @@
 package com.kafka.backend.workrecord;
 
+import com.kafka.backend.common.AppTimeZone;
 import com.kafka.backend.supplementalwork.SupplementalWorkEntry;
 import com.kafka.backend.supplementalwork.SupplementalWorkEntryService;
 import com.kafka.backend.worktimeentry.WorkTimeEntry;
@@ -15,9 +16,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 @RestController
@@ -27,46 +33,62 @@ public class WorkRecordController {
     private final WorkRecordService service;
     private final WorkTimeEntryService workTimeEntryService;
     private final SupplementalWorkEntryService supplementalWorkEntryService;
+    private final WorkRecordActuals actuals;
 
     public WorkRecordController(
             WorkRecordService service,
             WorkTimeEntryService workTimeEntryService,
-            SupplementalWorkEntryService supplementalWorkEntryService
+            SupplementalWorkEntryService supplementalWorkEntryService,
+            WorkRecordActuals actuals
     ) {
         this.service = service;
         this.workTimeEntryService = workTimeEntryService;
         this.supplementalWorkEntryService = supplementalWorkEntryService;
+        this.actuals = actuals;
     }
 
     @GetMapping
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<WorkRecordResponse> list(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "false") boolean includeCalendarActuals
     ) {
         List<WorkRecord> records = service.listInRange(from, to);
         List<UUID> recordIds = records.stream().map(WorkRecord::getId).toList();
         Map<UUID, List<WorkTimeEntry>> entriesByWorkRecordId = workTimeEntryService.findByWorkRecordIds(recordIds);
         Map<UUID, List<SupplementalWorkEntry>> supplementalEntriesByWorkRecordId =
                 supplementalWorkEntryService.findByWorkRecordIds(recordIds);
-        return records.stream()
-                .map(record -> WorkRecordResponse.from(
-                        record,
-                        entriesByWorkRecordId.getOrDefault(record.getId(), List.of()),
-                        supplementalEntriesByWorkRecordId.getOrDefault(record.getId(), List.of())
-                ))
-                .toList();
+        OffsetDateTime now = OffsetDateTime.now(AppTimeZone.ZONE);
+        var standalone = includeCalendarActuals ? actuals.completedStandalone(from, to, now)
+                : Map.<LocalDate, List<WorkRecordActuals.Actual>>of();
+        var days = new TreeMap<LocalDate, WorkRecordResponse>();
+        for (WorkRecord record : records) {
+            LocalDate date = record.getWorkDate();
+            days.put(date, WorkRecordResponse.from(record, date,
+                    entriesByWorkRecordId.getOrDefault(record.getId(), List.of()),
+                    supplementalEntriesByWorkRecordId.getOrDefault(record.getId(), List.of()),
+                    standalone.getOrDefault(date, List.of()), now));
+        }
+        standalone.forEach((date, entries) -> days.computeIfAbsent(date,
+                key -> WorkRecordResponse.from(null, key, List.of(), List.of(), entries, now)));
+        return List.copyOf(days.values());
     }
 
     @GetMapping("/{date}")
-    public ResponseEntity<WorkRecordResponse> detail(@PathVariable LocalDate date) {
-        return service.find(date)
-                .map(record -> WorkRecordResponse.from(
-                        record,
-                        workTimeEntryService.findByWorkRecord(record.getId()),
-                        supplementalWorkEntryService.findByWorkRecord(record.getId())
-                ))
-                .map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.noContent().build());
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ResponseEntity<WorkRecordResponse> detail(
+            @PathVariable LocalDate date,
+            @RequestParam(defaultValue = "false") boolean includeCalendarActuals
+    ) {
+        var record = service.find(date);
+        var now = OffsetDateTime.now(AppTimeZone.ZONE);
+        var standalone = includeCalendarActuals ? actuals.completedStandalone(date, date, now).getOrDefault(date, List.of())
+                : List.<WorkRecordActuals.Actual>of();
+        if (record.isEmpty() && standalone.isEmpty()) return ResponseEntity.noContent().build();
+        var entries = record.map(row -> workTimeEntryService.findByWorkRecord(row.getId())).orElseGet(List::of);
+        var supplemental = record.map(row -> supplementalWorkEntryService.findByWorkRecord(row.getId())).orElseGet(List::of);
+        return ResponseEntity.ok(WorkRecordResponse.from(record.orElse(null), date, entries, supplemental, standalone, now));
     }
 
     @PutMapping("/{date}")

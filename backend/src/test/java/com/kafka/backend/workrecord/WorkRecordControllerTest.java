@@ -66,6 +66,29 @@ class WorkRecordControllerTest {
     @MockitoBean
     private SupplementalWorkEntryService supplementalWorkEntryService;
 
+    @MockitoBean
+    private WorkRecordActuals actuals;
+
+    @Test
+    void workActualWithoutAttendanceAppearsInBothOptInReads() throws Exception {
+        var actual = new WorkRecordActuals.Actual(UUID.randomUUID(),
+                com.kafka.backend.calendar.ActualSourceType.WORK_TIME_ENTRY, "합성 업무", 269);
+        when(service.find(DATE)).thenReturn(Optional.empty());
+        when(service.listInRange(DATE, DATE)).thenReturn(List.of());
+        when(actuals.completedStandalone(eq(DATE), eq(DATE), any())).thenReturn(Map.of(DATE, List.of(actual)));
+
+        mockMvc.perform(get("/api/work-records/{date}", DATE).param("includeCalendarActuals", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").doesNotExist())
+                .andExpect(jsonPath("$.id").doesNotExist())
+                .andExpect(jsonPath("$.calendarActuals[0].minutes").value(269));
+        mockMvc.perform(get("/api/work-records").param("from", DATE.toString()).param("to", DATE.toString())
+                        .param("includeCalendarActuals", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].calendarActuals[0].id").value(actual.id().toString()));
+        mockMvc.perform(get("/api/work-records/{date}", DATE)).andExpect(status().isNoContent());
+    }
+
     @Test
     void detailReturnsNoContentWhenNoRecordExists() throws Exception {
         when(service.find(DATE)).thenReturn(Optional.empty());

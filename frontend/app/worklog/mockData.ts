@@ -26,6 +26,7 @@ export const ATTENDANCE_STATUSES = ["근무", "휴일", "연차", "병가", "조
 export type AttendanceStatus = (typeof ATTENDANCE_STATUSES)[number];
 
 export interface WorkLogRecord {
+  calendarActuals?: import("@/lib/api/types").WorkCalendarActual[];
   /**
    * The backend WorkRecord's id, or `""` for a date with no backend row yet
    * (a local-only "draft" representing defaults — e.g. today before the
