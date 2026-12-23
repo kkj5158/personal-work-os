@@ -2,7 +2,7 @@
 import { systemDisplay } from "@/lib/systemDisplay";
 import { createContext, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { BriefcaseBusiness, CalendarDays, HeartPulse, Leaf, ListTodo, NotebookPen, Feather, SquareCheckBig, BookOpen, Pin, Plus, ExternalLink, X } from "lucide-react";
+import { BicepsFlexed, BriefcaseBusiness, CalendarDays, HeartPulse, Leaf, ListTodo, NotebookPen, Feather, SquareCheckBig, BookOpen, Pin, Plus, ExternalLink, X } from "lucide-react";
 import { DndContext, PointerSensor, KeyboardSensor, useSensor, useSensors, closestCenter, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, horizontalListSortingStrategy, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -36,7 +36,7 @@ function RouteObserver({ onRoute }: { onRoute: (route: string) => void }) {
   useEffect(() => onRoute(route), [onRoute, route]);
   return null;
 }
-const icons = { "NAVER ARCHIVE": BookOpen, BLOG: BookOpen, STUDY: BookOpen, "WORK OS": BriefcaseBusiness, "NOTE SYS": NotebookPen, "LIFE CODE": Leaf, "DIET SYS": HeartPulse, Calendar: CalendarDays, "WORK FLOW":ListTodo, AUTHORING: Feather, "MONEY SYS": BriefcaseBusiness, "CHECKLIST SYS": SquareCheckBig };
+const icons = { "NAVER ARCHIVE": BookOpen, BLOG: BookOpen, STUDY: BookOpen, "WORK OS": BriefcaseBusiness, "NOTE SYS": NotebookPen, "LIFE CODE": Leaf, "DIET SYS": HeartPulse, "TRAINING SYS": BicepsFlexed, Calendar: CalendarDays, "WORK FLOW":ListTodo, AUTHORING: Feather, "MONEY SYS": BriefcaseBusiness, "CHECKLIST SYS": SquareCheckBig };
 
 function NewSpaceTabMenu({ history, open, setOpen, onOpen }: {
   history: SpaceHistory; open: boolean; setOpen: (open: boolean) => void; onOpen: (href: string) => void;

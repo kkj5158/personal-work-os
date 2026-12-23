@@ -1,13 +1,13 @@
 "use client";
 import { useRef, useState, useEffect, type MouseEvent } from "react";
-import { BriefcaseBusiness, BookOpen, GraduationCap, Heart, Wallet, Utensils, Home, LayoutGrid, X, Settings2 } from "lucide-react";
+import { BicepsFlexed, BriefcaseBusiness, BookOpen, GraduationCap, Heart, Wallet, Utensils, Home, LayoutGrid, X, Settings2 } from "lucide-react";
 import { INITIAL_SPACE_DEFAULTS, SPACES, SYSTEMS, resolveSpaceEntry, routeNavigation, systemDestination, type SpaceDefaults, type SpaceHistory } from "@/lib/spaceNavigation";
 import type { TabSystem } from "@/lib/globalTabs";
 import { useGlobalTabs } from "./GlobalTabs";
 import { NavigationMenu } from "./NavigationMenu";
 import { useSpaceDefaults } from "./SpaceDefaults";
 
-export const spaceIcons = { work: BriefcaseBusiness, knowledge: BookOpen, growth: GraduationCap, life: Heart, finance: Wallet, diet: Utensils };
+export const spaceIcons = { work: BriefcaseBusiness, knowledge: BookOpen, growth: GraduationCap, life: Heart, finance: Wallet, diet: Utensils, training: BicepsFlexed };
 
 function SpaceDefaultsSettings({ onBack, onClose }: { onBack: () => void; onClose: () => void }) {
   const preferences = useSpaceDefaults();
@@ -54,7 +54,7 @@ function SpaceDefaultsSettings({ onBack, onClose }: { onBack: () => void; onClos
       })}
     </div>
     <div className="pos-space-defaults-actions">
-      <p>FINANCE는 MONEY SYS, DIET는 DIET SYS로 고정됩니다.</p>
+      <p>FINANCE, DIET, TRAINING은 기본 시스템이 고정됩니다.</p>
       <button type="button" disabled={!canSave || saving} onClick={() => setChanges(INITIAL_SPACE_DEFAULTS)}>기본값으로 초기화</button>
       <button type="button" className="pos-space-defaults-save" disabled={!canSave || saving || !changed} onClick={async () => {
         if (await preferences.save(draft)) setChanges({});

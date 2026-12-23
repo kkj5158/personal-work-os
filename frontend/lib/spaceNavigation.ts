@@ -8,6 +8,7 @@ export const SPACES = [
   { id: "life", name: "LIFE", shortName: "LIFE", description: "생활 · 건강 · 수행 체크리스트", defaultRoute: "/life/categories" },
   { id: "finance", name: "FINANCE", shortName: "FINANCE", description: "금융 · 가계부 · 부채", defaultRoute: "/money" },
   { id: "diet", name: "DIET", shortName: "DIET", description: "식단 · 다이어트 · 체중 관리", defaultRoute: "/diet" },
+  { id: "training", name: "TRAINING", shortName: "TRAINING", description: "운동 LOG", defaultRoute: "/training/log" },
 ] as const;
 export type SpaceId = typeof SPACES[number]["id"];
 export const SYSTEMS: readonly { id: TabSystem; spaceId: SpaceId; displayName: string; defaultRoute: string }[] = [
@@ -23,6 +24,7 @@ export const SYSTEMS: readonly { id: TabSystem; spaceId: SpaceId; displayName: s
   { id: "CHECKLIST SYS", spaceId: "life", displayName: "CHECKLIST SYS", defaultRoute: "/checklist" },
   { id: "MONEY SYS", spaceId: "finance", displayName: "MONEY SYS", defaultRoute: "/money" },
   { id: "DIET SYS", spaceId: "diet", displayName: "DIET SYS", defaultRoute: "/diet" },
+  { id: "TRAINING SYS", spaceId: "training", displayName: "TRAINING SYS", defaultRoute: "/training/log" },
 ];
 export const WORK_GROUPS = [
   { section: "PLANNING", items: [

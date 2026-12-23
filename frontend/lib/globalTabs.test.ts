@@ -179,3 +179,16 @@ test('Work Routine restores its own deep link and title',()=>{
  const target=tabTarget('/workflow/routine?content=private');assert.equal(target?.route,'/workflow/routine');assert.equal(target?.title,'WORK FLOW · Work Routine');
  assert.equal(restoreTabs(JSON.stringify(visitTab(EMPTY_TABS,'/workflow/routine'))).tabs[0].route,'/workflow/routine');
 });
+
+test("TRAINING shares one canonical tab across direct links, re-entry and session restore", () => {
+  const initial = visitTab(EMPTY_TABS, "/diet/log");
+  const opened = visitTab(initial, "/training?date=2026-12-24&token=omit", true);
+  assert.deepEqual(tabTarget("/training/log"), {
+    system: "TRAINING SYS", title: "TRAINING SYS · 운동 LOG", route: "/training/log", contextKey: "/training/log",
+  });
+  assert.equal(tabTarget("/training/planner"), null);
+  assert.equal(opened.tabs.length, 2);
+  assert.equal(opened.tabs[1].route, "/training/log");
+  const restored = restoreTabs(JSON.stringify(opened));
+  assert.deepEqual(visitTab(selectTab(restored, initial.activeTabId!), "/training/log", true), opened);
+});
