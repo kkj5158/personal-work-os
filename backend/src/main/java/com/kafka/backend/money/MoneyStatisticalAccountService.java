@@ -73,7 +73,14 @@ public class MoneyStatisticalAccountService {
             WHEN money_tracked_at(a.user_id,a.id,'EXPENSE',cutoff.at_time) THEN 'CONSUMPTION'
             ELSE 'NOT_SELECTED' END AS purpose,
             (SELECT version FROM money_tracking_settings WHERE user_id=a.user_id) AS version,
-            fund.estimated
+            fund.estimated OR (fund.fund_group='SAVINGS' AND EXISTS (
+              SELECT 1 FROM money_integrity_tracking_estimates e
+              WHERE e.user_id=a.user_id AND e.account_id=a.id AND e.selected AND e.undone_at IS NULL
+                AND e.kind=CASE fund.subtype WHEN 'INSTALLMENT' THEN 'INSTALLMENT' ELSE 'SAVINGS' END
+                AND e.valid_from<=cutoff.at_time AND cutoff.at_time<e.valid_until
+                AND NOT EXISTS (SELECT 1 FROM money_tracking_interval_corrections c
+                  WHERE c.user_id=e.user_id AND c.account_id=e.account_id AND c.kind=e.kind
+                    AND c.valid_from<=cutoff.at_time AND cutoff.at_time<c.valid_until))) AS estimated
         ) purpose
         """;
     private final JdbcTemplate db;

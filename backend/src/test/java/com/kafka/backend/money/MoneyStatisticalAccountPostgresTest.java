@@ -90,7 +90,11 @@ class MoneyStatisticalAccountPostgresTest {
                 """,owner,installment,registered);
             db.update("insert into money_tracking_settings(user_id) values(?) on conflict do nothing",owner);
             db.update("insert into money_tracking_selections(user_id,kind,effective_at,version,accounts) values(?,'INSTALLMENT',?,1,?)",
-                owner,registered,new UUID[]{installment});
+                owner,registered,new UUID[]{});
+            db.update("insert into money_tracking_selections(user_id,kind,effective_at,version,accounts) values(?,'INSTALLMENT',?,2,?)",
+                owner,time(registered.toInstant().plusSeconds(3600)),new UUID[]{installment});
+            db.update("insert into money_tracking_accounts(user_id,kind,slot,account_id) values(?,'INSTALLMENT',1,?)",
+                owner,installment);
             var first=cash(e,owner,"INCOME",null,installment,"100",ANCHOR,"KRW");
             statement(e,owner,installment,"0","100","BANK_PDF_TABLE",new BankRow(first,ANCHOR,"100","100"));
 
