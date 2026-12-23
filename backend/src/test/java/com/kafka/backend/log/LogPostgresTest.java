@@ -306,6 +306,7 @@ class LogPostgresTest {
         "revision", s.getPost(p, a).get("revision")));
     migrate("V144__log_thread_continuations.sql");
     migrate("V146__log_thread_composition_and_profile_order.sql");
+    migrate("V146_1__log_entry_profiles.sql");
     assertThat(threadTexts(p, a)).containsExactly("A");
 
     var first = Map.<String, Object>of("requestId", UUID.randomUUID(), "parts", List.of("B", "C"));
@@ -567,6 +568,7 @@ class LogPostgresTest {
     migrate("V144__log_thread_continuations.sql");
     migrate("V145__log_shared_journal_cutover.sql");
     migrate("V146__log_thread_composition_and_profile_order.sql");
+    migrate("V146_1__log_entry_profiles.sql");
 
     assertThat(s.state()).containsEntry("activeProfileId", blog);
     assertThat(s.dietScope().state()).containsEntry("activeProfileId", diet);
