@@ -19,7 +19,10 @@ export function TrainingLog() {
       action: () => shell?.navigate(destination),
     }] }]} />
     <section className="training-content" aria-labelledby="training-title">
-      <h1 id="training-title">운동 LOG</h1>
+      <header className="training-heading log-entry-domain-header">
+        <h1 id="training-title">운동 LOG</h1>
+        <span id="log-entry-header-slot" />
+      </header>
       <div className="training-layout">
         <div className="training-feed"><LogApp embedded requireSharedJournal /></div>
         <TrainingPlaceholder />
