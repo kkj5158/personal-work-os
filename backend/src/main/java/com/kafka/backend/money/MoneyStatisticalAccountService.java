@@ -27,10 +27,10 @@ public class MoneyStatisticalAccountService {
     private static final String PURPOSE_JOIN = """
         CROSS JOIN (SELECT cast(? as timestamptz) AS at_time) cutoff
         LEFT JOIN LATERAL (
-          SELECT h.fund_group,coalesce(c.corrected_subtype,h.savings_subtype) AS subtype
+          SELECT h.fund_group,coalesce(c.corrected_subtype,h.savings_subtype) AS subtype,h.effective_at
           FROM money_account_fund_group_history h
           LEFT JOIN money_account_subtype_corrections c ON c.user_id=h.user_id AND c.account_id=h.account_id
-            AND c.effective_at=h.effective_at AND c.recorded_at<=cutoff.at_time
+            AND c.effective_at=h.effective_at
           WHERE h.account_id=a.id AND h.user_id=a.user_id AND h.effective_at<=cutoff.at_time
           ORDER BY h.effective_at DESC LIMIT 1
         ) recorded_fund ON true
@@ -38,7 +38,11 @@ public class MoneyStatisticalAccountService {
           SELECT h.fund_group,h.savings_subtype AS subtype
           FROM money_account_fund_group_history h
           WHERE h.account_id=a.id AND h.user_id=a.user_id
-            AND recorded_fund.fund_group IS NULL
+            AND h.fund_group='SAVINGS' AND h.savings_subtype IN ('SAVINGS_ACCOUNT','INSTALLMENT')
+            AND (recorded_fund.fund_group IS NULL
+              OR recorded_fund.fund_group<>'SAVINGS' AND recorded_fund.effective_at='-infinity'::timestamptz)
+            AND money_tracked_at(a.user_id,a.id,
+              CASE h.savings_subtype WHEN 'INSTALLMENT' THEN 'INSTALLMENT' ELSE 'SAVINGS' END,cutoff.at_time)
             AND EXISTS (SELECT 1 FROM money_integrity_membership_estimates e
               WHERE e.user_id=a.user_id AND e.account_id=a.id AND e.undone_at IS NULL
                 AND e.valid_from<=cutoff.at_time AND cutoff.at_time<e.valid_until)
@@ -49,9 +53,9 @@ public class MoneyStatisticalAccountService {
           ORDER BY h.effective_at LIMIT 1
         ) inferred_fund ON true
         CROSS JOIN LATERAL (
-          SELECT coalesce(recorded_fund.fund_group,inferred_fund.fund_group) AS fund_group,
-                 coalesce(recorded_fund.subtype,inferred_fund.subtype) AS subtype,
-                 recorded_fund.fund_group IS NULL AND inferred_fund.fund_group IS NOT NULL AS estimated
+          SELECT coalesce(inferred_fund.fund_group,recorded_fund.fund_group) AS fund_group,
+                 coalesce(inferred_fund.subtype,recorded_fund.subtype) AS subtype,
+                 inferred_fund.fund_group IS NOT NULL AS estimated
         ) fund
         CROSS JOIN LATERAL (
           SELECT fund.fund_group, fund.subtype,
