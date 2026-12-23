@@ -97,7 +97,9 @@ public class MoneyFinancialEngineService {
         if(Boolean.TRUE.equals(db.queryForObject("select to_regclass('money_integrity_policy') is not null",Boolean.class))){
             var policy=db.queryForList("""
                 select enabled,confirm_ordinary,publish_direction,link_transfers,from_date as "fromDate",
-                       version,last_success_at as "lastSuccessAt" from money_integrity_policy where user_id=?
+                         version,last_success_at as "lastSuccessAt",
+                         coalesce((to_jsonb(money_integrity_policy)->>'estimate')::boolean,false) as estimate
+                    from money_integrity_policy where user_id=?
                 """,owner());
             status.put("integrityPolicy",policy.isEmpty()?Map.of("enabled",false,"version",0):policy.getFirst());
         }
