@@ -15,7 +15,8 @@ final class MoneyOwnerFinancialDecision {
     static final String JOIN = " left join money_owner_financial_decisions d on d.user_id=t.user_id and d.transaction_id=t.id ";
     static final String CANONICAL = "case when t.meaning_state='UNRESOLVED' then 'UNRESOLVED' else t.type end";
     static final String DERIVED = MoneySavingsReadService.displayTypeSql("t");
-    static final String DISPLAY = "coalesce(d.declared_type,case when t.meaning_state='UNRESOLVED' then 'UNRESOLVED' else " + DERIVED + " end)";
+    static final String DISPLAY = "coalesce(d.declared_type,case when t.meaning_state='UNRESOLVED' then 'UNRESOLVED' when "
+            + MoneyIntegrityEstimation.CASH_PAIR + " then 'TRANSFER' else " + DERIVED + " end)";
     // Resolve late verified relationships and historical savings-route changes from their canonical records.
     static final String RELATION = """
         case
@@ -32,7 +33,8 @@ final class MoneyOwnerFinancialDecision {
           when d.relation_status='NONE' then 'RELATION_CORRECTION_REQUIRED'
           else d.relation_status end
         """.formatted(DERIVED, CANONICAL);
-    static final String CASH_DIRECTION = "case when t.type='TRANSFER' or (d.declared_type in ('TRANSFER','SAVINGS','SAVINGS_WITHDRAWAL') and d.relation_status in ('TRANSFER_PAIR_PENDING','SAVINGS_ROUTE_PENDING','NONE')) then 'TRANSFER' when t.from_account_id is not null then 'EXPENSE' when t.to_account_id is not null then 'INCOME' end";
+    static final String CASH_DIRECTION = "case when t.type='TRANSFER' or "+MoneyIntegrityEstimation.CASH_PAIR+
+        " or (d.declared_type in ('TRANSFER','SAVINGS','SAVINGS_WITHDRAWAL') and d.relation_status in ('TRANSFER_PAIR_PENDING','SAVINGS_ROUTE_PENDING','NONE')) then 'TRANSFER' when t.from_account_id is not null then 'EXPENSE' when t.to_account_id is not null then 'INCOME' end";
     private static final String BASE = """
         case when t.meaning_state='CONFIRMED' then
           case when t.type in ('REFUND','LOAN_RECEIPT','INCOME') then 'INCOME'
@@ -41,7 +43,7 @@ final class MoneyOwnerFinancialDecision {
         """;
     static final String PROVISIONAL = "t.meaning_state='UNRESOLVED' and d.transaction_id is null and t.type=t.observed_direction";
     static final String FIELDS = "case when " + PROVISIONAL + " then t.observed_direction end as \"provisionalDirection\", " + DISPLAY + " as display_type, " + CANONICAL + " as \"canonicalType\", "
-        + BASE + " as \"baseFinancialType\", "
+        + BASE + " as \"baseFinancialType\", " + MoneyIntegrityEstimation.CASH_PAIR + " as \"cashPair\", "
         + "coalesce(d.semantic_category_id,(select fp.category_id from money_category_financial_policy fp where fp.user_id=t.user_id and fp.semantic_code=t.type and t.meaning_state='CONFIRMED')) as \"semanticCategoryId\", d.request_id as \"decisionRequestId\", d.version as \"decisionVersion\", d.actor_id as \"decisionActorId\", d.declared_type as \"declaredFinancialType\", " + RELATION + " as \"relationStatus\"";
     private static final Set<String> OUT = Set.of("EXPENSE","LOAN_PAYMENT","SAVINGS");
     private static final Set<String> IN = Set.of("INCOME","LOAN_RECEIPT","REFUND","SAVINGS_WITHDRAWAL");

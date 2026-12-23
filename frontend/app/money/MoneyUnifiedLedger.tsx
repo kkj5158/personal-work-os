@@ -148,6 +148,7 @@ export function UnifiedLedger(p:LedgerProps) {
  });
  const [categoryIds,setCategoryIds]=useMoneyViewState<string[]|null>('unified-categories',()=>incoming.get('categoryId')?[incoming.get('categoryId')!]:null);
  const [uncategorized,setUncategorized]=useMoneyViewState('unified-uncategorized',()=>false);
+ const [onlyEstimates,setOnlyEstimates]=useMoneyViewState('unified-auto-estimates',()=>false);
  const [amountRange,setAmountRange]=useMoneyViewState('unified-amount-range',()=>({min:'',max:''}));
  const [filterOpen,setFilterOpen]=useState(false),[engineOpen,setEngineOpen]=useState(false),[history,setHistory]=useState(false);
  const [drawer,setDrawer]=useState<{id:string;advanced:boolean}|null>(null),[dismissed,setDismissed]=useState('');
@@ -177,6 +178,8 @@ export function UnifiedLedger(p:LedgerProps) {
  const [sliceDirection,setSliceDirection]=useState<{key:string;value:Direction}>({key:'',value:'ALL'});
  const activeDirection=repayment?'ALL':slice?(sliceDirection.key===scopeKey?sliceDirection.value:'ALL'):direction;
  const query=new URLSearchParams({from:p.period.from,to:p.period.to,limit:String(pageSize)});
+ const showEstimates=onlyEstimates&&!repayment&&!provisional;
+ if(showEstimates)query.set('autoEstimated','true');
  if(!provisional)query.set('search',search);
  if(accountIds!==null)query.set('accountIds',[...accountIds].sort().join(',')||'none');
  if(repayment){
@@ -208,6 +211,12 @@ export function UnifiedLedger(p:LedgerProps) {
  const listPath=UNIFIED+(repayment?'':'/table')+'?'+query;
  const path=repayment&&accountIds===null?null:listPath;
  const result=useMoneyData<TablePage>(path);
+ const summaryQuery=new URLSearchParams({from:p.period.from,to:p.period.to,currency:'KRW'});
+ if(accountIds!==null)summaryQuery.set('accountIds',[...accountIds].sort().join(',')||'none');
+ const summaryPath='/v4/summary?'+summaryQuery;
+ type Comparison={actualIncome:number;totalExpense:number};
+ const withEstimates=useMoneyData<Comparison>(showEstimates?summaryPath:null);
+ const withoutEstimates=useMoneyData<Comparison>(showEstimates?summaryPath+'&excludeEstimated=true':null);
  useMoneyProcessing(repayment?null:processingPath(p.period.from,p.period.to),listPath);
  useEffect(()=>{
   if(!result.loading&&result.data&&offset>=result.data.total&&offset>0){
@@ -221,7 +230,7 @@ export function UnifiedLedger(p:LedgerProps) {
  const activeLabel=repayment?.label??provisional?.label??slice?.label;
  function reset(){
   if(activeLabel)p.onClear();
-  setDirection('ALL');setCategoryIds(null);setUncategorized(false);setAmountRange({min:'',max:''});setSearch('');setOffset(0);
+  setDirection('ALL');setCategoryIds(null);setUncategorized(false);setOnlyEstimates(false);setAmountRange({min:'',max:''});setSearch('');setOffset(0);
  }
  async function openOriginal(id:string){
   const transaction=await api.get<Transaction>('/transactions/'+id);
@@ -246,12 +255,17 @@ export function UnifiedLedger(p:LedgerProps) {
    <fieldset className="money-unified-account-filter"><legend>{repayment?'상환 조회 계좌':'기간 집계 및 거래표 계좌'}</legend>
     <GroupedAccountFilter accounts={p.accounts} value={accountIds} onChange={p.onAccounts}/></fieldset>
    {!repayment&&!provisional&&<div className="money-filter-rows">{!slice&&<CategoryFilters categories={p.categories} value={categoryIds} onChange={setCategoryIds}/>}
+    <label><input type="checkbox" checked={onlyEstimates} onChange={e=>setOnlyEstimates(e.target.checked)}/>자동 추정만</label>
     <label>최소 금액<input type="number" min="0" value={amountRange.min} onChange={e=>setAmountRange({...amountRange,min:e.target.value})}/></label>
     <label>최대 금액<input type="number" min="0" value={amountRange.max} onChange={e=>setAmountRange({...amountRange,max:e.target.value})}/></label>
    </div>}
    <button type="button" onClick={reset}>필터 초기화</button>
   </div>}
   {engineOpen&&!repayment&&<MoneyFinancialEngine rows={rows}/>}
+  {showEstimates&&withEstimates.data&&withoutEstimates.data&&<p role="status">
+   추정 포함 소득 {moneyAmount(withEstimates.data.actualIncome,'KRW')} · 지출 {moneyAmount(withEstimates.data.totalExpense,'KRW')}
+   {' / '}추정 제외 소득 {moneyAmount(withoutEstimates.data.actualIncome,'KRW')} · 지출 {moneyAmount(withoutEstimates.data.totalExpense,'KRW')}
+  </p>}
   {history&&!repayment&&<CancellationHistory accounts={p.accounts} categories={p.categories}/>}
   {Object.entries(categories.entries).filter(([id,entry])=>entry.phase==='unknown'&&!rows.some(row=>row.id===id)).map(([id])=>
    <p key={id} role="status">카테고리 저장 결과 확인 필요 <button type="button" onClick={()=>void categories.retry(id)}>원래 요청 재확인</button></p>)}
@@ -263,8 +277,9 @@ export function UnifiedLedger(p:LedgerProps) {
      {result.data?.directionCounts&&<small>{result.data.directionCounts[key].toLocaleString('ko-KR')}</small>}</button>)}
    </div><label><input type="checkbox" role="switch" checked={slice?slice.categoryId==='uncategorized':uncategorized}
     disabled={!!slice} onChange={e=>setUncategorized(e.target.checked)}/>미분류만</label></div>}
-   {activeLabel&&<div className="money-unified-chip" role="status">
-    <button type="button" onClick={p.onClear} aria-label={activeLabel+' 구성 필터 해제'}>{slice?.kind==='INCOME'?'소득 · ':slice?.kind==='EXPENSE'?'일반 소비 · ':''}{activeLabel} ×</button>
+   {(activeLabel||showEstimates)&&<div className="money-unified-chip" role="status">
+    {activeLabel&&<button type="button" onClick={p.onClear} aria-label={activeLabel+' 구성 필터 해제'}>{slice?.kind==='INCOME'?'소득 · ':slice?.kind==='EXPENSE'?'일반 소비 · ':''}{activeLabel} ×</button>}
+    {showEstimates&&<button type="button" onClick={()=>setOnlyEstimates(false)}>자동 추정 ×</button>}
     <button type="button" onClick={reset}>필터 초기화</button>
     <strong>{total==null?'—':total.toLocaleString('ko-KR')+'건'}{result.data?.filteredAmount!=null?' · '+moneyAmount(result.data.filteredAmount,result.data.currency):''}</strong>
    </div>}
@@ -284,6 +299,8 @@ export function UnifiedLedger(p:LedgerProps) {
        {repayment?<span>대출 상환</span>:<FinancialTypePicker row={row} disabled={busy} onChoose={next=>void decisions.save(row,next)}/>}
        {!['INCOME','EXPENSE','TRANSFER','UNRESOLVED'].includes(type)&&!repayment&&<small>{ledgerTypes[type]}</small>}
        {row.meaning_state==='UNRESOLVED'&&!repayment&&<small>금융 의미 잠정</small>}
+       {row.autoEstimated&&!repayment&&<small title={row.estimateReason==='OBSERVED_CASH_DIRECTION'?'확인된 입출금 방향으로 적용':'동일 거래처의 직접 분류 이력 또는 기존 기타 카테고리'}>자동 추정</small>}
+       {row.cashPair&&!repayment&&<small>현금 이동 연결</small>}
        {decision&&!repayment&&<DecisionStatus row={row} entry={decision} retry={decisions.retry} undo={decisions.undo}/>}
        {type==='LOAN_PAYMENT'&&(row.principal==null||row.interest==null||row.fee==null)&&<small>상환 배분 미확정</small>}
       </td>

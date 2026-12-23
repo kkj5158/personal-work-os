@@ -22,8 +22,8 @@ public class MoneyBookkeepingWorkspaceController {
 
     @GetMapping("/api/money/bookkeeping/unified/table")
     public TablePage table(@ModelAttribute Filter filter, @RequestParam(required=false) SliceBucket bucket,
-            @RequestParam(required=false) String category) {
-        return workspace.table(filter,bucket,category);
+            @RequestParam(required=false) String category, @RequestParam(defaultValue="false") boolean autoEstimated) {
+        return workspace.table(filter,bucket,category,autoEstimated);
     }
 
     @GetMapping("/api/money/bookkeeping/unified/contributions")

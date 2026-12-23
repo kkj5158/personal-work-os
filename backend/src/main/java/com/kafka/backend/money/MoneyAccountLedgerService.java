@@ -91,12 +91,26 @@ public class MoneyAccountLedgerService {
   var sources=new HashMap<UUID,List<Map<String,Object>>>();for(var source:db.queryForList("select transaction_id,raw_event_id,parse_attempt_id,relationship from money_transaction_sources where user_id=? and transaction_id=any(?) order by raw_event_id",owner(),ids)){UUID id=(UUID)source.remove("transaction_id");sources.computeIfAbsent(id,k->new ArrayList<>()).add(source);}
   var origins=new HashMap<UUID,String>();
   for(var origin:db.queryForList("""
-   select distinct on(a.subject_id) a.subject_id,a.next_value->>'origin' as origin
+   select distinct on(a.subject_id) a.subject_id,a.next_value->>'origin' as origin,a.next_value->>'reason' as reason
      from money_meaning_audit a join money_transactions t on t.user_id=a.user_id and t.id=a.subject_id
-    where a.user_id=? and a.subject_id=any(?) and a.action in ('FINANCIAL_ENGINE_OWNER_CONFIRM','FINANCIAL_ENGINE_AUTO_CONFIRM')
-      and a.next_value->>'version'=t.version::text and t.meaning_state='CONFIRMED'
+     left join money_owner_financial_decisions d on d.user_id=t.user_id and d.transaction_id=t.id
+    where a.user_id=? and a.subject_id=any(?) and a.action in ('FINANCIAL_ENGINE_OWNER_CONFIRM','FINANCIAL_ENGINE_AUTO_CONFIRM',
+      'INTEGRITY_ESTIMATE','INTEGRITY_CATEGORY_ESTIMATE','INTEGRITY_REFUND_LINK','INTEGRITY_REFUND_ESTIMATE',
+      'INTEGRITY_RELATION_ESTIMATE')
+      and t.meaning_state='CONFIRMED'
+      and (a.next_value->>'version'=t.version::text
+         or a.action='INTEGRITY_ESTIMATE' and d.transaction_id is null and a.next_value->>'type'=t.type
+         or a.action='INTEGRITY_REFUND_ESTIMATE' and t.type='REFUND' and t.refund_of is null
+         or a.action='INTEGRITY_RELATION_ESTIMATE' and a.next_value->>'reason'=d.declared_type)
+      and not exists(select 1 from money_meaning_audit u where u.user_id=a.user_id and u.subject_id=a.subject_id
+          and u.action='INTEGRITY_UNDO' and u.next_value->>'changeId'=a.next_value->>'changeId')
     order by a.subject_id,a.created_at desc,a.id desc
-   """,owner(),ids))origins.put((UUID)origin.get("subject_id"),(String)origin.get("origin"));
+   """,owner(),ids)){
+    var subject=(UUID)origin.get("subject_id");
+    origins.put(subject,(String)origin.get("origin"));
+    if("ESTIMATE".equals(origin.get("origin")))items.stream().filter(item->subject.equals(item.get("id"))).findFirst()
+       .ifPresent(item->item.put("estimateReason",origin.get("reason")));
+   }
   List<MoneyAccount> accounts=null;
   for(var item:items){UUID id=(UUID)item.get("id");item.put("originalTitle",item.get("title"));boolean eligible=MoneyOwnerFinancialDecision.meaningApplied(item)&&Set.of("EXPENSE","INCOME","REFUND","LOAN_PAYMENT","LOAN_RECEIPT").contains(item.get("type"));item.put("categoryEligible",eligible);
    item.put("classificationVersion",classificationVersions.getOrDefault(id,0L));
@@ -110,6 +124,7 @@ public class MoneyAccountLedgerService {
    }
    var links=sources.getOrDefault(id,List.of());item.put("sources",links);item.put("sourceCount",links.size());
    item.put("meaningOrigin",item.get("declaredFinancialType")!=null?"OWNER":origins.get(id));
+   item.put("autoEstimated", "ESTIMATE".equals(origins.get(id)));
    item.put("meaningApplied",MoneyOwnerFinancialDecision.meaningApplied(item));
    boolean quick=false;
    if(quickProof&&item.get("declaredFinancialType")==null&&"UNRESOLVED".equals(item.get("meaning_state"))&&links.size()==1&&links.getFirst().get("parse_attempt_id")!=null){
