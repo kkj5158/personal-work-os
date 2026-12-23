@@ -13,6 +13,8 @@ final class MoneyIntegrityEstimation {
     private static final Pattern RESERVED = Pattern.compile(
             "환불|취소|환입|대출|상환|저축|적금|예금|세이프박스|마이너스통장|한도복원");
     private static final Pattern REFUND = Pattern.compile("환불|취소|환입|환급|반환");
+    private static final Pattern LOAN_DEBIT = Pattern.compile("대출\\s*(상환|이자)|대출원리금");
+    private static final Pattern SAVINGS_MOVEMENT = Pattern.compile("적금|세이프박스");
 
     private final JdbcTemplate db;
     private final UUID owner;
@@ -52,6 +54,31 @@ final class MoneyIntegrityEstimation {
             """,String.class,owner,id,direction.name(),direction.name()).stream().findFirst().orElse(null);
     }
 
+    String inferredRelation(MoneyTransaction fact, Direction direction, MoneyAccount account, boolean cashObserved) {
+        String label=Objects.toString(fact.counterpartyText(),"");
+        if(direction==Direction.OUT&&LOAN_DEBIT.matcher(label).find()
+                && (cashObserved||linkedNativeClock(fact)))return "LOAN_PAYMENT";
+        if(cashObserved&&"SAVINGS_GATEWAY".equals(account.role().name())&&SAVINGS_MOVEMENT.matcher(label).find()
+                && MoneyObservedDirectionService.statementVerified(db,owner,fact,direction))
+            return direction==Direction.OUT?"SAVINGS":"SAVINGS_WITHDRAWAL";
+        return null;
+    }
+
+    private boolean linkedNativeClock(MoneyTransaction fact) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from money_statement_effects e
+                join money_statement_rows r on r.user_id=e.user_id and r.id=e.row_id and r.cash_key=e.cash_key
+                join money_bank_statements s on s.user_id=r.user_id and s.id=r.statement_id
+                join money_meaning_audit a on a.user_id=e.user_id and a.subject_id=e.transaction_id
+                  and a.action='BANK_ACCOUNT_CLOCK' and a.next_value->>'rowId'=r.id::text
+                  and a.next_value->>'accountId'=r.account_id::text
+                where e.user_id=? and e.transaction_id=? and r.account_id=? and s.account_id=r.account_id
+                  and r.direction='OUT' and r.amount=? and s.currency=? and r.time_precision='SECOND'
+                  and s.verification in ('BANK_PDF_TABLE','OWNER_ATTESTED_NATIVE_REPLAY')
+                  and (r.occurred_at at time zone 'Asia/Seoul')::date=(?::timestamptz at time zone 'Asia/Seoul')::date)
+            """,Boolean.class,owner,fact.id(),fact.fromAccountId(),fact.amount(),fact.currency(),Timestamp.from(fact.occurredAt())));
+    }
+
     boolean estimatedRefund(UUID id) {
         return Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from money_transactions t where t.user_id=? and t.id=? and "
                 +REFUND_ESTIMATE+")",Boolean.class,owner,id));
@@ -84,7 +111,7 @@ final class MoneyIntegrityEstimation {
             with target as (
               select t.*,regexp_replace(lower(normalize(coalesce(t.counterparty_text,''),NFKC)),'[^[:alnum:]가-힣]','','g') as merchant
               from money_transactions t where t.user_id=? and t.id=?
-                and not exists(select 1 from money_owner_financial_decisions d where d.user_id=t.user_id and d.transaction_id=t.id
+                and not exists(select 1 from money_read_financial_decisions d where d.user_id=t.user_id and d.transaction_id=t.id
                      and d.declared_type is distinct from t.type)
                 and not exists(select 1 from money_bookkeeping_overrides o where o.user_id=t.user_id and o.transaction_id=t.id
                      and o.slot=0 and jsonb_exists(o.overrides,'categoryId'))

@@ -324,7 +324,8 @@ public class MoneyIntegrityService {
         String ownerRelation=p.estimate()?estimation.ownerRelation(id,direction):null;
         if(ownerRelation!=null)return new Plan("RELATION_ESTIMATE",ownerRelation,id,
                 commands.fingerprint(List.of("RELATION_ESTIMATE",ownerRelation,cash(fact))),null);
-        if(accounts.stream().noneMatch(a->a.id().equals(account)&&!a.archived())||MoneyFinancialEvidence.ownerProtected(db,owner,id))
+        var activeAccount=accounts.stream().filter(a->a.id().equals(account)&&!a.archived()).findFirst().orElse(null);
+        if(activeAccount==null||MoneyFinancialEvidence.ownerProtected(db,owner,id))
             return Plan.review("OWNER_OR_ACCOUNT_PROTECTED");
         String conflict=MoneyFinancialEvidence.reviewConflict(db,owner,fact);
         if(conflict!=null)return Plan.review(conflict);
@@ -357,7 +358,7 @@ public class MoneyIntegrityService {
                     commands.fingerprint(List.of("LINK",debit.id(),credit.id(),cash(debit),cash(credit),refs)),other.id());
         }
         var proof=MoneyFinancialEvidence.ordinary(db,owner,money,fact,accounts);
-        if(p.confirmOrdinary() && proof!=null){
+        if(p.confirmOrdinary() && proof!=null&&(!p.estimate()||!estimation.reserved(fact))){
             var rule=MoneyFinancialEvidence.approvedRule(db,owner,proof);
             if(MoneyFinancialEvidence.externalActivity(fact,proof)||rule!=null)
                 return new Plan("CONFIRM",rule==null?"VERIFIED_EXTERNAL_ACTIVITY":"EXACT_OWNER_RULE_AND_SOURCE",
@@ -367,7 +368,11 @@ public class MoneyIntegrityService {
             var directionService=new MoneyObservedDirectionService(db,()->owner,money,commands);
             var candidate=directionService.inspect(owner,fact,accounts);
             boolean registered="REGISTER_OBSERVED_DIRECTION".equals(candidate.disposition());
-            if(p.estimate()&&(registered||"ALREADY_REGISTERED".equals(candidate.disposition())&&estimation.cashBacked(fact,direction))){
+            boolean cashObserved=registered||"ALREADY_REGISTERED".equals(candidate.disposition())&&estimation.cashBacked(fact,direction);
+            String inferred=p.estimate()?estimation.inferredRelation(fact,direction,activeAccount,cashObserved):null;
+            if(inferred!=null)return new Plan("RELATION_ESTIMATE",inferred,id,
+                    commands.fingerprint(List.of("INFERRED_RELATION",inferred,cash(fact))),id);
+            if(p.estimate()&&cashObserved){
                 if(estimation.reserved(fact))return Plan.review("SPECIAL_RELATION_PENDING");
                 return new Plan("ESTIMATE","OBSERVED_CASH_DIRECTION",id,
                         commands.fingerprint(List.of("ESTIMATE",cash(fact))),null);
@@ -474,7 +479,8 @@ public class MoneyIntegrityService {
         new MoneyMeaningService(db,()->owner,json).audit(id,auditAction,
                 Map.of("version",before.version()),Map.of("origin",estimate||categoryOnly||refundEstimate||relationEstimate?"ESTIMATE":"AUTO",
                     "type",fact.type(),"version",after.version(),
-                    "runId",runId,"changeId",change,"reason",plan.reason(),"policyVersion",p.version()));
+                    "runId",runId,"changeId",change,"reason",plan.reason(),"policyVersion",p.version(),
+                    "inferredRelation",relationEstimate&&id.equals(plan.related())));
         finish(owner,id,"APPLIED",plan.reason());
         return confirm&&!relationEstimate?fact.amount():BigDecimal.ZERO;
     }

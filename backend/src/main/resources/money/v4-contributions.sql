@@ -63,7 +63,7 @@ WITH facts AS (
     LEFT JOIN money_accounts dest ON dest.user_id=t.user_id AND dest.id=t.to_account_id
     LEFT JOIN money_bookkeeping_overrides b ON b.user_id=t.user_id AND b.transaction_id=t.id AND b.slot=0
     LEFT JOIN money_rule_projections rp ON rp.user_id=t.user_id AND rp.transaction_id=t.id
-    LEFT JOIN money_owner_financial_decisions d ON d.user_id=t.user_id AND d.transaction_id=t.id
+    LEFT JOIN money_read_financial_decisions d ON d.user_id=t.user_id AND d.transaction_id=t.id
     LEFT JOIN LATERAL (SELECT h.fund_group FROM money_account_fund_group_history h
         WHERE h.user_id=t.user_id AND h.account_id=t.from_account_id AND h.effective_at<=t.occurred_at
         ORDER BY h.effective_at DESC LIMIT 1) fh ON t.type='TRANSFER'

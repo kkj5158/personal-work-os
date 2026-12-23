@@ -437,6 +437,7 @@ public class MoneyService {
     UUID recordHistoricalStatementCash(UUID rowId) { return recordStatementCash(rowId,true,true); }
     private UUID recordStatementCash(UUID rowId,boolean historical,boolean standalone) {
         var row=found(db.queryForList("select r.*,s.currency from money_statement_rows r join money_bank_statements s on s.user_id=r.user_id and s.id=r.statement_id where r.user_id=? and r.id=? for update of r",owner(),rowId));
+        require(!"MINUTE".equals(row.get("time_precision")),"MINUTE_ONLY_CASH_REQUIRES_CORROBORATING_BANK_TIME");
         UUID account=(UUID)row.get("account_id");require(!account(account).archived(),"Statement account is archived");
         require(!Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from money_statement_effects where user_id=? and account_id=? and cash_key=?)",Boolean.class,owner(),account,row.get("cash_key"))),"Statement cash movement is already represented");
         boolean out="OUT".equals(row.get("direction"));UUID id=UUID.randomUUID();
