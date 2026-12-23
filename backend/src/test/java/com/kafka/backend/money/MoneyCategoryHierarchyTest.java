@@ -96,7 +96,7 @@ class MoneyCategoryHierarchyTest {
    String schema="qa_semantic_"+UUID.randomUUID().toString().replace("-","");
    db.execute("create schema "+schema);db.execute("set local search_path="+schema+",public");
    for(String migration:MoneyMobilePostgresTest.MONEY_MIGRATIONS){
-    if(migration.startsWith("V132__")||migration.equals("R__money_owner_financial_semantic_category.sql"))continue;
+    if(migration.startsWith("V132__")||migration.equals("R__money_owner_financial_semantic_category.sql")||migration.equals("R__money_read_financial_decisions.sql"))continue;
     db.execute(Files.readString(Path.of("src/main/resources/db/migration",migration)));
    }
    var owner=MoneyPostgresIntegrationTest.OWNER;

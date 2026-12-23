@@ -13,8 +13,9 @@ JOIN LATERAL (
     WHERE a.user_id=t.user_id AND a.subject_id=t.id AND a.action='INTEGRITY_RELATION_ESTIMATE'
       AND a.next_value->>'version'=t.version::text AND a.next_value->>'inferredRelation'='true'
       AND a.next_value->>'reason' IN ('SAVINGS','SAVINGS_WITHDRAWAL','LOAN_PAYMENT')
-      AND NOT EXISTS (SELECT 1 FROM money_integrity_change c
-        WHERE c.user_id=t.user_id AND c.id=(a.next_value->>'changeId')::uuid AND c.undone_at IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM money_meaning_audit u
+        WHERE u.user_id=a.user_id AND u.subject_id=a.subject_id AND u.action='INTEGRITY_UNDO'
+          AND u.next_value->>'changeId'=a.next_value->>'changeId')
     ORDER BY a.created_at DESC, a.id DESC LIMIT 1
 ) inferred ON true
 WHERE t.meaning_state='CONFIRMED' AND NOT t.excluded AND t.merged_into IS NULL
