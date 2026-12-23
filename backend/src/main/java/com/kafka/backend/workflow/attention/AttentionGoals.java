@@ -47,7 +47,7 @@ final class AttentionGoals {
         public Instant received;
         public Long rank;
         public boolean deleted;
-        public int done,total;
+        public int done,total,activityCount;
         public Integer progress;
         public final List<Step> steps=new ArrayList<>();
         public final List<Link> links=new ArrayList<>();
@@ -81,6 +81,7 @@ final class AttentionGoals {
                 if(human)conflicts.remove(c.name());
                 index.put(k,new Step(c.name(),c.state(),c.proof(),log.origin()));
             }
+            activityCount++;
             history.addFirst(log);
             if(history.size()>40)history.removeLast();
         }
@@ -173,12 +174,13 @@ final class AttentionGoals {
             throw new AttentionException(403,"GOAL_CONSENT_REQUIRED");
         var in=json.convertValue(input,Chat.class);
         String ref=in.conversationId();
+        if(ref==null && in.requestId()!=null) ref="anon_"+in.requestId();
         if(ref==null || !ref.matches("[a-zA-Z0-9_-]{8,100}") || in.requestId()==null ||
            !Set.of("START","PROGRESS","WAIT","REVIEW","BLOCKED","FAILED","VERIFY","RESULT","RESUMED").contains(in.phase()))
             throw new AttentionException(400,"INVALID_CHAT_EVENT");
         if(!"START".equals(in.phase()) && in.goalId()==null)throw new AttentionException(400,"GOAL_REQUIRED");
         String url=ref.startsWith("anon_")?null:"https://chatgpt.com/c/"+ref;
-        var event=new Event(in.phase(),in.fact(),in.changes()==null?List.of():in.changes(),ref,url,
+        var event=new Event(in.phase(),in.fact(),in.changes()==null && "START".equals(in.phase())?requirements(in.fact()):in.changes()==null?List.of():in.changes(),ref,url,
             List.of(),List.of(),List.of());
         UUID id=observe("CHATGPT",in.requestId(),in.requestId().toString(),0,Instant.now(),in.goalId(),
             in.title(),in.projectId(),event,AttentionContent.digest(json.writeValueAsBytes(in)));
@@ -187,7 +189,29 @@ final class AttentionGoals {
     record Chat(UUID requestId,UUID goalId,String conversationId,String title,UUID projectId,
                 String phase,String fact,List<Change> changes) {}
 
+    List<Log> history(UUID item,int offset,long revision) {
+        if(offset<0 || queue.revision()!=revision)throw new AttentionException(409,"QUEUE_CHANGED");
+        return db.query("""
+            select event_id,origin,occurred_at,received_at,payload::text from attention_goal_events
+            where user_id=? and item_id=? order by occurred_at desc,version desc,received_at desc,event_id desc
+            limit 40 offset ?
+            """,(r,n)->new Log(r.getObject(1,UUID.class),r.getString(2),r.getTimestamp(3).toInstant(),
+                r.getTimestamp(4).toInstant(),json.readValue(r.getString(5),Event.class)),user,item,offset);
+    }
+
+    static boolean continuation(String text) {
+        return text.matches("(?is)^(?:아\\s+)?(?:이어서|이전 작업|방금 작업|계속|재시도|추가[:：]|취소[:：]|제외[:：]|철회[:：]|continue\\b|아까 |이거 |다시 |(?:ㅇㅇ |네 )?그렇게 |아직 |검증에서 실패).*")
+            || text.matches("(?s).*(?:도 넣어|이번엔 빼|빼자|다시 살려|까지 포함|그대로 두고|만 수정|추가해|제외해|도 반영).*");
+    }
+
     static List<Change> requirements(String text) {
+        if(text==null || text.matches("(?s).*(?:그렇게 가|그대로 진행|체크해|다시 확인|그대로 두고|실패한 것만|배포하지 말|결과만 정리|민감 정보 제외).*"))return List.of();
+        text=text.replaceFirst("^\\[[^\\]]+\\]\\s*","")
+            .replaceFirst("^아\\s+","").replaceFirst("^아까 뺀\\s+","")
+            .replaceFirst("^.{1,60}화면에\\s+","")
+            .replaceFirst("\\s*(?:를|을)?\\s*(?:넣고 싶|기획해 주세요|구현해 주세요).*$","")
+            .replaceAll("(?<=\\S)(?:과|와)\\s+(?=[가-힣A-Za-z])",", ");
+        if(text.isBlank())return List.of();
         var result=new LinkedHashMap<String,Change>();
         for(String raw:text.split("(?:\\r?\\n|[,;]|\\s+및\\s+|\\s+그리고\\s+)")){
             String name=raw.strip().replaceFirst("^[-*·]\\s*","").replaceFirst("^\\d+[.)]\\s*","");
@@ -197,6 +221,10 @@ final class AttentionGoals {
                 state=switch(m.group(1)){case "취소","철회"->"CANCELLED";case "제외"->"EXCLUDED";default->"OPEN";};
                 name=m.group(2);
             }
+            if(name.matches(".*(?:빼자|빼줘|제외해|철회해|취소해).*"))state="EXCLUDED";
+            name=name.replaceFirst("(?:은|는|을|를|도|까지)?\\s*(?:이번엔\\s*)?(?:다시\\s*)?(?:살려|빼자|빼줘|제외해|철회해|취소해|포함해|넣어|추가해|복구해|재개해)(?:줘|주세요|자)?.*$","").strip();
+            name=name.replaceFirst("^모바일에서\\s*","모바일 ").replaceFirst("날짜\\s*(?:조건|필터링)$","날짜 필터")
+                .replaceFirst("검색어\\s*(?:지우는 기능|삭제 기능|비우기)$","검색어 초기화");
             if(!name.isBlank() && name.length()<=160 && result.size()<20)
                 result.put(key(name),new Change(name,state,null));
         }
@@ -226,7 +254,7 @@ final class AttentionGoals {
         queue.lock();
         // A continuation must explicitly refer back and have a unique preceding work stream.
         if(target==null && bound("CODEX_DESKTOP",stream)==null &&
-                request.matches("(?is)^(이어서|이전 작업|방금 작업|계속|재시도|추가[:：]|취소[:：]|제외[:：]|철회[:：]|continue\\b).*")){
+                continuation(request)){
             var ids=db.queryForList("""
                 select distinct item_id from attention_goal_events where user_id=? and origin='CODEX_DESKTOP'
                 and payload->>'reference'=? and occurred_at<=? limit 2
@@ -234,7 +262,18 @@ final class AttentionGoals {
             if(ids.size()==1)target=ids.getFirst();
         }
         var changes=new ArrayList<Change>();
-        if(phase.equals("START"))changes.addAll(requirements(request));
+        if(phase.equals("START")){
+            var prior=target==null?bound("CODEX_DESKTOP",stream):target;
+            var existing=prior==null?null:views(List.of(queue.itemForOwner(user,prior))).get(prior);
+            if(existing!=null && request.contains("실패한 것만")){
+                for(var s:existing.steps)if("FAILED".equals(s.state())&&changes.size()<20)changes.add(new Change(s.name(),"OPEN",null));
+            }else for(var c:requirements(request)){
+                Step old=existing==null?null:existing.index.get(key(c.name()));
+                if(old!=null && ("OPEN".equals(c.state()) && !request.matches(".*(?:살려|재개|복구|다시 열).*") || old.state().equals(c.state())))continue;
+                if(old==null && existing!=null && !"OPEN".equals(c.state()))continue;
+                changes.add(c);
+            }
+        }
         if(phase.equals("RESULT")||phase.equals("FAILED")){
             for(String s:report.performed()){
                 var m=Pattern.compile("^(완료|검증 통과|검증 실패|배포 확인)[:：]\\s*(.{1,160})$").matcher(s);
@@ -291,10 +330,10 @@ final class AttentionGoals {
             target,user,from,stream);
         if(!hasOther)queue.hide(from,new Action(UUID.randomUUID(),old.revision(),old.source().generation()));
         record(from,"USER",input.operationId(),input.operationId().toString(),0,Instant.now(),
-            new Event("EDIT","Codex 작업 분리 → "+target,List.of(),null,null,List.of(),List.of(),List.of()),hash);
+            new Event("EDIT","Codex 작업을 다른 카드로 분리",List.of(),null,null,List.of(),List.of(),List.of()),hash);
         var linked=UUID.randomUUID();
         record(target,"USER",linked,linked.toString(),0,Instant.now(),
-            new Event("EDIT","Codex 작업 연결 ← "+from,List.of(),null,null,List.of(),List.of(),List.of()),hash);
+            new Event("EDIT","다른 카드에서 Codex 작업 연결",List.of(),null,null,List.of(),List.of(),List.of()),hash);
         return new Mutation(input.operationId(),queue.revision(),queue.itemForOwner(user,from),null);
     }
 

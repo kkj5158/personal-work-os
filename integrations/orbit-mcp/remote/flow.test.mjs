@@ -269,13 +269,16 @@ test('WORK QUEUE real OAuth and MCP transport require fresh scope, owner binding
    const f=await s.flow(client,owner,{scope}),session=await s.token(client,f.callback.searchParams.get('code'),f.verifier);assert.equal(session.status,200);
    const sdk=new Client({name:'Queue synthetic transport QA',version:'1'});try{
     await sdk.connect(new StreamableHTTPClientTransport(new URL(s.config.resource),{requestInit:{headers:{Authorization:'Bearer '+session.body.access_token}}}));
-    const list=await sdk.listTools();assert.equal(list.tools.filter(t=>t.name.startsWith('work_queue_')).length,14);assert.ok(list.tools.some(t=>t.name==='money_set_category_color'));
+    const list=await sdk.listTools();assert.equal(list.tools.filter(t=>t.name.startsWith('work_queue_')).length,15);assert.ok(list.tools.some(t=>t.name==='money_set_category_color'));
+    const stage=await sdk.callTool({name:'work_queue_observe',arguments:{requestId:B,title:'Reading',fact:'Plan filters',phase:'START'},_meta:{'openai/session':'private-synthetic-room'}});
+    assert.ok(!stage.isError);assert.equal(JSON.parse(stage.content[0].text).data[0].syntheticOwner,owner);
+    assert.ok(!JSON.stringify(stage).includes('private-synthetic-room'));
     const summary=await sdk.callTool({name:'work_queue_get_summary',arguments:{}});assert.equal(JSON.parse(summary.content[0].text).data[0].syntheticOwner,owner);
     const written=await sdk.callTool({name:'work_queue_create_item',arguments:args});assert.ok(!written.isError);assert.equal(JSON.parse(written.content[0].text).data[0].syntheticOwner,owner);
     const invalid=await sdk.callTool({name:'work_queue_create_item',arguments:{...args,ownerId:A}});assert.equal(invalid.isError,true);
    }finally{await sdk.close();}
   }
-  assert.equal(s.writes,before+2);
+  assert.equal(s.writes,before+4); // two owners, one observation and one manual write each
   const escalation=await fetch(s.issuer+'/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'refresh_token',client_id:readClient.client_id,refresh_token:read.body.refresh_token,resource:s.config.resource,scope})});assert.notEqual(escalation.status,200);
  }finally{await s.cleanup();}
 });

@@ -197,7 +197,8 @@ public class AttentionService {
         if(search!=null&&!search.isBlank()){
             where+=" and (lower(a.action) like ? escape '\\' or lower(coalesce(p.name,a.project_label)) like ? escape '\\' or lower(coalesce("+summary+",'')) like ? escape '\\' or lower(a.memo) like ? escape '\\')";
             String escaped="%"+search.toLowerCase(Locale.ROOT).replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";
-            for(int i=0;i<4;i++)params.add(escaped);
+            where=where.substring(0,where.length()-1)+" or exists(select 1 from attention_goal_events ge where ge.user_id=a.user_id and ge.item_id=a.id and lower(ge.payload->>'fact') like ? escape '\\'))";
+            for(int i=0;i<5;i++)params.add(escaped);
             if(contentRender){
                 where=where.substring(0,where.length()-1)+" or "+managedSearch()+")";
                 params.add(search);
@@ -283,6 +284,11 @@ public class AttentionService {
     public Mutation changeGoal(UUID item,AttentionGoals.Command input){
         requireOwnerSession();
         return goals().change(item,input);
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public List<AttentionGoals.Log> goalHistory(UUID id,int offset,long revision) {
+        requireOwnerSession();
+        return goals().history(id,offset,revision);
     }
     public record Board(Feed feed,Map<UUID,AttentionGoals.View> goals,String tag) {}
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)

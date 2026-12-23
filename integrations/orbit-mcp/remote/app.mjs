@@ -1,3 +1,4 @@
+import {implementationHandoff} from '../goal-handoff.mjs';
 import express from 'express';
 import Provider,{errors} from 'oidc-provider';
 import {exportJWK,generateKeyPair,createLocalJWKSet,jwtVerify,importJWK,SignJWT} from 'jose';
@@ -110,6 +111,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
       args.conversationId='anon_'+createHash('sha256').update(session).digest('hex');
      }
     }
+    const handoffMode=params.name==='work_queue_observe'?args.handoffMode:undefined;
     if(study)validateStudy(params.name,args);else if(queue)validateQueue(params.name,args);else if(diary)validateDiary(params.name,args);else if(money)validateMoney(params.name,args);else validate(params.name,args);
     if(study&&!req.orbitScopes.has(study.scope))return {isError:true,content:[{type:'text',text:'STUDY consent required: '+study.scope}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="'+study.scope+'"']}};
     if(queue&&!req.orbitScopes.has(queue.scope))return {isError:true,content:[{type:'text',text:'FORBIDDEN: Fresh explicit orbit:write:work-queue consent required. Existing grants cannot manage the queue.'}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="orbit:write:work-queue"']}};
@@ -123,7 +125,16 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
      const hash=v=>createHash('sha256').update(v).digest('hex');
      return new SignJWT({purpose:study?'orbit-study-v1':queue?'orbit-work-queue-v1':diary?'orbit-diary-v1':'orbit-money-v1',scope:permission.scope,upstream_client:config.upstreamClient,upstream_hash:hash(token),request_hash:hash(method+'\n'+path+'\n'+body),orbit_grant:req.orbitClaims.orbit_grant,client_id:req.orbitClaims.client_id}).setProtectedHeader({alg:'ES256',kid:jwk.kid,typ:'JWT'}).setIssuer(config.issuer).setAudience(config.api).setSubject(req.orbitUser).setIssuedAt().setExpirationTime('30s').setJti(opaque()).sign(signingKey);
     };
+    if(handoffMode) {
+      if (!args.fact?.trim() || /WQ-GOAL/i.test(args.fact)) throw Error('VALIDATION');
+      delete args.handoffMode;
+    }
     const data=study?await callStudy(params.name,args,{origin:config.api,token,proof,fetcher}):queue?await callQueue(params.name,args,{origin:config.api,token,proof,fetcher}):diary?await callDiary(params.name,args,{origin:config.api,token,proof,fetcher}):money?await callMoney(params.name,args,{origin:config.api,token,proof,fetcher}):await call(params.name,args,{origin:config.api,token,fetcher});
+    if(handoffMode){
+     const {prompt,resource}=implementationHandoff(data.data,handoffMode,args.fact);
+     data.data.implementationPrompt=prompt;
+     return {content:[{type:'text',text:JSON.stringify(data)},...(resource?[{type:'resource',resource}]:[])]};
+    }
     if(params.name==='work_queue_get_summary'&&data.data)data.data.oauthScopes=[...req.orbitScopes];
     if(params.name==='money_get_console_capabilities'&&data.data)data.data.oauthScopes=[...req.orbitScopes];
     return {content:[{type:'text',text:JSON.stringify(data)}]};

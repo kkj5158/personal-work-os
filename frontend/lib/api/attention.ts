@@ -9,7 +9,7 @@ export type ManagedContent={requestExcerpt?:Excerpt;responseExcerpt?:Excerpt;sch
 export type ManagedProposal={schemaVersion:'work-content.v1';logicalTaskId:string;runId:string;environment:'DEV'|'PROD';title:string;request:string;publicKey:string;projectId:string|null;sandboxMode:"read-only"|"workspace-write"};
 export type ManagedGrant={itemId:string;logicalTaskId:string;runId:string;environment:'DEV'|'PROD';sourceKey:string;generation:string;createReceipt:string;expiresAt:string;proposalHash:string};
 export type GoalStep={name:string;state:string;proof?:string|null;by:string};
-export type Goal={rank:number|null;phase?:string;received?:string;latest?:string;steps:GoalStep[];links:Pick<AttentionSource,'kind'|'reference'|'url'>[];progress:number|null;done:number;total:number;conflicts:string[];report:Record<string,string>;history:{id:string;origin:string;occurred:string;received:string;event:{phase:string;fact:string;changes:GoalStep[]}}[]};
+export type Goal={activityCount?:number;rank:number|null;phase?:string;received?:string;latest?:string;steps:GoalStep[];links:Pick<AttentionSource,'kind'|'reference'|'url'>[];progress:number|null;done:number;total:number;conflicts:string[];report:Record<string,string>;history:{id:string;origin:string;occurred:string;received:string;event:{phase:string;fact:string;changes:GoalStep[]}}[]};
 export type AttentionItem={goal?:Goal;content?:ManagedContent|null;queueGroup?:AttentionGroup;previousOpenGroup?:'ACTIVE'|'DEFERRED';id:string;action:string;projectId?:string|null;projectLabel:string;displayTitle:string;workTaskId?:string|null;status:'OPEN'|'COMPLETED'|'DISMISSED';laneId:string;stackOrder:number;laneOrder:number;attentionSequence:number;revision:number;source:AttentionSource;sourceKey:string;seenAt?:string|null;createdAt:string;updatedAt:string;completedAt?:string|null;dismissedAt?:string|null;memo?:string;memoRevision?:number;summary?:string|null;summaryOrigin?:SummaryOrigin|null};
 export type AttentionLane={id:string;name:string;order:number;revision:number};
 export type AttentionSnapshot={queueRevision:number;lanes:AttentionLane[];items:AttentionItem[];serverTime:string;capabilities:Record<string,boolean>};
@@ -21,6 +21,7 @@ export type AttentionFeed={queueRevision:number;items:AttentionItem[];nextCursor
 export type AttentionFilters={q?:string;kind?:string;intent?:string;incomplete?:boolean};
 const base='/api/workflow/attention';
 export const attentionApi={
+ activity:(id:string,offset:number,revision:number)=>apiClient.get<Goal['history']>(base+'/items/'+encodeURIComponent(id)+'/activity?offset='+offset+'&revision='+revision),
  chatConsent:(enabled?:boolean)=>enabled===undefined?apiClient.get<boolean>(base+'/chat-goals'):apiClient.post<boolean>(base+'/chat-goals',{enabled}),
  board:async(filters:AttentionFilters={},cursor='',etag?:string)=>{
   const params=new URLSearchParams();

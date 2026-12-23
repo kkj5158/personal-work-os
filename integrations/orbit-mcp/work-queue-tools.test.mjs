@@ -26,3 +26,17 @@ test('minimal stage can use host session metadata without manual user identifier
  assert.throws(()=>validateQueue('work_queue_observe',{...stage,transcript:'private'}));
  assert.throws(()=>validateQueue('work_queue_observe',{...stage,phase:'APPROVE'}));
 });
+
+import {implementationHandoff} from './goal-handoff.mjs';
+test('both delivery formats use only the returned marker and reject substitutions',()=>{
+ const receipt={goalId:id,handoff:'WQ-GOAL='+id};
+ const {prompt}=implementationHandoff(receipt,'PROMPT','검색과 날짜 필터 구현');
+ assert.equal(prompt,receipt.handoff+'\n검색과 날짜 필터 구현');
+ const zip=implementationHandoff(receipt,'ZIP','검색과 날짜 필터 구현');
+ assert.equal(zip.prompt,prompt);
+ const bytes=Buffer.from(zip.resource.blob,'base64');
+ assert.ok(bytes.includes(Buffer.from('WQ-GOAL.txt'+receipt.handoff+'\n')));
+ assert.ok(bytes.includes(Buffer.from('IMPLEMENTATION.txt'+prompt+'\n')));
+ assert.throws(()=>implementationHandoff({...receipt,handoff:'other'},'ZIP','test'));
+ assert.throws(()=>implementationHandoff(receipt,'PROMPT','WQ-GOAL=x'));
+});

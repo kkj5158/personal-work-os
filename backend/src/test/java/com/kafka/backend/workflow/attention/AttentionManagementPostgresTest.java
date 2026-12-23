@@ -471,7 +471,31 @@ class AttentionManagementPostgresTest {
   SecurityContextHolder.getContext().setAuthentication(new AttentionAuthentication(owner,device,"paired","DEVICE"));
   assertThatThrownBy(()->content.requireDesktopConsent(scope)).hasMessage("DESKTOP_CONSENT_REQUIRED");
  }
+ @Test void naturalChangesAndActivityPages() {
+  assertThat(AttentionGoals.requirements("주간 독서 기록 화면에 검색과 날짜 필터를 넣고 싶어요. 두 기능을 기획해 주세요."))
+      .extracting(AttentionGoals.Change::name).containsExactly("검색","날짜 필터");
+  for(String s:List.of("ㅇㅇ 그렇게 가자","아 모바일에서 초기화 버튼도 넣어줘","날짜 필터는 이번엔 빼자","아까 뺀 날짜 필터 다시 살려줘","이거 다시 한번 체크해봐","검색어 지우는 기능까지 포함해줘","PC 쪽은 그대로 두고 모바일만 수정하자","검증에서 실패한 것만 다시 해줘","아직 배포하지 말고 결과만 정리해줘"))
+     assertThat(AttentionGoals.continuation(s)).as(s).isTrue();
+  assertThat(AttentionGoals.continuation("다른 프로젝트를 기획해 주세요")).isFalse();
+  assertThat(AttentionGoals.requirements("날짜 필터는 이번엔 빼자")).containsExactly(new AttentionGoals.Change("날짜 필터","EXCLUDED",null));
+  assertThat(AttentionGoals.requirements("아까 뺀 날짜 필터 다시 살려줘")).containsExactly(new AttentionGoals.Change("날짜 필터","OPEN",null));
+  assertThat(AttentionGoals.requirements("PC 쪽은 그대로 두고 모바일만 수정하자")).isEmpty();
+  assertThat(AttentionGoals.requirements("아직 배포하지 말고 결과만 정리해줘")).isEmpty();
+  service.chatConsent(true);
+  var response=command("observe",Map.of("phase","START","title","독서","fact","검색, 날짜 필터"));
+  UUID id=UUID.fromString(response.get("goalId").toString());
+  for(int n=0;n<42;n++)command("observe",Map.of("phase","PROGRESS","goalId",id,"conversationId","synthetic-room","fact","추가 변경 "+n));
+  var view=service.board(null,"추가 변경 39",null,null,false,null).goals().get(id);
+  assertThat(view.activityCount).isEqualTo(43);
+  assertThat(view.history).hasSize(40);
+  var older=service.goalHistory(id,40,service.revision());
+  assertThat(older).hasSize(3).doesNotContainAnyElementsOf(view.history);
+  assertThat(older.getLast().event().fact()).isEqualTo("검색, 날짜 필터");
+  assertThatThrownBy(()->service.goalHistory(id,40,service.revision()-1)).hasMessage("QUEUE_CHANGED");
+ }
+
  @Test void ownerScopedBoundary() throws Exception {
+  Instant oldTime=Instant.now().minusSeconds(60);
   var first=create("a");
   var second=create("b");
   service.hide(second.id(),new Action(UUID.randomUUID(),second.revision(),second.source().generation()));
@@ -515,5 +539,17 @@ class AttentionManagementPostgresTest {
   assertThat(service.chatConsent(null)).isTrue();
   tx.executeWithoutResult(s->apply.run());
   assertThat(service.feed(null,null,null,null,false).items()).extracting(Item::id).containsExactly(UUID.fromString(fresh.get("goalId").toString()));
+  var goals=service.goals();
+  String oldThread=UUID.randomUUID().toString();
+  var observation=new AttentionGoals.Event("START","새 업무",List.of(),oldThread,null,List.of(),List.of(),List.of());
+  var op=UUID.randomUUID();
+  assertThatThrownBy(()->tx.execute(s->goals.observe("CODEX_DESKTOP",op,oldThread+"/delayed",0,oldTime,null,"지연",null,observation,"a".repeat(64)))).hasMessage("RETIRED_EVENT");
+  var freshId=UUID.randomUUID();
+  var newTime=Instant.now();
+  var created=tx.execute(s->goals.observe("CODEX_DESKTOP",freshId,oldThread+"/new",0,newTime,null,"새 업무",null,observation,"b".repeat(64)));
+  var replay=tx.execute(s->goals.observe("CODEX_DESKTOP",freshId,oldThread+"/new",0,newTime,null,"새 업무",null,observation,"b".repeat(64)));
+  assertThat(created).isEqualTo(replay);
+  tx.executeWithoutResult(s->apply.run());
+  assertThat(service.feed(null,null,null,null,false).items()).hasSize(2);
  }
 }

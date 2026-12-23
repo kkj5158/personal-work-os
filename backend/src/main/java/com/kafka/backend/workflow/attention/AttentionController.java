@@ -12,6 +12,10 @@ public class AttentionController {
     @GetMapping("/chat-goals") public boolean consent(){return service.chatConsent(null);}
     public record Consent(boolean enabled) {}
     @PostMapping("/chat-goals") public boolean consent(@RequestBody Consent input){return service.chatConsent(input.enabled());}
+    @GetMapping("/items/{id}/activity")
+    public List<AttentionGoals.Log> activity(@PathVariable UUID id,@RequestParam int offset,@RequestParam long revision){
+        return service.goalHistory(id,offset,revision);
+    }
     @GetMapping("/board")
     public ResponseEntity<AttentionService.Board> board(@RequestParam(required=false) String cursor,
             @RequestParam(required=false) String q,@RequestParam(required=false) String kind,

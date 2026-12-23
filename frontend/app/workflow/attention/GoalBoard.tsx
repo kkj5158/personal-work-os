@@ -81,6 +81,7 @@ export default function GoalBoard({
     [tab, setTab] = useState(0),
     [drag, setDrag] = useState<Item>(),
     [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [older,setOlder]=useState<{key:string;rows:NonNullable<Item['goal']>['history'];failed?:boolean}>();
   const base = feed.items.filter(
     (i) => (!project || project === (i.projectLabel || '미분류')) && (!state || state === phase(i)),
   );
@@ -98,6 +99,20 @@ export default function GoalBoard({
   const item = rows.find((i) => i.id === selected) ?? rows[0],
     goal = item?.goal,
     draft = drafts[item?.id] ?? {};
+  const historyKey = item?.id + ':' + feed.queueRevision;
+  const history = [...(goal?.history ?? []), ...(older?.key===historyKey?older.rows:[])];
+  const [loading,setLoading]=useState(false);
+  async function moreActivity(){
+    if(!goal || loading)return;
+    setLoading(true);
+    const prior=older?.key===historyKey?older.rows:[];
+    try {
+      const rows=await attentionApi.activity(item.id,history.length,feed.queueRevision);
+      setOlder({key:historyKey,rows:[...prior,...rows]});
+    } catch {
+      setOlder({key:historyKey,rows:prior,failed:true});
+    } finally {setLoading(false);}
+  }
   function update(patch: Draft) {
     const id = item.id;
     setDrafts((old) => ({ ...old, [id]: { ...old[id], ...patch } }));
@@ -233,7 +248,7 @@ export default function GoalBoard({
           <option value="progress">진행률순</option>
           <option value="manual">수동 순서</option>
         </select>
-        {feed.nextCursor && <small>불러온 {feed.items.length}건 기준</small>}
+        <small>조건에 맞는 작업 {rows.length}건</small>
       </div>
       <div className={'wq-layout ' + (mode === 'GROUP' ? 'wq-columns' : '') + (selected ? ' wq-selected' : '')}>
         <div className="wq-list">
@@ -275,7 +290,7 @@ export default function GoalBoard({
               <b data-alert={attention(item)}>{labels[phase(item)] || '진행 중'}</b>
               {links.map((s, i) =>
                 s.reference?.startsWith('anon_') && !s.url ? (
-                  <small key={i}>ChatGPT · 원본 주소 미제공</small>
+                  <small key={i}>ChatGPT에서 대화 주소를 제공하지 않았습니다. 대화 목록에서 제목으로 찾아주세요.</small>
                 ) : (
                   <button key={i} onClick={() => onSource({ ...item, source: { ...item.source, ...s } })}>
                     {who(s.kind)} 원본 ↗
@@ -371,7 +386,7 @@ export default function GoalBoard({
             )}
             {tab === 1 && (
               <section>
-                {goal?.history.map((h) => (
+                {history.map((h) => (
                   <div key={h.id} className="wq-log">
                     <small>
                       {who(h.origin)} · 발생 {stamp(h.occurred)} · 수신 {stamp(h.received)}
@@ -392,7 +407,7 @@ export default function GoalBoard({
                         <option value="" disabled>
                           연결 정정…
                         </option>
-                        {goal.history.filter((row) => row.event.phase === 'START').length > 1 && (
+                        {history.filter((row) => row.event.phase === 'START').length > 1 && (
                           <option value="split">새 카드로 분리</option>
                         )}
                         {candidates.map((i) => (
@@ -404,7 +419,9 @@ export default function GoalBoard({
                     )}
                   </div>
                 ))}
-                {!goal?.history.length && <p>기록이 없습니다.</p>}
+                {!history.length && <p>기록이 없습니다.</p>}
+                {older?.key===historyKey && older.failed && <p role="status">목록이 바뀌었거나 연결이 끊겼습니다. 갱신 후 다시 시도해 주세요.</p>}
+                {history.length < (goal?.activityCount ?? 0) && <button disabled={loading} onClick={moreActivity}>이전 활동 더 보기 ({history.length}/{goal?.activityCount})</button>}
               </section>
             )}
             {tab === 2 && (
