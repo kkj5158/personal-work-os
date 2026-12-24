@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {ApiError} from '@/lib/api/client';
-import {collectBoard,readBoard} from './pages';
+import {collectBoard,readBoard,boardPolling} from './pages';
 import type {AttentionFeed} from '@/lib/api/attention';
 
 function page(start:number,size:number,nextCursor:string|null){
@@ -26,4 +26,28 @@ test('temporary contention retries only a fresh board read, never permission den
   if(status===403){await assert.rejects(result);assert.equal(calls,1);}
   else {assert.equal(await result,42);assert.equal(calls,2);}
  }
+});
+
+test('a slow board read catches up without overlap, idle traffic or hidden reads',async()=>{
+ let time=0,shown=true,calls=0,wait=-1;
+ let finish!:()=>void,next!:()=>void;
+ const polling=boardPolling(
+  ()=>new Promise<void>(resolve=>{calls++;finish=resolve;}),
+  ()=>shown,()=>time,
+  (fn,ms)=>{next=()=>{wait=-1;fn();};wait=ms;return ()=>{wait=-1;};},
+ );
+ polling.wake();assert.equal(calls,1);
+ time=2310;finish();await Promise.resolve();
+ assert.equal(wait,250);
+ time+=wait;next();assert.equal(calls,2);
+ time+=300;finish();await Promise.resolve();assert.equal(wait,1700);
+ shown=false;polling.wake();assert.equal(wait,-1);
+ assert.equal(calls,2);shown=true;polling.wake();assert.equal(calls,3);
+ polling.wake();polling.wake();assert.equal(calls,3);
+ finish();await Promise.resolve();assert.equal(wait,0);
+ next();assert.equal(calls,4);
+ shown=false;polling.wake();finish();await Promise.resolve();assert.equal(wait,-1);
+ shown=true;polling.wake();assert.equal(calls,5);
+ polling.stop();finish();await Promise.resolve();assert.equal(wait,-1);
+ polling.wake();assert.equal(calls,5);
 });

@@ -35,3 +35,41 @@ export async function readBoard<T>(load:(retry:boolean)=>Promise<T>,stale:()=>bo
     return load(true);
   }
 }
+
+
+// Measure the normal interval from request start. Slow reads used to miss an
+// entire interval after a timer tick collided with a paginated response.
+export function boardPolling(
+  refresh:()=>Promise<void>,
+  visible:()=>boolean,
+  now:()=>number=()=>performance.now(),
+  schedule:(run:()=>void,ms:number)=>()=>void=(run,ms)=>{
+    const handle=setTimeout(run,ms);
+    return ()=>clearTimeout(handle);
+  },
+){
+  let disposed=false,running=false,wakePending=false;
+  let cancel:(()=>void)|undefined;
+  async function poll(){
+    if(disposed||!visible())return;
+    if(running){wakePending=true;return;}
+    running=true;
+    const start=now();
+    try{await refresh();}
+    finally{
+      running=false;
+      const wake=wakePending;
+      wakePending=false;
+      if(!disposed&&visible()){
+        const delay=wake?0:Math.max(250,2000-(now()-start));
+        cancel=schedule(()=>{cancel=undefined;void poll();},delay);
+      }
+    }
+  }
+  function wake(){
+    cancel?.();cancel=undefined;
+    if(!visible()){wakePending=false;return;}
+    void poll();
+  }
+  return {wake,stop(){disposed=true;cancel?.();cancel=undefined;}};
+}

@@ -7,7 +7,7 @@ import AttentionSettings from './AttentionSettings';
 import AttentionCard from './AttentionCard';
 import CompletedCleanup from './CompletedCleanup';
 import ManagedConsent from './ManagedConsent';
-import {collectBoard,readBoard} from './pages';
+import {collectBoard,readBoard,boardPolling} from './pages';
 import GoalBoard from './GoalBoard';
 import {GROUPS,itemGroup,codexThreadUrl} from './cardModel';
 import './attention.css';
@@ -49,26 +49,13 @@ export default function AttentionPage(){
   }catch(e){if(request<applied.current||key!==filterKey.current)return;tag.current=undefined;if(e instanceof ApiError&&e.status===409){setError('목록 변경을 감지했습니다. 다음 조회 때 자동으로 갱신합니다.');}else setOffline(true);}
  },[filters,install]);
  useEffect(()=>{
-  let running=false,disposed=false,wakePending=false;
-  const poll=async(wake=false)=>{
-   if(disposed||document.hidden)return;
-   if(running){wakePending ||= wake;return;}
-   running=true;
-   try{await refresh();}
-   finally{
-    running=false;
-    if(wakePending){wakePending=false;void poll();}
-   }
-  };
-  const wake=()=>void poll(true);
-  // Conditional reads only while visible. Never overlap slow paginated reads.
-  void poll();
-  const timer=setInterval(()=>void poll(),2000);
+  const polling=boardPolling(refresh,()=>!document.hidden);
+  const wake=polling.wake;
   window.addEventListener('focus',wake);
   document.addEventListener('visibilitychange',wake);
+  wake();
   return()=>{
-   disposed=true;
-   clearInterval(timer);
+   polling.stop();
    window.removeEventListener('focus',wake);
    document.removeEventListener('visibilitychange',wake);
   };
@@ -103,7 +90,7 @@ export default function AttentionPage(){
  return <main className="aq-page"><header className="aq-heading"><div><h1>작업 큐</h1><span>수집 PC가 꺼지면 새 Desktop 활동은 기록되지 않습니다. 기존 작업은 웹에서 관리할 수 있습니다.</span></div><div><button onClick={()=>setCapture(true)}>＋ 빠른 추가</button><button aria-label="WORK QUEUE 설정" onClick={()=>setSettings(!settings)}>⚙</button></div></header>
  {feed?.managedContentEnabled&&<ManagedConsent onAccepted={()=>void refresh(true)}/>}
  <div className="aq-overview"><div><b>{total}</b><span>전체</span></div>{GROUPS.map(g=><div key={g.id}><b>{feed?.totals[g.id]??0}</b><span>{g.id==='COMPLETED'?'확인 완료':g.name}</span></div>)}</div>
- <div className="aq-toolbar"><div role="group" aria-label="보기 방식"><button aria-pressed={mode==='GROUP'} disabled={busy||!!held||dragging} onClick={()=>setMode('GROUP')}>그룹</button><button aria-pressed={mode==='STACK'} disabled={busy||!!held||dragging} onClick={()=>setMode('STACK')}>스택</button></div><input aria-label="작업 검색" placeholder="작업명 · 프로젝트 · 요약 · 메모 검색" maxLength={100} value={query} disabled={busy||!!held||dragging} onCompositionStart={()=>{searchComposing.current=true;}} onCompositionEnd={e=>{searchComposing.current=false;setSearch(e.currentTarget.value);}} onChange={e=>setQuery(e.target.value)}/><select aria-label="출처 필터" value={kind} disabled={busy||!!held||dragging} onChange={e=>setKind(e.target.value)}><option value="">모든 출처</option>{['CHATGPT','CODEX_DESKTOP','CODEX_WEB','CLAUDE_CODE','POS','TEAM_KAFKA','WEB','LOCAL_APP'].map(k=><option key={k}>{k}</option>)}</select><select aria-label="이벤트 필터" value={intent} disabled={busy||!!held||dragging} onChange={e=>setIntent(e.target.value)} aria-description="카드 최초 이벤트"><option value="">모든 이벤트</option>{[['MANAGED_CODEX','관리형 Codex'],['RESPONSE_COMPLETED','응답 완료'],['COMPLETED','작업 완료'],['NEEDS_USER_INPUT','입력 필요'],['FAILED','실패'],['BLOCKED','진행 막힘'],['REVIEW_REQUIRED','검토 필요']].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><label><input type="checkbox" checked={incomplete} disabled={busy||!!held||dragging} onChange={e=>setIncomplete(e.target.checked)}/> 정보 부족만</label></div>
+ <div className="aq-toolbar"><div role="group" aria-label="보기 방식"><button aria-pressed={mode==='GROUP'} disabled={busy||!!held||dragging} onClick={()=>setMode('GROUP')}>그룹</button><button aria-pressed={mode==='STACK'} disabled={busy||!!held||dragging} onClick={()=>setMode('STACK')}>스택</button></div><input aria-label="작업 검색" placeholder="작업명 · 프로젝트 · 요약 · 메모 검색" maxLength={100} value={query} disabled={busy||!!held||dragging} onCompositionStart={()=>{searchComposing.current=true;}} onCompositionEnd={e=>{searchComposing.current=false;setSearch(e.currentTarget.value);}} onChange={e=>setQuery(e.target.value)}/><select aria-label="출처 필터" value={kind} disabled={busy||!!held||dragging} onChange={e=>setKind(e.target.value)}><option value="">모든 출처</option>{['CHATGPT','CODEX_DESKTOP','CODEX_WEB','CLAUDE_CODE','POS','TEAM_KAFKA','WEB','LOCAL_APP'].map(k=><option key={k}>{k}</option>)}</select><span hidden id="attention-event-description">카드 최초 이벤트</span><select aria-label="이벤트 필터" value={intent} disabled={busy||!!held||dragging} onChange={e=>setIntent(e.target.value)} aria-describedby="attention-event-description"><option value="">모든 이벤트</option>{[['MANAGED_CODEX','관리형 Codex'],['RESPONSE_COMPLETED','응답 완료'],['COMPLETED','작업 완료'],['NEEDS_USER_INPUT','입력 필요'],['FAILED','실패'],['BLOCKED','진행 막힘'],['REVIEW_REQUIRED','검토 필요']].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><label><input type="checkbox" checked={incomplete} disabled={busy||!!held||dragging} onChange={e=>setIncomplete(e.target.checked)}/> 정보 부족만</label></div>
  <p className="aq-legend">확인 완료는 원본 업무 상태를 변경하지 않습니다. {checked&&' · 마지막 서버 확인 '+checked}</p>
  {offline&&<p className="aq-status" role="status">연결이 끊겼습니다. 마지막 목록을 보고 있습니다.</p>}{error&&<p className="aq-error" role="alert">{error}{retry&&<button disabled={busy||offline} onClick={()=>void transition(retry.item,retry.group,retry)}>이동 다시 시도</button>}</p>}
  {incoming&&<button className="aq-incoming" disabled={busy||!!held||dragging} onClick={()=>{install(incoming);setIncoming(null);}}>목록 변경 · 표시</button>}
