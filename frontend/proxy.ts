@@ -16,6 +16,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // This handler verifies the bearer session against the configured identity service.
+  if (request.method === "GET" && request.nextUrl.pathname === "/api/log-camera/daily" &&
+      request.headers.has("Authorization")) {
+    return NextResponse.next();
+  }
+
   const client = createSupabaseProxyClient(request);
   const redirectUrl = new URL("/login", request.url);
   redirectUrl.searchParams.set("next", `${request.nextUrl.pathname}${request.nextUrl.search}`);

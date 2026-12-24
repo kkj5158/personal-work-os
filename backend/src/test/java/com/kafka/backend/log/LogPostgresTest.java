@@ -292,6 +292,23 @@ class LogPostgresTest {
   }
 
   @Test
+  void localThreadPublishRetriesWithoutTouchingTheWebDraft() {
+    UUID p = id(profile("mobile_local")), root = UUID.randomUUID();
+    var web = s.saveDraft(p, Map.of(
+        "revision", s.draft(p).get("revision"), "text", "web draft", "parts", List.of("web continuation")));
+    var request = Map.<String, Object>of(
+        "id", root, "text", "mobile root", "parts", List.of("mobile continuation"), "localDraft", true);
+    s.createPost(p, request);
+    s.createPost(p, request);
+    assertThat(threadTexts(p, root)).containsExactly("mobile root", "mobile continuation");
+    assertThat(s.draft(p)).isEqualTo(web);
+    var changed = new HashMap<>(request);
+    changed.put("parts", List.of("changed continuation"));
+    denied(() -> s.createPost(p, changed), 409);
+    denied(() -> s.dietScope().createPost(p, request), 400);
+  }
+
+  @Test
   void legacyPostAndItsActionsAndAttachmentsSurviveOrderedContinuations() throws IOException {
     UUID p = UUID.randomUUID(), other = UUID.randomUUID(), a = UUID.randomUUID();
     db.update("insert into public.log_workspaces(owner_id) values(?)", OWNER);
