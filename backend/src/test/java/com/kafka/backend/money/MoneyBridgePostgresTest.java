@@ -84,6 +84,11 @@ class MoneyBridgePostgresTest {
             bridge.revoke(device);
             var last = previous;
             assertThatThrownBy(() -> service.renew(last)).isInstanceOf(ResponseStatusException.class);
+            // A previous API build changes only the legacy fields when exchanging a new code.
+            db.update("update money_bridge_devices set token_hash=?,expires_at=now()+interval '30 days',revoked_at=null where id=?",
+                MoneyBridgeService.hash("legacy-rollback-fixture"), device);
+            assertThatThrownBy(() -> service.renew(last)).isInstanceOf(ResponseStatusException.class);
+            assertThat(db.queryForObject("select renewal_public_key from money_bridge_devices where id=?",String.class,device)).isNull();
         });
     }
 }
