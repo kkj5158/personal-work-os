@@ -7,7 +7,7 @@ import AttentionSettings from './AttentionSettings';
 import AttentionCard from './AttentionCard';
 import CompletedCleanup from './CompletedCleanup';
 import ManagedConsent from './ManagedConsent';
-import {collectBoard,readBoard,boardPolling} from './pages';
+import {collectBoard,readBoard,boardPolling,onBoardHint} from './pages';
 import GoalBoard from './GoalBoard';
 import {GROUPS,itemGroup,codexThreadUrl} from './cardModel';
 import './attention.css';
@@ -51,10 +51,12 @@ export default function AttentionPage(){
  useEffect(()=>{
   const polling=boardPolling(refresh,()=>!document.hidden);
   const wake=polling.wake;
+  const detachHint=onBoardHint(window,wake);
   window.addEventListener('focus',wake);
   document.addEventListener('visibilitychange',wake);
   wake();
   return()=>{
+   detachHint();
    polling.stop();
    window.removeEventListener('focus',wake);
    document.removeEventListener('visibilitychange',wake);

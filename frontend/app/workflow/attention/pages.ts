@@ -73,3 +73,19 @@ export function boardPolling(
   }
   return {wake,stop(){disposed=true;cancel?.();cancel=undefined;}};
 }
+
+// No card contents travel over this channel. The authenticated board is still
+// authoritative, including its normal stale-read and edit protections.
+export function onBoardHint(self:Window,wake:()=>void,now=()=>performance.now()){
+  let next=0;
+  function receive(event:MessageEvent){
+    if(event.source!==self||event.origin!==self.location.origin||
+       event.data!=='orbit:work-queue:refresh:v1'||self.document.hidden)return;
+    const time=now();
+    if(time<next)return;
+    next=time+1000;
+    wake();
+  }
+  self.addEventListener('message',receive);
+  return ()=>self.removeEventListener('message',receive);
+}

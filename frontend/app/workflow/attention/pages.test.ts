@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {ApiError} from '@/lib/api/client';
-import {collectBoard,readBoard,boardPolling} from './pages';
+import {collectBoard,readBoard,boardPolling,onBoardHint} from './pages';
 import type {AttentionFeed} from '@/lib/api/attention';
 
 function page(start:number,size:number,nextCursor:string|null){
@@ -50,4 +50,20 @@ test('a slow board read catches up without overlap, idle traffic or hidden reads
  shown=true;polling.wake();assert.equal(calls,5);
  polling.stop();finish();await Promise.resolve();assert.equal(wait,-1);
  polling.wake();assert.equal(calls,5);
+});
+
+test('only visible same-window receipt hints can wake the board and only once per second',()=>{
+ const origin='https://dev.example',data='orbit:work-queue:refresh:v1';
+ const target=Object.assign(new EventTarget(),{location:{origin},document:{hidden:false}});
+ let t=0,count=0;
+ const detach=onBoardHint(target as unknown as Window,()=>count++,()=>t);
+ function emit(change:object={}){
+   target.dispatchEvent(Object.assign(new Event('message'),{source:target,origin,data},change));
+ }
+ emit({origin:'https://other.example'});emit({source:{}});emit({data:{data}});
+ target.document.hidden=true;emit();target.document.hidden=false;
+ assert.equal(count,0);
+ emit();t=999;emit();assert.equal(count,1);
+ t=1000;emit();assert.equal(count,2);
+ detach();t=5000;emit();assert.equal(count,2);
 });
