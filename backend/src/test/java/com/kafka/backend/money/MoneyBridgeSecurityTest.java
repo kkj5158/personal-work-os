@@ -52,7 +52,7 @@ class MoneyBridgeSecurityTest {
     @Test void onlyTheSignedDeviceRequestCanUseRenewalWithoutAnOwnerSession() throws Exception {
         accepted();
         when(renewal.renew(any())).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
-        mvc.perform(post("/api/money/bridge/renew").contentType("application/json").content("{}"))
+        mvc.perform(post("/api/money/bridge/renew").contentType("application/json").content("{\"generation\":0}"))
             .andExpect(status().isForbidden());
         mvc.perform(get("/api/money/bridge/renew")).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/money/bridge/bind-renewal").contentType("application/json").content("{}"))
