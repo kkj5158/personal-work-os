@@ -273,6 +273,11 @@ test('WORK QUEUE real OAuth and MCP transport require fresh scope, owner binding
     const stage=await sdk.callTool({name:'work_queue_observe',arguments:{requestId:B,title:'Reading',fact:'Plan filters',phase:'START'},_meta:{'openai/session':'private-synthetic-room'}});
     assert.ok(!stage.isError);assert.equal(JSON.parse(stage.content[0].text).data[0].syntheticOwner,owner);
     assert.ok(!JSON.stringify(stage).includes('private-synthetic-room'));
+    const stagedWrites=s.writes;
+    const orphan=await sdk.callTool({name:'work_queue_observe',arguments:{requestId:A,title:'Handoff',fact:'Pack filters',phase:'START',handoffMode:'ZIP'}});
+    assert.equal(orphan.isError,true);
+    assert.match(orphan.content[0].text,/^HANDOFF_GOAL_REQUIRED:/);
+    assert.equal(s.writes,stagedWrites);
     const summary=await sdk.callTool({name:'work_queue_get_summary',arguments:{}});assert.equal(JSON.parse(summary.content[0].text).data[0].syntheticOwner,owner);
     const written=await sdk.callTool({name:'work_queue_create_item',arguments:args});assert.ok(!written.isError);assert.equal(JSON.parse(written.content[0].text).data[0].syntheticOwner,owner);
     const invalid=await sdk.callTool({name:'work_queue_create_item',arguments:{...args,ownerId:A}});assert.equal(invalid.isError,true);

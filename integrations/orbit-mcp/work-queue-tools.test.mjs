@@ -25,6 +25,11 @@ test('minimal stage can use host session metadata without manual user identifier
  assert.equal(validateQueue('work_queue_observe',stage).route,'observe');
  assert.throws(()=>validateQueue('work_queue_observe',{...stage,transcript:'private'}));
  assert.throws(()=>validateQueue('work_queue_observe',{...stage,phase:'APPROVE'}));
+ for(const handoffMode of ['ZIP','PROMPT']){
+   assert.throws(()=>validateQueue('work_queue_observe',{...stage,handoffMode}),/HANDOFF_GOAL_REQUIRED/);
+   assert.throws(()=>validateQueue('work_queue_observe',{...stage,handoffMode,phase:'PROGRESS'}),/HANDOFF_GOAL_REQUIRED/);
+   assert.equal(validateQueue('work_queue_observe',{...stage,handoffMode,phase:'PROGRESS',goalId:id}).route,'observe');
+ }
 });
 
 import {implementationHandoff} from './goal-handoff.mjs';

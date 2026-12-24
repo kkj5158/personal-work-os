@@ -16,7 +16,7 @@ add('work_queue_observe','observe','POST',obj({
  phase:choice('START','PROGRESS','WAIT','REVIEW','FAILED','BLOCKED','VERIFY','RESULT','RESUMED'),
  fact:str(1000),changes:{type:'array',maxItems:24,items:obj({name:str(160),state:choice('OPEN','DONE','FAILED','EXCLUDED','CANCELLED'),proof:str(400)},['name','state'])}
 },['requestId','phase','title','fact']),
- 'For opted-in deliverable work only, report START before working and subsequent observed stages on the returned goalId. Omit conversationId unless the host has supplied an exact ChatGPT source URL. Never guess or ask the user for an identifier. The host can supply a private session correlation automatically. Send only a short sanitized task fact, no transcripts, secrets or personal details. DONE requires specific proof and remains agent-reported. On an implementation handoff, set handoffMode to PROMPT or ZIP, fact to the concise implementation brief. Deliver implementationPrompt verbatim or attach the returned IMPLEMENTATION.zip. When generating a larger ZIP include WQ-GOAL.txt containing the receipt handoff line at its root. Never fabricate IDs. Never call for chat, lookup, queue-management or reporting itself.');
+ 'For opted-in deliverable work, report START only for a new goal before working. Use the returned goalId for subsequent observed stages. For an implementation handoff of existing work, use PROGRESS with that goalId and handoffMode PROMPT or ZIP. If no goalId is available for existing work, provide the requested draft without creating a replacement goal. For a new goal that also needs a handoff, use START without handoffMode first. Omit conversationId unless the host has supplied an exact ChatGPT source URL. Never guess or ask the user for an identifier. Send only a short sanitized task fact with no transcripts, secrets or personal details. DONE requires specific proof and remains agent-reported. Deliver implementationPrompt verbatim or attach the returned IMPLEMENTATION.zip. When generating a larger ZIP include WQ-GOAL.txt with the returned handoff line at its root. Never fabricate IDs. Never call for chat, lookup, queue-management or reporting itself.');
 add('work_queue_create_item','create','POST',obj({...request,title:str(100),memo:nullable(str(4000)),projectId:nullable(uuid),sourceUrl:nullable(str(2048))},['requestId','title']),'Create one retry-safe manual card. Source URL is HTTPS metadata only and is never fetched.');
 add('work_queue_edit_item','edit','POST',obj({...request,id:uuid,fields:{type:'array',items:choice('title','memo'),minItems:1,maxItems:2},title:str(100),memo:nullable(str(4000)),expectedRevision:integer(0,Number.MAX_SAFE_INTEGER),expectedMemoRevision:integer(0,Number.MAX_SAFE_INTEGER)},['requestId','id','fields','expectedRevision']),'Edit only explicitly masked title/memo fields. Omitted stays unchanged; explicit memo:null clears. Memo edits additionally require expectedMemoRevision. Stale versions conflict.');
 add('work_queue_move_item','move','POST',obj({...request,...item,group:choice('ACTIVE','DEFERRED','COMPLETED','REOPEN')},['requestId',...Object.keys(item),'group']),'Move one item atomically. REOPEN restores the prior open group of a completed item. Preserve createdAt/source identity.');
@@ -30,7 +30,13 @@ add('work_queue_revoke_connection','revoke-connection','POST',obj({...request,id
 export const queueDefinitions=Object.freeze(definitions);
 export const queueTools=queueDefinitions.map(({name,inputSchema,description,annotations,securitySchemes,_meta})=>({name,inputSchema,description,annotations,securitySchemes,_meta}));
 export const queueDefinition=name=>queueDefinitions.find(d=>d.name===name);
-export function validateQueue(name,args){const d=queueDefinition(name);if(!d)throw Error('VALIDATION');check(d.inputSchema,args);return d;}
+export function validateQueue(name,args){
+ const d=queueDefinition(name);if(!d)throw Error('VALIDATION');
+ check(d.inputSchema,args);
+ if(name==='work_queue_observe'&&args.handoffMode&&(args.phase!=='PROGRESS'||!args.goalId))
+   throw Error('HANDOFF_GOAL_REQUIRED');
+ return d;
+}
 export async function callQueue(name,args,{origin,token,proof,fetcher=fetch}={}){
  const d=validateQueue(name,args);if(!['https://workflow-api-development-development.up.railway.app','https://personal-work-os-prod-production.up.railway.app'].includes(origin)||!token)throw Error('FORBIDDEN');
  const url=new URL('/api/orbit/work-queue/v1/'+d.route,origin),body=d.method==='POST'?JSON.stringify(args):'';

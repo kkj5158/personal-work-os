@@ -138,7 +138,11 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
     if(params.name==='work_queue_get_summary'&&data.data)data.data.oauthScopes=[...req.orbitScopes];
     if(params.name==='money_get_console_capabilities'&&data.data)data.data.oauthScopes=[...req.orbitScopes];
     return {content:[{type:'text',text:JSON.stringify(data)}]};
-   }catch(e){const category=['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT','OUTCOME_UNKNOWN'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';return {isError:true,content:[{type:'text',text:e.queueResult?JSON.stringify({error:category,result:e.queueResult}):category+': POS operation unavailable. Recover unknown queue writes with work_queue_get_operation and the original requestId; diary uses naver_diary_get_operation; MONEY uses money_get_operation_outcome.'}]};}
+   }catch(e){
+    if(e.message==='HANDOFF_GOAL_REQUIRED')
+     return {isError:true,content:[{type:'text',text:'HANDOFF_GOAL_REQUIRED: No card was changed. Use PROGRESS with the existing goalId. If no verified goalId is available, provide the draft without opening a replacement goal.'}]};
+    const category=['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT','OUTCOME_UNKNOWN'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';return {isError:true,content:[{type:'text',text:e.queueResult?JSON.stringify({error:category,result:e.queueResult}):category+': POS operation unavailable. Recover unknown queue writes with work_queue_get_operation and the original requestId; diary uses naver_diary_get_operation; MONEY uses money_get_operation_outcome.'}]};
+   }
   });
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   res.on('close',()=>{transport.close().catch(()=>{});server.close().catch(()=>{});});
