@@ -181,6 +181,9 @@ public class AttentionService {
     /** Revision-bound keyset pages: concurrent mutations invalidate a cursor instead of hiding holes. */
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Feed feed(String cursor,String query,String kind,String intent,boolean incomplete){
+        return page(cursor,query,kind,intent,incomplete,100);
+    }
+    private Feed page(String cursor,String query,String kind,String intent,boolean incomplete,int pageSize){
         human();long current=snapshotRevision();String search=text(query,100,false),sourceKind=text(kind,32,false),event=text(intent,64,false);
         String scope=hash(owner().toString()).substring(0,16),filter=hash(encode(Arrays.asList(search,sourceKind,event,incomplete,contentRender)));
         Instant before=null;UUID lastId=null;
@@ -213,8 +216,9 @@ public class AttentionService {
         db.query("select "+group+" as queue_group,count(*) as total"+from+where+" group by "+group,(r,n)->{totals.put(r.getString(1),r.getLong(2));return 0;},params.toArray());
         String pageWhere=where;
         if(before!=null){pageWhere+=" and (a.created_at<? or (a.created_at=? and a.id<?))";params.add(Timestamp.from(before));params.add(Timestamp.from(before));params.add(lastId);}
-        var items=db.query(selectItems()+pageWhere+" order by a.created_at desc,a.id desc limit 101",this::row,params.toArray());String next=null;
-        if(items.size()>100){items=new ArrayList<>(items.subList(0,100));var last=items.getLast();next=Base64.getUrlEncoder().withoutPadding().encodeToString((scope+"|"+current+"|"+filter+"|"+last.createdAt()+"|"+last.id()).getBytes(StandardCharsets.UTF_8));}
+        params.add(pageSize+1);
+        var items=db.query(selectItems()+pageWhere+" order by a.created_at desc,a.id desc limit ?",this::row,params.toArray());String next=null;
+        if(items.size()>pageSize){items=new ArrayList<>(items.subList(0,pageSize));var last=items.getLast();next=Base64.getUrlEncoder().withoutPadding().encodeToString((scope+"|"+current+"|"+filter+"|"+last.createdAt()+"|"+last.id()).getBytes(StandardCharsets.UTF_8));}
         return new Feed(current,projectContent(items,false),next,totals,Instant.now(),scope,contentIngest);
     }
     static String managedSearch(){
@@ -314,7 +318,9 @@ public class AttentionService {
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Board board(String cursor,String q,String kind,String intent,boolean incomplete,String previous){
         requireOwnerSession();
-        var feed=feed(cursor,q,kind,intent,incomplete);
+        // The board publishes only complete revisions. Avoid a second round trip and
+        // another owner lock for medium queues without changing the public feed limit.
+        var feed=page(cursor,q,kind,intent,incomplete,200);
         String tag=feedEtag(feed);
         return new Board(feed,tag.equals(previous)?null:goals().views(feed.items()),tag);
     }

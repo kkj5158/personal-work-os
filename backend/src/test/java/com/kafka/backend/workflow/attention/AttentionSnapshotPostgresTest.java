@@ -152,6 +152,23 @@ class AttentionSnapshotPostgresTest {
         db.sql.clear();assertThat(service.move(moved.id(),request)).isEqualTo(a);assertThat(db.sql).noneMatch(sql->sql.startsWith("update attention_items a set"));
         UUID rejected=UUID.randomUUID();assertThatThrownBy(()->service.move(ids.getFirst(),new Move(rejected,service.item(ids.getFirst()).revision(),before.queueRevision(),"STACK",null,null))).isInstanceOf(AttentionException.class).satisfies(error->assertThat(((AttentionException)error).code()).isEqualTo("QUEUE_ORDER_CHANGED"));assertThat(db.queryForObject("select count(*) from attention_operations where operation_id=?",Integer.class,rejected)).isZero();assertThat(service.snapshot().queueRevision()).isEqualTo(snapshot.queueRevision());
     }
+    @Test void boardBatchesRowsWithoutChangingFeedOrAcceptingMixedRevisions(){
+        seedOpen(205);
+        var first=service.board(null,null,null,null,false,null);
+        assertThat(first.feed().items()).hasSize(200);
+        assertThat(first.goals()).hasSize(200);
+        assertThat(service.feed(null,null,null,null,false).items()).hasSize(100);
+        assertThat(service.board(null,null,null,null,false,first.tag()).goals()).isNull();
+        String cursor=first.feed().nextCursor();
+        var tail=service.board(cursor,null,null,null,false,null);
+        assertThat(tail.feed().items()).hasSize(5);
+        assertThat(tail.feed().nextCursor()).isNull();
+        assertThat(tail.goals().keySet()).doesNotContainAnyElementsOf(first.goals().keySet());
+        assertThatThrownBy(()->proxy(other).board(cursor,null,null,null,false,null)).isInstanceOf(AttentionException.class);
+        var change=service.item(first.feed().items().getFirst().id());
+        service.group(change.id(),new Group(UUID.randomUUID(),change.revision(),change.source().generation(),"COMPLETED"));
+        assertThatThrownBy(()->service.board(cursor,null,null,null,false,null)).hasMessage("FEED_CHANGED");
+    }
     @Test void v31FeedPagesBothLifecyclesInGlobalChronologyAndRejectsStaleOrForeignCursors(){
         seedOpen(213);var items=service.snapshot().items();
         for(int i=0;i<items.size();i++)db.update("update attention_items set created_at=? where id=?",java.sql.Timestamp.from(java.time.Instant.parse("2026-01-01T00:00:00Z").plusSeconds(i/3)),items.get(i).id());
