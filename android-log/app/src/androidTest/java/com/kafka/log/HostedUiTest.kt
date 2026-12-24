@@ -83,11 +83,15 @@ class HostedUiTest {
             androidx.lifecycle.ViewModelProvider(ui.activity)[LogViewModel::class.java]
         }
         val secondaryId = fixture().getJSONObject("secondary").getString("id")
-        fun checkEmptySecondary() {
+        val primaryId = fixture().getJSONObject("primary").getString("id")
+        fun waitForTimeline(profileId: String, tab: FeedTab) {
             ui.waitUntil(90000) {
                 val state = model.state.value
-                state.profile?.id == secondaryId && !state.loading
+                state.profile?.id == profileId && state.tab == tab && !state.loading
             }
+        }
+        fun checkEmptySecondary() {
+            waitForTimeline(secondaryId, FeedTab.THREADS)
             ui.onNodeWithTag("feed-list").performScrollToNode(hasText("첫 기록을 남겨보세요"))
         }
         shot("01-feed")
@@ -101,8 +105,10 @@ class HostedUiTest {
         ui.onNodeWithContentDescription("LOG 설정").performClick()
         ui.onNodeWithText("프로필 관리").performClick()
         ui.onNodeWithText("LOG Android QA").performClick()
+        waitForTimeline(primaryId, FeedTab.THREADS)
         waitText("스레드")
         ui.onNodeWithText("미디어").performClick()
+        waitForTimeline(primaryId, FeedTab.MEDIA)
         ui.waitUntil(60000) {
             ui.onAllNodesWithContentDescription("사진 1 확대").fetchSemanticsNodes().isNotEmpty()
         }
@@ -113,6 +119,7 @@ class HostedUiTest {
         waitText("2 / 3")
         ui.onNodeWithContentDescription("사진 닫기").performClick()
         ui.onNodeWithText("스레드").performClick()
+        waitForTimeline(primaryId, FeedTab.THREADS)
         // Real persisted media loaded into the native editing route; cancel must preserve server
         // content.
         val mediaId = fixture().getJSONObject("mediaPost").getString("id")
@@ -149,6 +156,7 @@ class HostedUiTest {
         ui.onNodeWithContentDescription("LOG 설정").performClick()
         ui.onNodeWithText("프로필 관리").performClick()
         ui.onNodeWithText("LOG Android QA").performClick()
+        waitForTimeline(primaryId, FeedTab.THREADS)
         waitText("스레드")
     }
 
