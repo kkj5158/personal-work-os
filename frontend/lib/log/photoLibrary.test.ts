@@ -125,6 +125,8 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
   const olderWeek = { ...week, id: "older", name: "2026-W51" };
   const oldestWeek = { ...week, id: "oldest", name: "2026-W50" };
   let reads = 0;
+  let staleWeekUnavailable = false;
+  const lookups: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: string) => {
     const url = new URL(input);
     if (url.host === "oauth2.googleapis.com")
@@ -146,7 +148,10 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
         headers: { "Content-Type": "image/jpeg" },
       });
     }
-    const entry = [root, year, week, photo].find((x) =>
+    lookups.push(url.pathname.split("/").at(-1)!);
+    if (staleWeekUnavailable && url.pathname.endsWith("/week"))
+      return new Response(null, { status: 503 });
+    const entry = [root, year, week, olderWeek, photo].find((x) =>
       url.pathname.endsWith("/" + x.id),
     );
     return Response.json({
@@ -162,10 +167,22 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
   assert.deepEqual(await drive.list(), { items: [daily], older: "2026-W51" });
   assert.deepEqual(await drive.list("", "2026-W51"), { items: [], older: null });
   assert.deepEqual(await drive.list("2026-12-21"), { items: [], older: "2026-W51" });
-  assert.equal(await drive.image("d", true), null);
+  lookups.length = 0;
+  const first = drive.image("d", true);
+  const second = drive.image("d", true);
+  assert.deepEqual(lookups.sort(), ["base", "d", "d", "week", "year"]);
+  assert.deepEqual(await Promise.all([first, second]), [null, null]);
+  const originalParent = photo.parents;
+  photo.parents = [olderWeek.id];
+  staleWeekUnavailable = true;
+  assert.equal((await drive.image("d", false))?.type, "image/jpeg");
+  staleWeekUnavailable = false;
+  photo.parents = ["another"];
+  assert.equal(await drive.image("d", false), null);
+  photo.parents = originalParent;
   assert.equal((await drive.image("d", false))?.type, "image/jpeg");
   year.parents = ["unrelated"];
   assert.equal(await drive.image("d", false), null);
   assert.equal(await drive.image("../x", false), null);
-  assert.equal(reads, 1);
+  assert.equal(reads, 2);
 });
