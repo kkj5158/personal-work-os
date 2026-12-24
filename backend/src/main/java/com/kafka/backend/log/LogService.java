@@ -879,8 +879,11 @@ public class LogService {
         () -> {
           profile(o, p);
           boolean modernDraft = b.containsKey("parts");
+          boolean localDraft = Boolean.TRUE.equals(b.get("localDraft"));
           List<String> parts = modernDraft ? parseParts(b.get("parts"), false) : List.of();
-          if (modernDraft && (b.get("draftRevision") == null || b.get("legacyKey") != null ||
+          if (localDraft && (!modernDraft || b.get("draftRevision") != null || diet))
+            throw error(400, "기기 임시저장 게시 요청을 확인해주세요.");
+          if (modernDraft && ((!localDraft && b.get("draftRevision") == null) || b.get("legacyKey") != null ||
               (legacyDietJournal() && !parts.isEmpty())))
             throw error(400, "스레드 게시 요청을 확인해주세요.");
           String fingerprint = modernDraft ? publishFingerprint(b, parts) : null;
@@ -987,7 +990,8 @@ public class LogService {
     if (!(raw instanceof List<?> images)) throw error(400, "사진 목록을 확인해주세요.");
     var content = new ArrayList<String>();
     content.add(diet ? "diet" : "blog");
-    content.add(Long.toString(number(body.get("draftRevision"))));
+    content.add(Boolean.TRUE.equals(body.get("localDraft"))
+        ? "local" : Long.toString(number(body.get("draftRevision"))));
     content.add(body.get("createdAt") == null ? "" : date(body.get("createdAt")).toString());
     content.add(text(body, "text", 50000, false));
     content.add(String.join(",", images.stream().map(i -> uuid(i).toString()).toList()));

@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 import { createSupabaseProxyClient } from "@/lib/supabase/proxyClient";
-import { isAuthRequired } from "@/lib/supabase/env";
+import { getSupabaseEnv, isAuthRequired } from "@/lib/supabase/env";
 import { dailyWeek, openDailyDrive } from "@/lib/log/dailyDrive";
 
 const headers = {
@@ -17,11 +18,25 @@ export async function GET(request: NextRequest) {
   // A local anonymous DEV session must never acquire access to a private Drive folder.
   if (!isAuthRequired() || !owner || !root || !credentials) return fail(503);
   if (request.headers.get("X-Log-Owner") !== owner) return fail(404);
-  const auth = createSupabaseProxyClient(request);
-  if (!auth) return fail(401);
   try {
-    const { data, error } = await auth.supabase.auth.getUser();
-    if (error || data.user?.id !== owner) return fail(404);
+    const authorization = request.headers.get("Authorization");
+    if (authorization !== null) {
+      const bearer = /^Bearer ([^\s,]+)$/i.exec(authorization);
+      if (!bearer) return fail(401);
+      const env = getSupabaseEnv();
+      if (!env) return fail(503);
+      const auth = createClient(env.url, env.publishableKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      const { data, error } = await auth.auth.getUser(bearer[1]);
+      if (error || !data.user) return fail(401);
+      if (data.user.id !== owner) return fail(404);
+    } else {
+      const auth = createSupabaseProxyClient(request);
+      if (!auth) return fail(401);
+      const { data, error } = await auth.supabase.auth.getUser();
+      if (error || data.user?.id !== owner) return fail(404);
+    }
     const params = request.nextUrl.searchParams;
     const through = params.get("through") ?? "";
     const older = params.get("older") ?? "";
