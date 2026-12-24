@@ -94,6 +94,7 @@ class ServerRepository(
 ) : LogRepository {
     private val uploads = Semaphore(2)
     private val downloads = Semaphore(2)
+    private val cameraDownloads = Semaphore(4)
     private val imageLocks = List(32) { Mutex() }
     private val cache =
         object : LruCache<String, ByteArray>(24 * 1024 * 1024) {
@@ -187,7 +188,7 @@ class ServerRepository(
 
     override suspend fun thumbnail(photo: CameraPhoto): ByteArray {
         val owner = session.owner ?: throw ApiFailure(401, "로그인이 필요합니다.")
-        return cachedImage(owner, "$owner/camera/${photo.key}") {
+        return cachedImage(owner, "$owner/camera/${photo.key}", cameraDownloads) {
             api.cameraBytes(photo, true, owner, 2L * 1024 * 1024).first
         }
     }
@@ -271,12 +272,13 @@ class ServerRepository(
     private suspend fun cachedImage(
         owner: String,
         key: String,
+        permits: Semaphore = downloads,
         fetch: suspend () -> ByteArray,
     ): ByteArray =
         imageLocks[(key.hashCode() and Int.MAX_VALUE) % imageLocks.size].withLock {
             check(session.owner == owner)
             cache.get(key)
-                ?: downloads.withPermit {
+                ?: permits.withPermit {
                     fetch().also { if (session.owner == owner) cache.put(key, it) }
                 }
         }

@@ -100,9 +100,10 @@ private fun CameraThumbnail(
 }
 
 @Composable
-fun CameraPicker(
+internal fun CameraPicker(
     editor: Editor,
     vm: LogViewModel,
+    firstPages: CameraPages,
     max: Int,
     dismiss: () -> Unit,
     apply: (List<Attachment>) -> Unit,
@@ -136,17 +137,17 @@ fun CameraPicker(
                 update(selection + newUris.map { Attachment(uri = it.toString()) })
             }
         }
-    val pages = remember { mutableStateMapOf<CameraSource, CameraPage>() }
+    val pages = remember(firstPages) { mutableStateMapOf<CameraSource, CameraPage>() }
     var nextRequest by remember(source) { mutableStateOf<String?>(null) }
     var attempt by remember(source) { mutableIntStateOf(0) }
     var failure by remember(source) { mutableStateOf<String?>(null) }
     var loading by remember(source) { mutableStateOf(false) }
-    LaunchedEffect(source, attempt) {
+    LaunchedEffect(firstPages, source, attempt) {
         if (attempt == 0 && pages[source] != null) return@LaunchedEffect
         loading = true
         failure = null
         try {
-            val page = vm.repository.camera(source, nextRequest)
+            val page = if (nextRequest == null) firstPages.first(source) else vm.repository.camera(source, nextRequest)
             val previous = if (nextRequest == null) emptyList() else pages[source]?.photos.orEmpty()
             pages[source] =
                 page.copy(
@@ -211,7 +212,7 @@ fun CameraPicker(
                     Text("기기 사진")
                 }
             }
-            val page = pages[source]
+            val page = pages[source] ?: if (failure == null) firstPages.recent(source) else null
             key(source) {
                 LazyVerticalGrid(
                     GridCells.Fixed(3),

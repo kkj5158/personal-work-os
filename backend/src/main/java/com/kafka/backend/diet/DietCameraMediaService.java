@@ -21,6 +21,44 @@ public class DietCameraMediaService {
     static Instant instant(ResultSet r,String key)throws SQLException{var t=r.getTimestamp(key);return t==null?null:t.toInstant();}
     static Media map(ResultSet r,int n)throws SQLException{return new Media(r.getObject("id",UUID.class),r.getObject("client_media_id",UUID.class),instant(r,"captured_at"),r.getInt("offset_minutes"),r.getDate("captured_date").toLocalDate(),r.getObject("image_ref",UUID.class),r.getString("image_sha256"),r.getString("memo"),instant(r,"deleted_at"),r.getLong("revision"),r.getBoolean("purge_requested"),instant(r,"purged_at"),r.getBoolean("projection_pending"));}
     public List<Media> list(LocalDate date){return db.query("select * from diet_camera_media where owner_id=?"+(date==null?"":" and captured_date=?")+" order by captured_at,client_media_id",DietCameraMediaService::map,date==null?new Object[]{owner()}:new Object[]{owner(),date});}
+    // LOG only. Keep the camera sync endpoint (including tombstones) unchanged.
+    public record PickerItem(UUID clientMediaId, Instant capturedAt, int offsetMinutes,
+                             LocalDate capturedDate, UUID imageRef) {}
+    public record PickerPage(List<PickerItem> items, LocalDate older) {}
+    private static final String VISIBLE = " from diet_camera_media where owner_id=?"
+        + " and deleted_at is null and purged_at is null and not purge_requested and image_ref is not null";
+
+    @Transactional(readOnly = true)
+    public PickerPage picker(LocalDate through, LocalDate older) {
+        UUID user = owner();
+        var args = new ArrayList<Object>();
+        args.add(user);
+        String where = VISIBLE;
+        if (through != null) { where += " and captured_date<=?"; args.add(through); }
+        if (older != null) { where += " and captured_date<?"; args.add(older); }
+        // Keep a day intact for the Web picker's date-group selection.
+        var rows = db.query("select client_media_id,captured_at,offset_minutes,captured_date,image_ref"
+                + where + " order by captured_date desc fetch first 30 rows with ties",
+            (r,n) -> new PickerItem(r.getObject(1,UUID.class), r.getTimestamp(2).toInstant(),
+                r.getInt(3), r.getObject(4,LocalDate.class), r.getObject(5,UUID.class)), args.toArray());
+        LocalDate last = rows.isEmpty() ? null : rows.getLast().capturedDate();
+        boolean more = rows.size() >= 30 && Boolean.TRUE.equals(db.queryForObject(
+            "select exists(select 1" + VISIBLE + " and captured_date<?)", Boolean.class, user, last));
+        return new PickerPage(rows, more ? last : null);
+    }
+
+    private final CameraPreviewCache previews = new CameraPreviewCache();
+
+    @Transactional(readOnly = true)
+    public byte[] thumbnail(UUID client, int edge) throws java.io.IOException {
+        var m = get(client);
+        if (m.imageRef() == null || m.purgedAt() != null || m.deletedAt() != null || m.purgeRequested())
+            throw new ResourceNotFoundException("사진을 찾을 수 없습니다.");
+        UUID user = owner();
+        return previews.read(user, m.imageRef(), edge, () -> db.queryForObject(
+            "select data from journal_media where id=? and diet_owner_id=?", byte[].class, m.imageRef(), user));
+    }
+
     public Media get(UUID client){var rows=db.query("select * from diet_camera_media where owner_id=? and client_media_id=?",DietCameraMediaService::map,owner(),client);if(rows.isEmpty())throw new ResourceNotFoundException("사진을 찾을 수 없습니다.");return rows.getFirst();}
     public byte[] image(UUID client){var m=get(client);if(m.imageRef()==null||m.purgedAt()!=null)throw new ResourceNotFoundException("사진을 찾을 수 없습니다.");return db.queryForObject("select data from journal_media where id=? and diet_owner_id=?",byte[].class,m.imageRef(),owner());}
     public static LocalDate captureDate(Instant at,int offset){if(at==null||offset < -1080||offset>1080)throw new InvalidRequestException("촬영 시각을 확인하세요.");return at.atOffset(ZoneOffset.ofTotalSeconds(offset*60)).toLocalDate();}

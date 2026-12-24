@@ -124,8 +124,13 @@ export async function loadLibrary(
   if (source === "daily") {
     return (await daily(owner, signal, new URLSearchParams({ through, older }))).json();
   }
-  const rows = await apiClient.scopedRead<DietRow[]>(owner, "/api/diet/camera-media", signal);
-  return { items: dietItems(rows), older: null };
+  const params = new URLSearchParams();
+  if (through) params.set("through", through);
+  if (older) params.set("older", older);
+  const page = await apiClient.scopedRead<{ items: DietRow[]; older: string | null }>(
+    owner, "/api/diet/camera-media/picker?" + params, signal,
+  );
+  return { items: dietItems(page.items), older: page.older };
 }
 export async function photoBlob(
   owner: string,

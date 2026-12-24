@@ -26,7 +26,8 @@ enum class CameraSource(val label: String) {
                 api +
                     "/api/diet/camera-media" +
                     when {
-                        photo == null -> ""
+                        photo == null -> "/picker" +
+                            (older?.let { "?older=" + URLEncoder.encode(it, "UTF-8") } ?: "")
                         thumb -> "/$photo/thumbnail?edge=400"
                         else -> "/$photo/image"
                     }

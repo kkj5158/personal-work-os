@@ -1302,6 +1302,11 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
     val scroll = rememberScrollState()
     var confirm by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(false) }
+    val cameraPages = key(e.id, e.profile, w?.owner) {
+        val scope = rememberCoroutineScope()
+        remember(scope) { CameraPages(scope, { vm.repository.camera(it) }) }
+    }
+    LaunchedEffect(cameraPages, w?.storage) { if (w?.storage == true) cameraPages.warm() }
     var camera by rememberSaveable(e.id) { mutableStateOf(false) }
     var web by remember { mutableStateOf<ServerDraft?>(null) }
     var webMessage by remember { mutableStateOf<String?>(null) }
@@ -1626,7 +1631,7 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
                 },
             )
         if (camera && w != null)
-            CameraPicker(e, vm, w.maxImages, { camera = false }) {
+            CameraPicker(e, vm, cameraPages, w.maxImages, { camera = false }) {
                 vm.makePhotoSelection(it)
                 camera = false
             }

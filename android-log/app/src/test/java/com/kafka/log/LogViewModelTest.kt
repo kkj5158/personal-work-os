@@ -262,4 +262,41 @@ class LogViewModelTest {
             advanceUntilIdle()
             assertTrue(r.sent.isEmpty())
         }
+
+    @Test
+    fun pickerReusesPendingListThenRefreshesAndDropsFailedResults() = runTest {
+        var calls = 0
+        val pages = CameraPages(backgroundScope, {
+            calls++
+            delay(100)
+            if (calls == 3) error("offline")
+            CameraPage(emptyList(), null)
+        }, { testScheduler.currentTime })
+        val one = async { pages.first(CameraSource.DAILY) }
+        val two = async { pages.first(CameraSource.DAILY) }
+        assertSame(one.await(), two.await())
+        assertSame(one.await(), pages.first(CameraSource.DAILY))
+        assertEquals(1, calls)
+        assertNull(pages.recent(CameraSource.DIET))
+        advanceTimeBy(2100)
+        pages.first(CameraSource.DAILY)
+        assertEquals(2, calls)
+        advanceTimeBy(2100)
+        assertTrue(runCatching { pages.first(CameraSource.DAILY) }.isFailure)
+        assertNull(pages.recent(CameraSource.DAILY))
+        pages.first(CameraSource.DAILY)
+        advanceTimeBy(30000)
+        assertNull(pages.recent(CameraSource.DAILY))
+    }
+
+    @Test
+    fun dietPaginationDoesNotChangeOriginalOrPreviewUrls() {
+        val base = "https://example.invalid/api/diet/camera-media"
+        fun path(id: String? = null, small: Boolean = true, cursor: String? = null) =
+            CameraSource.DIET.url("https://example.invalid", id, small, cursor)
+        assertEquals("$base/picker", path())
+        assertEquals("$base/picker?older=2026-12-24", path(cursor = "2026-12-24"))
+        assertEquals("$base/id/thumbnail?edge=400", path("id"))
+        assertEquals("$base/id/image", path("id", false))
+    }
 }
