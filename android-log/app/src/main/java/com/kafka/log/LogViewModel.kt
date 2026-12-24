@@ -33,6 +33,11 @@ data class UiState(
     val commentEditing: Reply? = null,
     val jumpId: String? = null,
     val message: String? = null,
+    val tab: FeedTab = FeedTab.THREADS,
+    val replyEntries: List<ReplyEntry> = emptyList(),
+    val startProfile: String? = null,
+    val hasDraft: Boolean = false,
+    val groupOffsets: Map<String, Int> = emptyMap(),
 )
 
 class LogViewModel(
@@ -45,12 +50,15 @@ class LogViewModel(
     val state = mutable.asStateFlow()
     private var generation = 0
     private var searchJob: Job? = null
+    private var searchVersion = 0
     private var feedJob: Job? = null
     private var draftJob: Job? = null
     private val draftLock = Mutex()
-    private val uploadJobs = mutableMapOf<String, Job>()
     private var commentId = UUID.randomUUID().toString()
     private var profileCreateId = UUID.randomUUID().toString()
+    private var partialProfile: Profile? = null
+    private var partialAvatar: Attachment? = null
+    private var commentPayload: Triple<String, String, Int?>? = null
 
     private fun update(f: (UiState) -> UiState) {
         mutable.update(f)
@@ -100,14 +108,18 @@ class LogViewModel(
     fun logout() {
         if (state.value.busy || state.value.editor != null) return
         generation++
+        update { it.copy(busy = true) }
         searchJob?.cancel()
         feedJob?.cancel()
-        uploadJobs.values.forEach { it.cancel() }
-        uploadJobs.clear()
         viewModelScope.launch {
             try {
                 auth.signOut()
             } catch (_: Exception) {} finally {
+                partialProfile = null
+                partialAvatar = null
+                profileCreateId = UUID.randomUUID().toString()
+                commentPayload = null
+                commentId = UUID.randomUUID().toString()
                 repository.clearImages()
                 update { UiState() }
             }
@@ -124,8 +136,19 @@ class LogViewModel(
             viewModelScope.launch {
                 try {
                     val w = repository.state()
-                    val p = w.profiles.find { it.id == w.active } ?: w.profiles.firstOrNull()
-                    val f = p?.let { repository.feed(it.id) }
+                    if (token != generation || auth.owner != w.owner) return@launch
+                    val before = state.value
+                    val selection = store.read(selectionKey(w.owner))
+                    fun valid(id: String?) = w.profiles.find { it.id == id }
+                    val fixed = valid(selection?.optional("start"))
+                    val p =
+                        valid(before.profile?.id)
+                            ?: fixed?.takeIf { before.workspace == null }
+                            ?: valid(selection?.optional("last"))
+                            ?: valid(w.active)
+                            ?: w.profiles.firstOrNull()
+                    rememberSelection(w.owner, fixed?.id, p?.id)
+                    val f = p?.let { repository.timeline(it.id, before.tab) }
                     if (token != generation) return@launch
                     update {
                         it.copy(
@@ -134,11 +157,17 @@ class LogViewModel(
                             posts = f?.posts.orEmpty(),
                             next = f?.next,
                             stats = f?.stats ?: Stats(),
+                            replyEntries = f?.replyEntries.orEmpty(),
+                            groupOffsets = f?.groupOffsets.orEmpty(),
+                            startProfile = fixed?.id,
+                            hasDraft = p?.let { profile -> hasDraft(profile.id, false) } ?: false,
                             results = emptyList(),
                             searchNext = null,
+                            searching = false,
                         )
                     }
-                    search(state.value.search, state.value.photoFilter)
+                    if (state.value.search.isNotEmpty())
+                        search(state.value.search, state.value.photoFilter)
                 } catch (e: Exception) {
                     if (token == generation) fail(e)
                 } finally {
@@ -147,9 +176,27 @@ class LogViewModel(
             }
     }
 
+    private fun selectionKey(owner: String) = "profile-selection/$owner"
+
+    private fun rememberSelection(owner: String, start: String?, last: String?) {
+        store.write(selectionKey(owner), obj("start" to start, "last" to last))
+    }
+
+    fun startWith(id: String?) {
+        val s = state.value
+        val w = s.workspace ?: return
+        require(id == null || w.profiles.any { it.id == id })
+        rememberSelection(w.owner, id, s.profile?.id)
+        update { it.copy(startProfile = id) }
+    }
+
     fun selectProfile(p: Profile) {
         if (state.value.busy || state.value.editor != null || p.id == state.value.profile?.id)
             return
+        val s = state.value
+        val w = s.workspace ?: return
+        if (w.profiles.none { it.id == p.id }) return
+        rememberSelection(w.owner, s.startProfile, p.id)
         generation++
         feedJob?.cancel()
         searchJob?.cancel()
@@ -162,25 +209,85 @@ class LogViewModel(
                 stats = Stats(),
                 next = null,
                 searchNext = null,
-                busy = true,
-                loading = true,
+                replyEntries = emptyList(),
+                groupOffsets = emptyMap(),
+                hasDraft = hasDraft(p.id, false),
                 replies = emptyList(),
                 commentsPost = null,
+                commentText = "",
+                commentEditing = null,
+                repliesNext = null,
+                commentsLoading = false,
                 search = "",
+                searching = false,
+                photoFilter = false,
                 jumpId = null,
             )
         }
-        viewModelScope.launch {
-            try {
-                repository.activate(p.id)
-                update { it.copy(busy = false) }
-                refresh()
-            } catch (e: Exception) {
-                fail(e)
-                update { it.copy(busy = false, loading = false) }
-                refresh()
-            }
+        commentPayload = null
+        commentId = UUID.randomUUID().toString()
+        refresh()
+    }
+
+    fun tab(tab: FeedTab) {
+        if (state.value.tab == tab) return
+        update {
+            it.copy(
+                tab = tab,
+                posts = emptyList(),
+                replyEntries = emptyList(),
+                groupOffsets = emptyMap(),
+                next = null,
+            )
         }
+        refresh()
+    }
+
+    suspend fun webDraft(profile: String): ServerDraft = repository.draft(profile)
+
+    fun useWebDraft(draft: ServerDraft) {
+        val e = state.value.editor ?: return
+        if (e.changed || e.pendingPayload != null || e.appendTo != null || e.revision != null)
+            return
+        edit {
+            it.copy(
+                text = draft.text,
+                images = draft.images.map { id -> Attachment(id = id, ready = true) },
+                parts = draft.parts,
+            )
+        }
+    }
+
+    fun moreThread(root: String) {
+        val s = state.value
+        val p = s.profile ?: return
+        val offset = s.groupOffsets[root] ?: return
+        if (s.loading) return
+        val token = generation
+        update { it.copy(loading = true) }
+        feedJob =
+            viewModelScope.launch {
+                try {
+                    val (parts, next) = repository.group(p.id, root, offset)
+                    if (token != generation) return@launch
+                    update {
+                        val end = it.posts.indexOfLast { post -> post.rootId == root } + 1
+                        it.copy(
+                            posts =
+                                (it.posts.take(end) + parts + it.posts.drop(end)).distinctBy(
+                                    Post::id
+                                ),
+                            groupOffsets =
+                                if (next == null) it.groupOffsets - root
+                                else it.groupOffsets + (root to next),
+                        )
+                    }
+                } catch (e: Exception) {
+                    if (token == generation) fail(e)
+                } finally {
+                    if (token == generation) update { it.copy(loading = false) }
+                }
+            }
     }
 
     fun more() {
@@ -193,13 +300,18 @@ class LogViewModel(
         feedJob =
             viewModelScope.launch {
                 try {
-                    val f = repository.feed(p.id, offset = offset)
+                    val f = repository.timeline(p.id, s.tab, offset)
                     if (token == generation)
                         update {
                             it.copy(
                                 posts = (it.posts + f.posts).distinctBy(Post::id),
                                 next = f.next,
                                 stats = f.stats,
+                                replyEntries =
+                                    (it.replyEntries + f.replyEntries).distinctBy { entry ->
+                                        entry.reply.id
+                                    },
+                                groupOffsets = it.groupOffsets + f.groupOffsets,
                             )
                         }
                 } catch (e: Exception) {
@@ -211,6 +323,7 @@ class LogViewModel(
     }
 
     fun search(query: String, photos: Boolean = state.value.photoFilter, more: Boolean = false) {
+        val request = ++searchVersion
         searchJob?.cancel()
         val p = state.value.profile ?: return
         val token = generation
@@ -229,7 +342,7 @@ class LogViewModel(
                 try {
                     if (!more) delay(300)
                     val f = repository.feed(p.id, query.take(200), photos, offset)
-                    if (token == generation)
+                    if (token == generation && request == searchVersion)
                         update {
                             it.copy(
                                 results =
@@ -240,9 +353,10 @@ class LogViewModel(
                             )
                         }
                 } catch (e: Exception) {
-                    if (token == generation) fail(e)
+                    if (token == generation && request == searchVersion) fail(e)
                 } finally {
-                    if (token == generation) update { it.copy(searching = false) }
+                    if (token == generation && request == searchVersion)
+                        update { it.copy(searching = false) }
                 }
             }
     }
@@ -269,24 +383,124 @@ class LogViewModel(
         bio: String,
         avatar: String?,
         done: () -> Unit,
+        photoUri: String? = null,
+        expectedRevision: Int? = null,
     ) {
         if (state.value.busy) return
         val old = state.value.workspace?.profiles?.find { it.id == id }
         update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
-                val saved =
-                    repository.profile(
-                        id ?: profileCreateId,
-                        name,
-                        handle,
-                        bio,
-                        old?.revision,
-                        avatar,
-                    )
-                if (old == null) repository.activate(saved.id)
+                val recovered = partialProfile?.takeIf { id == null || it.id == id }
+                var saved =
+                    recovered
+                        ?: repository.profile(
+                            id ?: profileCreateId,
+                            name,
+                            handle,
+                            bio,
+                            expectedRevision ?: old?.revision,
+                            avatar,
+                        )
+                partialProfile = saved
+                if (photoUri != null) {
+                    val attachment =
+                        partialAvatar?.takeIf { it.uri == photoUri } ?: Attachment(uri = photoUri)
+                    partialAvatar = attachment
+                    val imageId =
+                        repository.upload(
+                            saved.id,
+                            attachment,
+                            state.value.workspace?.maxBytes ?: 18L * 1024 * 1024,
+                        ) {}
+                    saved = repository.profile(saved.id, name, handle, bio, saved.revision, imageId)
+                } else if (
+                    recovered != null &&
+                        (saved.name != name ||
+                            saved.handle != handle ||
+                            saved.bio != bio ||
+                            saved.avatar != avatar)
+                ) {
+                    saved = repository.profile(saved.id, name, handle, bio, saved.revision, avatar)
+                }
+                partialProfile = null
+                partialAvatar = null
                 profileCreateId = UUID.randomUUID().toString()
+                update {
+                    it.copy(
+                        profile =
+                            if (old == null || it.profile?.id == saved.id) saved else it.profile,
+                        workspace =
+                            it.workspace?.let { w ->
+                                w.copy(
+                                    profiles =
+                                        if (old == null) w.profiles + saved
+                                        else
+                                            w.profiles.map { p ->
+                                                if (p.id == saved.id) saved else p
+                                            }
+                                )
+                            },
+                    )
+                }
                 done()
+                refresh()
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun resetProfileForm() {
+        if (state.value.busy) return
+        if (partialProfile != null) refresh()
+        partialProfile = null
+        partialAvatar = null
+        profileCreateId = UUID.randomUUID().toString()
+    }
+
+    fun reorder(ids: List<String>, revision: Int, done: (Boolean) -> Unit) =
+        changeWorkspace(done) { repository.order(ids, revision) }
+
+    fun removeProfile(p: Profile) {
+        if (hasDraft(p.id, true)) {
+            update { it.copy(error = "이 프로필에 기기 임시저장 또는 전송 대기 기록이 있습니다.") }
+            return
+        }
+        changeWorkspace({}) { repository.removeProfile(p) }
+    }
+
+    private fun changeWorkspace(done: (Boolean) -> Unit, change: suspend () -> Workspace) {
+        if (state.value.busy) return
+        update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val w = change()
+                update { it.copy(workspace = w) }
+                done(true)
+                refresh()
+            } catch (e: Exception) {
+                if (e is ApiFailure && e.code == 409) {
+                    runCatching { repository.state() }
+                        .onSuccess { latest -> update { it.copy(workspace = latest) } }
+                }
+                done(false)
+                fail(e)
+            } finally {
+                update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun flag(post: Post, action: String, value: Boolean) {
+        val p = state.value.profile ?: return
+        if (state.value.busy) return
+        update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                repository.flag(p.id, post, action, value)
                 refresh()
             } catch (e: Exception) {
                 fail(e)
@@ -300,13 +514,28 @@ class LogViewModel(
         "draft/${auth.owner}/$profile/${post?:"new"}"
 
     private fun draftKey(editor: Editor) =
-        draftKey(editor.profile, if (editor.revision != null) editor.id else null)
+        draftKey(
+            editor.profile,
+            editor.appendTo?.let { "append/$it" } ?: editor.id.takeIf { editor.revision != null },
+        )
 
-    fun openEditor(post: Post? = null) {
+    private fun hasDraft(profile: String, anyTarget: Boolean): Boolean {
+        val key = draftKey(profile)
+        val keys = if (anyTarget) store.names("draft/${auth.owner}/$profile/") + key else setOf(key)
+        if (anyTarget && store.names("reply/${auth.owner}/$profile/").isNotEmpty()) return true
+        return keys.any { name ->
+            store.read(name)?.let { data ->
+                runCatching { Editor.parse(data).let { it.changed || it.pendingPayload != null } }
+                    .getOrDefault(true)
+            } == true
+        }
+    }
+
+    fun openEditor(post: Post? = null, appendTo: String? = null) {
         val p = state.value.profile ?: return
         if (state.value.editor != null) return
         val saved =
-            store.read(draftKey(p.id, post?.id))?.let {
+            store.read(draftKey(p.id, appendTo?.let { "append/$it" } ?: post?.id))?.let {
                 runCatching { Editor.parse(it) }.getOrNull()
             }
         val editor =
@@ -321,9 +550,13 @@ class LogViewModel(
                         post.text,
                         post.images,
                     )
-            else saved ?: Editor(p.id)
+            else saved ?: Editor(p.id, appendTo = appendTo)
         update { it.copy(editor = editor, error = null) }
-        editor.images.filter { !it.ready }.forEach { upload(it) }
+    }
+
+    fun parts(parts: List<String>) {
+        if (state.value.editor?.pendingPayload == null)
+            edit { it.copy(parts = parts.take(19).map { part -> part.take(50000) }) }
     }
 
     private fun edit(f: (Editor) -> Editor) {
@@ -337,9 +570,13 @@ class LogViewModel(
     }
 
     suspend fun persistDraft() {
+        val editor = state.value.editor ?: return
+        val key = draftKey(editor)
         withContext(io) {
             draftLock.withLock {
-                state.value.editor?.let { editor -> store.write(draftKey(editor), editor.json()) }
+                state.value.editor
+                    ?.takeIf { it.id == editor.id }
+                    ?.let { store.write(key, it.json()) }
             }
         }
     }
@@ -349,38 +586,24 @@ class LogViewModel(
     }
 
     fun addPhotos(uris: List<String>) {
+        addAttachments(uris.distinct().map { Attachment(uri = it) })
+    }
+
+    fun makePhotoSelection(selection: List<Attachment>) {
         val e = state.value.editor ?: return
         val w = state.value.workspace ?: return
         if (e.submitting || e.pendingPayload != null) return
-        if (e.images.size + uris.size > w.maxImages) {
+        if (selection.size > w.maxImages) {
             update { it.copy(error = "사진은 최대 ${w.maxImages}장까지 첨부할 수 있습니다. 선택한 사진을 줄여주세요.") }
             return
         }
-        val attachments =
-            uris.filter { u -> e.images.none { it.uri == u } }.map { Attachment(uri = it) }
-        edit { it.copy(images = it.images + attachments) }
-        attachments.forEach { upload(it) }
+        edit { it.copy(images = selection) }
     }
 
-    private fun upload(a: Attachment) {
+    private fun addAttachments(attachments: List<Attachment>) {
         val e = state.value.editor ?: return
-        if (uploadJobs[a.id]?.isActive == true) return
-        val max = state.value.workspace?.maxBytes ?: return
-        uploadJobs[a.id] =
-            viewModelScope.launch {
-                try {
-                    repository.upload(e.profile, a, max) { phase ->
-                        editAttachment(e.id, a.id) { it.copy(phase = phase, error = null) }
-                    }
-                    editAttachment(e.id, a.id) { it.copy(ready = true, phase = "완료", error = null) }
-                    persistDraft()
-                } catch (ex: Exception) {
-                    if (ex !is CancellationException)
-                        editAttachment(e.id, a.id) {
-                            it.copy(phase = "실패", error = ex.message ?: "사진을 전송하지 못했습니다.")
-                        }
-                }
-            }
+        val existing = e.images.mapNotNull { it.uri }.toSet()
+        makePhotoSelection(e.images + attachments.filterNot { it.uri in existing })
     }
 
     private fun editAttachment(editorId: String, id: String, f: (Attachment) -> Attachment) {
@@ -391,13 +614,18 @@ class LogViewModel(
     }
 
     fun retry(id: String) {
-        state.value.editor?.images?.find { it.id == id }?.let { upload(it) }
+        if (state.value.editor?.submitting == true) return
+        edit { e ->
+            e.copy(
+                images =
+                    e.images.map { if (it.id == id) it.copy(error = null, phase = "대기") else it }
+            )
+        }
     }
 
     fun removePhoto(id: String) {
         val e = state.value.editor ?: return
         if (e.submitting || e.pendingPayload != null) return
-        uploadJobs.remove(id)?.cancel()
         edit { it.copy(images = it.images.filterNot { a -> a.id == id }) }
     }
 
@@ -408,15 +636,17 @@ class LogViewModel(
 
     fun closeEditor(discard: Boolean = false) {
         val e = state.value.editor ?: return
-        if (e.submitting) return
-        uploadJobs.values.forEach { it.cancel() }
-        uploadJobs.clear()
+        if (e.submitting || (discard && e.pendingPayload != null)) return
+        val key = draftKey(e)
         draftJob?.cancel()
         viewModelScope.launch {
             withContext(io) {
                 draftLock.withLock {
-                    store.write(draftKey(e), if (discard) null else e.json())
-                    update { it.copy(editor = null) }
+                    store.write(
+                        key,
+                        if (discard || (!e.changed && e.pendingPayload == null)) null else e.json(),
+                    )
+                    update { it.copy(editor = null, hasDraft = hasDraft(e.profile, false)) }
                 }
             }
         }
@@ -424,26 +654,60 @@ class LogViewModel(
 
     fun publish() {
         val e = state.value.editor ?: return
-        if (!e.valid) return
+        if (!e.canSubmit) return
+        val key = draftKey(e)
+        val maxBytes = state.value.workspace?.maxBytes ?: return
+        val owner = auth.owner ?: return
         val payload =
             e.pendingPayload
-                ?: obj(
-                        "id" to e.id,
-                        "text" to e.text,
-                        "images" to e.images.map { it.id },
-                        "revision" to e.revision,
-                    )
-                    .toString()
+                ?: if (e.appendTo != null)
+                    obj("requestId" to e.id, "parts" to (listOf(e.text) + e.parts)).toString()
+                else
+                    obj(
+                            "id" to e.id,
+                            "text" to e.text,
+                            "images" to e.images.map { it.id },
+                            "revision" to e.revision,
+                        )
+                        .apply {
+                            if (e.parts.isNotEmpty()) {
+                                put("parts", org.json.JSONArray(e.parts))
+                                put("localDraft", true)
+                            }
+                        }
+                        .toString()
         edit { it.copy(submitting = true, pendingPayload = payload) }
         viewModelScope.launch {
             try {
                 persistDraft() // Stable ID and immutable retry payload survive process death before
                 // send.
-                repository.publish(e.profile, JSONObject(payload), e.revision != null)
+                for (photo in e.images.filterNot { it.ready }) {
+                    try {
+                        check(auth.owner == owner)
+                        repository.upload(e.profile, photo, maxBytes) { phase ->
+                            editAttachment(e.id, photo.id) { it.copy(phase = phase, error = null) }
+                        }
+                        editAttachment(e.id, photo.id) {
+                            it.copy(ready = true, phase = "완료", error = null)
+                        }
+                        persistDraft()
+                    } catch (ex: Exception) {
+                        if (ex is CancellationException) throw ex
+                        editAttachment(e.id, photo.id) { it.copy(phase = "실패", error = ex.message) }
+                        edit { it.copy(submitting = false, pendingPayload = null) }
+                        persistDraft()
+                        fail(ex)
+                        return@launch
+                    }
+                }
+                check(auth.owner == owner)
+                if (e.appendTo != null)
+                    repository.append(e.profile, e.appendTo, JSONObject(payload))
+                else repository.publish(e.profile, JSONObject(payload), e.revision != null)
                 draftJob?.cancel()
                 withContext(io) {
                     draftLock.withLock {
-                        store.write(draftKey(e), null)
+                        store.write(key, null)
                         update { it.copy(editor = null) }
                     }
                 }
@@ -455,6 +719,7 @@ class LogViewModel(
                 }
                 refresh()
             } catch (ex: Exception) {
+                if (ex is CancellationException) throw ex
                 edit {
                     it.copy(
                         submitting = false,
@@ -466,6 +731,7 @@ class LogViewModel(
                     )
                 }
                 fail(ex)
+                persistDraft()
             }
         }
     }
@@ -514,6 +780,21 @@ class LogViewModel(
         val p = state.value.profile ?: return
         val token = generation
         val offset = if (more) state.value.repliesNext ?: return else 0
+        if (state.value.commentsPost?.id != post.id) {
+            val pending = store.read(replyKey(p.id, post.id))
+            commentPayload =
+                pending?.let {
+                    Triple(
+                        it.getString("id"),
+                        it.getString("text"),
+                        if (it.isNull("revision")) null else it.getInt("revision"),
+                    )
+                }
+            commentId = commentPayload?.first ?: UUID.randomUUID().toString()
+            update {
+                it.copy(commentText = commentPayload?.second.orEmpty(), commentEditing = null)
+            }
+        }
         update {
             it.copy(
                 commentsPost = post,
@@ -541,6 +822,7 @@ class LogViewModel(
     }
 
     fun closeComments() {
+        if (state.value.busy) return
         update {
             it.copy(
                 commentsPost = null,
@@ -550,13 +832,16 @@ class LogViewModel(
             )
         }
         commentId = UUID.randomUUID().toString()
+        commentPayload = null
     }
 
     fun commentText(text: String) {
+        if (commentPayload != null) return
         update { it.copy(commentText = text.take(3000)) }
     }
 
     fun editReply(reply: Reply?) {
+        if (commentPayload != null) return
         update { it.copy(commentEditing = reply, commentText = reply?.text.orEmpty()) }
     }
 
@@ -564,29 +849,54 @@ class LogViewModel(
         val s = state.value
         val p = s.profile ?: return
         val post = s.commentsPost ?: return
-        if (s.busy || (delete == null && s.commentText.isBlank())) return
+        if (
+            s.busy ||
+                (delete == null && s.commentText.isBlank()) ||
+                (delete != null && commentPayload != null)
+        )
+            return
         val editing = delete ?: s.commentEditing
+        val payload =
+            commentPayload ?: Triple(editing?.id ?: commentId, s.commentText, editing?.revision)
+        val key = replyKey(p.id, post.id)
+        if (delete == null) commentPayload = payload
         update { it.copy(busy = true) }
         viewModelScope.launch {
             try {
+                if (delete == null)
+                    store.write(
+                        key,
+                        obj(
+                            "id" to payload.first,
+                            "text" to payload.second,
+                            "revision" to payload.third,
+                        ),
+                    )
                 repository.reply(
                     p.id,
                     post.id,
-                    editing?.id ?: commentId,
-                    s.commentText,
-                    editing?.revision,
+                    payload.first,
+                    payload.second,
+                    payload.third,
                     delete != null,
                 )
                 commentId = UUID.randomUUID().toString()
+                commentPayload = null
+                if (delete == null) store.write(key, null)
                 update { it.copy(commentText = "", commentEditing = null) }
                 comments(post)
-                val f = repository.feed(p.id)
-                update { it.copy(posts = f.posts, next = f.next, stats = f.stats) }
+                refresh()
             } catch (e: Exception) {
+                if (delete == null && e is ApiFailure && e.code in listOf(400, 404, 409, 422)) {
+                    commentPayload = null
+                    store.write(key, null)
+                }
                 fail(e)
             } finally {
                 update { it.copy(busy = false) }
             }
         }
     }
+
+    private fun replyKey(profile: String, post: String) = "reply/${auth.owner}/$profile/$post"
 }

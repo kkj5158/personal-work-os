@@ -107,15 +107,26 @@ fun LogApp(vm: LogViewModel) {
     var editingProfile by remember { mutableStateOf<Profile?>(null) }
     val nav = rememberNavController()
     val route = nav.currentBackStackEntryAsState().value?.destination?.route ?: "feed"
+    var mainTab by rememberSaveable { mutableStateOf(FeedTab.THREADS) }
+    LaunchedEffect(s.profile?.id, s.signedIn) {
+        viewer = null
+        delete = null
+        replyDelete = null
+        if (!s.signedIn) sheet = null
+    }
+    fun feed(tab: FeedTab = mainTab) {
+        vm.tab(tab)
+        nav.navigate("feed") {
+            popUpTo("feed")
+            launchSingleTop = true
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(s.message) {
         s.message?.let {
             if (it == "기록을 게시했습니다." || it == "기록을 수정했습니다.") {
-                nav.navigate("feed") {
-                    popUpTo("feed")
-                    launchSingleTop = true
-                }
+                feed()
             }
             snackbar.showSnackbar(it)
             vm.clearMessage()
@@ -132,31 +143,52 @@ fun LogApp(vm: LogViewModel) {
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 Column(Modifier.statusBarsPadding()) {
-                    Box(Modifier.fillMaxWidth().height(53.dp).padding(horizontal = 12.dp)) {
-                        TextButton(
-                            { sheet = "profiles" },
-                            Modifier.align(Alignment.CenterStart).widthIn(max = 135.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) {
-                            Text(
-                                s.profile?.name ?: "프로필",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Glyph(
-                                Icons.Outlined.KeyboardArrowDown,
-                                null,
-                                Modifier.size(15.dp),
-                                Light,
-                            )
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Wordmark()
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center) {
+                            s.workspace?.profiles?.take(5)?.forEach { p ->
+                                val selected = p.id == s.profile?.id
+                                Box(
+                                    Modifier.size(40.dp)
+                                        .semantics { contentDescription = "${p.name} 바로가기" }
+                                        .selectable(selected) { vm.selectProfile(p) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        Modifier.size(35.dp)
+                                            .border(
+                                                if (selected) 2.dp else 0.dp,
+                                                if (selected) Ink else Color.Transparent,
+                                                CircleShape,
+                                            )
+                                            .padding(3.dp)
+                                    ) {
+                                        Avatar(p, vm.repository, 29)
+                                    }
+                                }
+                            }
                         }
-                        Box(Modifier.align(Alignment.Center)) { Wordmark() }
-                        Box(Modifier.align(Alignment.CenterEnd)) {
-                            IconTap(Icons.Outlined.Tune, "LOG 설정", { sheet = "settings" })
-                        }
+                        IconTap(Icons.Outlined.Tune, "LOG 설정", { sheet = "settings" })
                     }
+                    s.profile
+                        ?.takeIf { selected ->
+                            s.workspace?.profiles?.take(5)?.none { it.id == selected.id } == true
+                        }
+                        ?.let {
+                            TextButton(
+                                { sheet = "profiles" },
+                                Modifier.align(Alignment.CenterHorizontally),
+                            ) {
+                                Text(
+                                    "${it.name} · @${it.handle}",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     HorizontalDivider(color = Line.copy(alpha = .6f))
                 }
             },
@@ -164,27 +196,50 @@ fun LogApp(vm: LogViewModel) {
                 Column(Modifier.navigationBarsPadding()) {
                     HorizontalDivider(color = Line.copy(alpha = .6f))
                     Row(
-                        Modifier.fillMaxWidth().height(66.dp).padding(horizontal = 20.dp),
+                        Modifier.fillMaxWidth().height(66.dp).padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceAround,
                     ) {
-                        NavItem("내 피드", Icons.Outlined.Home, route == "feed") {
-                            nav.navigate("feed") {
-                                popUpTo("feed")
-                                launchSingleTop = true
-                            }
+                        NavItem(
+                            "피드",
+                            Icons.Outlined.Home,
+                            route == "feed" && s.tab != FeedTab.SAVED,
+                            Modifier.weight(1f),
+                        ) {
+                            feed()
+                        }
+                        NavItem(
+                            "검색",
+                            Icons.Outlined.Search,
+                            route == "search",
+                            Modifier.weight(1f),
+                        ) {
+                            nav.navigate("search") { launchSingleTop = true }
+                            vm.search(s.search)
                         }
                         FilledIconButton(
                             { vm.openEditor() },
-                            Modifier.size(49.dp, 45.dp).testTag("compose"),
+                            Modifier.size(47.dp, 44.dp).testTag("compose"),
                             enabled = s.profile != null && !s.busy,
                             shape = RoundedCornerShape(16.dp),
                         ) {
                             Glyph(Icons.Outlined.Add, "새 기록", tint = Color.White)
                         }
-                        NavItem("검색", Icons.Outlined.Search, route == "search") {
-                            nav.navigate("search") { launchSingleTop = true }
-                            vm.search(s.search)
+                        NavItem(
+                            "저장됨",
+                            Icons.Outlined.BookmarkBorder,
+                            route == "feed" && s.tab == FeedTab.SAVED,
+                            Modifier.weight(1f),
+                        ) {
+                            feed(FeedTab.SAVED)
+                        }
+                        NavItem(
+                            "프로필",
+                            Icons.Outlined.PersonOutline,
+                            sheet == "profiles",
+                            Modifier.weight(1f),
+                        ) {
+                            sheet = "profiles"
                         }
                     }
                 }
@@ -200,8 +255,12 @@ fun LogApp(vm: LogViewModel) {
                                 sheet = "editProfile"
                                 editingProfile = s.profile
                             },
-                            { sheet = "insights" },
-                            { p, i -> viewer = p.images to i },
+                            { sheet = "profiles" },
+                            { photos, i -> viewer = photos to i },
+                            { tab ->
+                                mainTab = tab
+                                vm.tab(tab)
+                            },
                             { delete = it },
                             {
                                 sheet = "createProfile"
@@ -211,6 +270,10 @@ fun LogApp(vm: LogViewModel) {
                     }
                     composable("search") {
                         SearchScreen(s, vm) {
+                            if (s.tab != FeedTab.THREADS) {
+                                mainTab = FeedTab.THREADS
+                                vm.tab(FeedTab.THREADS)
+                            }
                             vm.jump(it)
                             nav.popBackStack("feed", false)
                         }
@@ -220,7 +283,15 @@ fun LogApp(vm: LogViewModel) {
         }
         s.editor?.let { Composer(it, s.profile, s.workspace, vm) }
         if (sheet != null && s.editor == null)
-            ModalBottomSheet(onDismissRequest = { sheet = null }, containerColor = Color.White) {
+            ModalBottomSheet(
+                onDismissRequest = {
+                    if (!s.busy) {
+                        vm.resetProfileForm()
+                        sheet = null
+                    }
+                },
+                containerColor = Color.White,
+            ) {
                 Column(
                     Modifier.fillMaxWidth()
                         .padding(horizontal = 20.dp)
@@ -229,82 +300,62 @@ fun LogApp(vm: LogViewModel) {
                         .verticalScroll(rememberScrollState())
                 ) {
                     when (sheet) {
-                        "profiles" -> {
-                            SheetTitle("프로필 전환") { sheet = null }
-                            s.workspace?.profiles?.forEach { p ->
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clickable(enabled = !s.busy) {
-                                            vm.selectProfile(p)
-                                            sheet = null
-                                        }
-                                        .padding(vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Avatar(p, vm.repository, 42)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(p.name, fontWeight = FontWeight.Bold)
-                                        Text("@${p.handle}", color = Light, fontSize = 11.sp)
-                                    }
-                                    if (p.id == s.profile?.id)
-                                        Glyph(Icons.Outlined.Check, "선택됨", tint = Green)
-                                }
-                                HorizontalDivider(color = Line.copy(alpha = .5f))
-                            }
-                            OutlineAction("프로필 추가", Modifier.padding(top = 14.dp)) {
-                                editingProfile = null
-                                sheet = "createProfile"
-                            }
-                        }
+                        "profiles" ->
+                            ProfileManager(
+                                s,
+                                vm,
+                                { sheet = null },
+                                { sheet = "start" },
+                                { p ->
+                                    vm.resetProfileForm()
+                                    editingProfile = p
+                                    sheet = if (p == null) "createProfile" else "editProfile"
+                                },
+                            )
+                        "start" -> StartProfile(s, vm) { sheet = "profiles" }
                         "settings" -> {
                             SheetTitle("LOG 설정") { sheet = null }
                             ListItem(
-                                headlineContent = {
-                                    Text("프로필 관리", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                },
-                                supportingContent = { Text("프로필 추가 · 전환") },
+                                headlineContent = { Text("프로필 관리") },
                                 leadingContent = { Glyph(Icons.Outlined.Person, null) },
                                 modifier = Modifier.clickable { sheet = "profiles" },
-                                colors = ListItemDefaults.colors(containerColor = Color.White),
                             )
-                            Text(
-                                "POS LOG ${BuildConfig.VERSION_NAME}\n내 기록과 사진을 웹과 함께 보관합니다.",
-                                color = Light,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(vertical = 22.dp),
+                            ListItem(
+                                headlineContent = { Text("시작 프로필") },
+                                supportingContent = {
+                                    Text(
+                                        s.workspace
+                                            ?.profiles
+                                            ?.find { it.id == s.startProfile }
+                                            ?.name ?: "마지막 사용 프로필"
+                                    )
+                                },
+                                modifier = Modifier.clickable { sheet = "start" },
+                            )
+                            ListItem(
+                                headlineContent = { Text("보관한 글") },
+                                modifier =
+                                    Modifier.clickable {
+                                        sheet = null
+                                        feed(FeedTab.ARCHIVE)
+                                    },
                             )
                             OutlineAction("로그아웃") {
                                 sheet = null
                                 vm.logout()
                             }
                         }
-                        "insights" -> {
-                            SheetTitle("나의 LOG 인사이트") { sheet = null }
-                            Text("현재 선택한 프로필의 기록 요약입니다.", color = Sub, fontSize = 12.sp)
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                                horizontalArrangement = Arrangement.SpaceAround,
-                            ) {
-                                listOf(
-                                        s.stats.posts to "전체 기록",
-                                        s.stats.media to "등록된 사진",
-                                        s.stats.replies to "댓글",
-                                    )
-                                    .forEach { (n, label) ->
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(
-                                                "$n",
-                                                fontSize = 26.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            Text(label, fontSize = 11.sp, color = Light)
-                                        }
-                                    }
-                            }
-                        }
                         "editProfile",
-                        "createProfile" -> ProfileForm(editingProfile, s.busy, vm, { sheet = null })
+                        "createProfile" ->
+                            ProfileForm(
+                                editingProfile,
+                                s.busy,
+                                vm,
+                                {
+                                    vm.resetProfileForm()
+                                    sheet = null
+                                },
+                            )
                     }
                     Spacer(Modifier.height(28.dp))
                 }
@@ -475,9 +526,15 @@ fun LoginScreen(s: UiState, login: (String, String) -> Unit) {
 }
 
 @Composable
-fun NavItem(label: String, icon: ImageVector, selected: Boolean, click: () -> Unit) {
+fun NavItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier,
+    click: () -> Unit,
+) {
     Column(
-        Modifier.width(80.dp).height(56.dp).selectable(selected, role = Role.Tab, onClick = click),
+        modifier.height(56.dp).selectable(selected, role = Role.Tab, onClick = click),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -583,7 +640,7 @@ fun PrivatePhoto(
                 ImageRequest.Builder(LocalContext.current)
                     .data(bytes)
                     .diskCachePolicy(CachePolicy.DISABLED)
-                    .memoryCacheKey("$profile/$id")
+                    .memoryCachePolicy(CachePolicy.DISABLED)
                     .build(),
                 label,
                 Modifier.fillMaxSize(),
@@ -600,74 +657,151 @@ fun FeedScreen(
     s: UiState,
     vm: LogViewModel,
     editProfile: () -> Unit,
-    insights: () -> Unit,
-    viewer: (Post, Int) -> Unit,
+    manage: () -> Unit,
+    viewer: (List<String>, Int) -> Unit,
+    selectTab: (FeedTab) -> Unit,
     delete: (Post) -> Unit,
     createProfile: () -> Unit,
 ) {
-    var tab by rememberSaveable(s.profile?.id) { mutableStateOf("threads") }
+    val tab = s.tab
     val list = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val sorted =
-        s.posts.sortedWith(compareByDescending<Post> { it.createdAt }.thenByDescending { it.id })
-    LaunchedEffect(s.profile?.id) { list.scrollToItem(0) }
-    LaunchedEffect(s.jumpId) {
-        s.jumpId?.let { id ->
-            tab = "threads"
-            val index = sorted.indexOfFirst { it.id == id }
-            if (index >= 0) list.animateScrollToItem(index + 2)
+    LaunchedEffect(s.profile?.id, tab) { list.scrollToItem(0) }
+    LaunchedEffect(s.jumpId, s.posts) {
+        val index = s.posts.indexOfFirst { it.id == s.jumpId }
+        if (index >= 0) {
+            list.animateScrollToItem(index + 2)
             vm.jumped()
         }
     }
     PullToRefreshBox(s.loading, { vm.refresh() }, Modifier.fillMaxSize()) {
-        if (s.profile == null)
+        val p = s.profile
+        if (p == null) {
             LazyColumn(Modifier.fillMaxSize()) {
-                item {
-                    Empty("첫 프로필을 만들어보세요", "이름과 소개를 등록하면 기록을 시작할 수 있어요.")
-                    Box(Modifier.padding(24.dp)) { OutlineAction("프로필 추가", click = createProfile) }
-                }
-            }
-        else {
-            val p = s.profile
-            if (tab == "threads")
-                LazyColumn(Modifier.fillMaxSize().testTag("feed-list"), state = list) {
-                    item(key = "profile") {
-                        ProfileHeader(p, s.stats, vm.repository, editProfile, insights, tab) {
-                            tab = it
+                if (!s.loading)
+                    item {
+                        Empty("첫 프로필을 만들어보세요", "이름과 소개를 등록하면 기록을 시작할 수 있어요.")
+                        Box(Modifier.padding(24.dp)) {
+                            OutlineAction("프로필 추가", click = createProfile)
                         }
                     }
+            }
+        } else if (tab == FeedTab.MEDIA) {
+            key(p.id) {
+                val media =
+                    s.posts.sortedByDescending(Post::createdAt).groupBy { logDate(it.createdAt) }
+                val photos = media.values.flatten().flatMap { it.images }
+                var start = 0
+                LazyVerticalGrid(
+                    GridCells.Fixed(3),
+                    Modifier.fillMaxSize().testTag("media-grid"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    item(span = { GridItemSpan(3) }) {
+                        ProfileHeader(
+                            p,
+                            s.stats,
+                            vm.repository,
+                            editProfile,
+                            manage,
+                            tab,
+                            selectTab,
+                        )
+                    }
+                    if (media.isEmpty() && !s.loading)
+                        item(span = { GridItemSpan(3) }) {
+                            Empty("아직 사진 기록이 없어요", "사진을 첨부한 기록이 여기에 모여요.")
+                        }
+                    media.forEach { (date, posts) ->
+                        item(span = { GridItemSpan(3) }) {
+                            Text(
+                                date,
+                                Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        posts.forEach { post ->
+                            val first = start
+                            items(post.images.size, key = { "${post.id}/$it" }) { index ->
+                                PrivatePhoto(
+                                    p.id,
+                                    post.images[index],
+                                    vm.repository,
+                                    Modifier.aspectRatio(1f).clickable {
+                                        viewer(photos, first + index)
+                                    },
+                                    ContentScale.Crop,
+                                    "사진 ${index+1} 확대",
+                                )
+                            }
+                            start += post.images.size
+                        }
+                    }
+                    if (s.next != null)
+                        item(span = { GridItemSpan(3) }) {
+                            TextButton(vm::more, enabled = !s.loading) { Text("미디어 더 보기") }
+                        }
+                }
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize().testTag("feed-list"), state = list) {
+                item(key = "profile") {
+                    ProfileHeader(p, s.stats, vm.repository, editProfile, manage, tab, selectTab)
+                }
+                if (tab == FeedTab.THREADS)
                     item(key = "quick") {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Avatar(p, vm.repository)
-                            TextButton(
-                                { vm.openEditor() },
-                                Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            ) {
+                            TextButton({ vm.openEditor() }, Modifier.weight(1f)) {
                                 Text(
-                                    "지금 떠오르는 생각을 기록하세요...",
-                                    fontSize = 12.sp,
-                                    color = Light,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    if (s.hasDraft) "임시저장 이어 쓰기" else "어떤 순간을 남길까요?",
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                            OutlinedIconButton(
-                                { vm.openEditor() },
-                                Modifier.size(40.dp),
-                                border = BorderStroke(1.dp, Line),
-                            ) {
-                                Glyph(Icons.Outlined.Add, "빠른 기록")
-                            }
+                            IconTap(Icons.Outlined.Add, "빠른 기록", { vm.openEditor() })
                         }
                         HorizontalDivider(color = Line)
                     }
-                    if (sorted.isEmpty() && !s.loading)
-                        item { Empty("첫 기록을 남겨보세요", "짧은 생각과 사진부터 시작할 수 있어요.") }
-                    items(sorted, key = { it.id }) { post ->
+                if (tab == FeedTab.SAVED || tab == FeedTab.ARCHIVE)
+                    item {
+                        Text(
+                            if (tab == FeedTab.SAVED) "저장됨" else "보관한 글",
+                            Modifier.padding(16.dp),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                if (tab == FeedTab.REPLIES) {
+                    items(s.replyEntries, key = { it.reply.id }) { entry ->
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clickable { vm.comments(entry.post) }
+                                .padding(16.dp)
+                        ) {
+                            Text(entry.reply.text, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                entry.post.text,
+                                color = Sub,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(timestamp(entry.reply.createdAt), color = Light)
+                        }
+                        HorizontalDivider(color = Line)
+                    }
+                    if (s.replyEntries.isEmpty() && !s.loading)
+                        item { Empty("아직 답글이 없어요", "이 프로필의 답글이 여기에 표시됩니다.") }
+                } else {
+                    if (s.posts.isEmpty() && !s.loading)
+                        item {
+                            Empty(
+                                if (tab == FeedTab.THREADS) "첫 기록을 남겨보세요" else "기록이 없어요",
+                                if (tab == FeedTab.THREADS) "짧은 생각과 사진부터 시작할 수 있어요." else "",
+                            )
+                        }
+                    items(s.posts, key = { it.id }) { post ->
                         PostCard(
                             post,
                             p,
@@ -675,56 +809,34 @@ fun FeedScreen(
                             { vm.openEditor(post) },
                             { vm.comments(post) },
                             { delete(post) },
-                            { viewer(post, it) },
+                            { viewer(post.images, it) },
+                            { action, value -> vm.flag(post, action, value) },
+                            { vm.openEditor(appendTo = post.rootId ?: post.id) },
                         )
-                    }
-                    if (s.next != null)
-                        item {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                TextButton(vm::more, enabled = !s.loading) { Text("기록 더 보기") }
+                        val root = post.rootId
+                        if (
+                            root != null &&
+                                root in s.groupOffsets &&
+                                s.posts.lastOrNull { it.rootId == root }?.id == post.id
+                        ) {
+                            TextButton({ vm.moreThread(root) }, enabled = !s.loading) {
+                                Text("스레드 더 보기")
                             }
                         }
-                    item { Spacer(Modifier.height(16.dp)) }
+                    }
                 }
-            else {
-                val media =
-                    sorted.flatMap { post ->
-                        post.images.mapIndexed { i, id -> Triple(post, i, id) }
-                    }
-                LazyVerticalGrid(
-                    GridCells.Fixed(3),
-                    Modifier.fillMaxSize().testTag("media-grid"),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    item(span = { GridItemSpan(3) }) {
-                        ProfileHeader(p, s.stats, vm.repository, editProfile, insights, tab) {
-                            tab = it
-                        }
-                    }
-                    if (media.isEmpty() && !s.loading)
-                        item(span = { GridItemSpan(3) }) {
-                            Empty("아직 사진 기록이 없어요", "사진을 첨부한 기록이 여기에 모여요.")
-                        }
-                    items(media, key = { "${it.first.id}/${it.second}" }) { (post, index, id) ->
-                        PrivatePhoto(
-                            p.id,
-                            id,
-                            vm.repository,
-                            Modifier.aspectRatio(1f).clickable { viewer(post, index) },
-                            ContentScale.Crop,
-                            "사진 ${index+1} 확대",
-                        )
-                    }
-                    if (s.next != null)
-                        item(span = { GridItemSpan(3) }) {
-                            TextButton(vm::more, enabled = !s.loading) { Text("기록 더 보기") }
-                        }
-                }
+                if (s.next != null)
+                    item { TextButton(vm::more, enabled = !s.loading) { Text("기록 더 보기") } }
+                item { Spacer(Modifier.height(16.dp)) }
             }
         }
     }
 }
+
+private fun logDate(millis: Long): String =
+    DateTimeFormatter.ofPattern("M월 d일")
+        .withZone(ZoneId.of("Asia/Seoul"))
+        .format(Instant.ofEpochMilli(millis))
 
 @Composable
 fun ProfileHeader(
@@ -732,9 +844,9 @@ fun ProfileHeader(
     stats: Stats,
     repo: LogRepository,
     edit: () -> Unit,
-    insights: () -> Unit,
-    tab: String,
-    select: (String) -> Unit,
+    manage: () -> Unit,
+    tab: FeedTab,
+    select: (FeedTab) -> Unit,
 ) {
     Column {
         Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 25.dp)) {
@@ -764,33 +876,40 @@ fun ProfileHeader(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Glyph(Icons.Outlined.Lock, null, Modifier.size(13.dp), Light)
                 Spacer(Modifier.width(9.dp))
-                Text("게시글 ${stats.posts}개 · 사진 ${stats.media}장", color = Light, fontSize = 11.sp)
+                Text(
+                    "게시글 ${stats.posts} · 미디어 ${stats.media} · 답글 ${stats.replies}",
+                    color = Sub,
+                    fontSize = 12.sp,
+                )
             }
             Row(Modifier.padding(top = 22.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { OutlineAction("프로필 편집", click = edit) }
-                Box(Modifier.weight(1f)) { OutlineAction("인사이트 보기", click = insights) }
+                Box(Modifier.weight(1f)) { OutlineAction("프로필 전환", click = manage) }
             }
         }
         Row(Modifier.padding(top = 17.dp)) {
-            listOf("threads" to "스레드", "media" to "미디어").forEach { (value, label) ->
-                Column(
-                    Modifier.weight(1f).selectable(tab == value, role = Role.Tab) { select(value) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            label,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (tab == value) Ink else Light,
+            listOf(FeedTab.THREADS to "스레드", FeedTab.REPLIES to "답글", FeedTab.MEDIA to "미디어")
+                .forEach { (value, label) ->
+                    Column(
+                        Modifier.weight(1f).selectable(tab == value, role = Role.Tab) {
+                            select(value)
+                        },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                label,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (tab == value) Ink else Light,
+                            )
+                        }
+                        HorizontalDivider(
+                            thickness = if (tab == value) 2.dp else 1.dp,
+                            color = if (tab == value) Ink else Line,
                         )
                     }
-                    HorizontalDivider(
-                        thickness = if (tab == value) 2.dp else 1.dp,
-                        color = if (tab == value) Ink else Line,
-                    )
                 }
-            }
         }
     }
 }
@@ -812,7 +931,7 @@ fun timestamp(millis: Long): String {
     else if (age in 60000..3599999) "${age/60000}분 전"
     else
         DateTimeFormatter.ofPattern("M월 d일 HH:mm")
-            .withZone(ZoneId.systemDefault())
+            .withZone(ZoneId.of("Asia/Seoul"))
             .format(Instant.ofEpochMilli(millis))
 }
 
@@ -825,6 +944,8 @@ fun PostCard(
     comments: () -> Unit,
     delete: () -> Unit,
     viewer: (Int) -> Unit,
+    flag: (String, Boolean) -> Unit,
+    append: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     Row(
@@ -834,16 +955,38 @@ fun PostCard(
         Avatar(p, repo)
         Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(p.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(
+                    p.name,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 Text(
                     timestamp(post.createdAt),
                     fontSize = 11.sp,
                     color = Light,
-                    modifier = Modifier.padding(start = 7.dp).weight(1f),
+                    modifier = Modifier.padding(start = 7.dp),
                 )
                 Box {
                     IconTap(Icons.Outlined.MoreHoriz, "게시물 메뉴", { menu = true })
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(
+                            { Text(if (post.archived) "보관함에서 복원" else "보관") },
+                            {
+                                menu = false
+                                flag("archived", !post.archived)
+                            },
+                        )
+                        if (!post.archived)
+                            DropdownMenuItem(
+                                { Text("이어 쓰기") },
+                                {
+                                    menu = false
+                                    append()
+                                },
+                            )
                         DropdownMenuItem(
                             { Text("수정") },
                             {
@@ -882,6 +1025,19 @@ fun PostCard(
                     Glyph(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(17.dp), Light)
                     Spacer(Modifier.width(5.dp))
                     Text("댓글 ${post.replyCount}개", fontSize = 11.sp, color = Light)
+                }
+                IconButton({ flag("liked", !post.liked) }) {
+                    Glyph(
+                        if (post.liked) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                        if (post.liked) "좋아요 취소" else "좋아요",
+                        tint = if (post.liked) Color(0xffa43c38) else Sub,
+                    )
+                }
+                IconButton({ flag("saved", !post.saved) }) {
+                    Glyph(
+                        if (post.saved) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                        if (post.saved) "저장 해제" else "글 저장",
+                    )
                 }
                 TextButton(
                     edit,
@@ -1055,10 +1211,59 @@ fun ProfileForm(p: Profile?, busy: Boolean, vm: LogViewModel, close: () -> Unit)
     var name by rememberSaveable(p?.id) { mutableStateOf(p?.name.orEmpty()) }
     var handle by rememberSaveable(p?.id) { mutableStateOf(p?.handle.orEmpty()) }
     var bio by rememberSaveable(p?.id) { mutableStateOf(p?.bio.orEmpty()) }
-    SheetTitle(if (p == null) "새 프로필" else "프로필 편집", close)
+    var avatar by rememberSaveable(p?.id) { mutableStateOf(p?.avatar) }
+    var avatarUri by rememberSaveable(p?.id) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val picker =
+        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            uri?.let {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        it,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                avatarUri = it.toString()
+            }
+        }
+    SheetTitle(if (p == null) "새 프로필" else "프로필 편집") { if (!busy) close() }
+    Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (avatarUri != null) {
+            AsyncImage(
+                ImageRequest.Builder(context)
+                    .data(Uri.parse(avatarUri))
+                    .diskCachePolicy(CachePolicy.DISABLED)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build(),
+                "프로필 사진 미리보기",
+                Modifier.size(48.dp).clip(CircleShape),
+                contentScale = ContentScale.Crop,
+            )
+        } else if (p != null) Avatar(p.copy(avatar = avatar), vm.repository, 48)
+        TextButton(
+            {
+                picker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            enabled = !busy,
+        ) {
+            Text("사진 변경")
+        }
+        if (avatar != null || avatarUri != null)
+            TextButton(
+                {
+                    avatar = null
+                    avatarUri = null
+                },
+                enabled = !busy,
+            ) {
+                Text("기본 이미지")
+            }
+    }
     OutlinedTextField(
         name,
-        { name = it.take(40) },
+        { name = it.take(100) },
         Modifier.fillMaxWidth().testTag("profile-name"),
         label = { Text("표시 이름") },
         singleLine = true,
@@ -1066,7 +1271,7 @@ fun ProfileForm(p: Profile?, busy: Boolean, vm: LogViewModel, close: () -> Unit)
     )
     OutlinedTextField(
         handle,
-        { handle = it.take(32) },
+        { handle = it.trimStart('@').take(32) },
         Modifier.fillMaxWidth().padding(top = 10.dp).testTag("profile-handle"),
         label = { Text("사용자 이름") },
         prefix = { Text("@") },
@@ -1076,14 +1281,14 @@ fun ProfileForm(p: Profile?, busy: Boolean, vm: LogViewModel, close: () -> Unit)
     )
     OutlinedTextField(
         bio,
-        { bio = it.take(300) },
+        { bio = it.take(4000) },
         Modifier.fillMaxWidth().testTag("profile-bio"),
         label = { Text("소개") },
         minLines = 3,
         enabled = !busy,
     )
     Button(
-        { vm.saveProfile(p?.id, name, handle, bio, p?.avatar, close) },
+        { vm.saveProfile(p?.id, name, handle, bio, avatar, close, avatarUri, p?.revision) },
         Modifier.fillMaxWidth().padding(top = 17.dp),
         enabled = !busy && name.isNotBlank() && handle.matches(Regex("[a-zA-Z0-9_.가-힣]{1,32}")),
         shape = RoundedCornerShape(11.dp),
@@ -1094,26 +1299,16 @@ fun ProfileForm(p: Profile?, busy: Boolean, vm: LogViewModel, close: () -> Unit)
 
 @Composable
 fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
-    val context = LocalContext.current
     val scroll = rememberScrollState()
     var confirm by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(false) }
+    var camera by rememberSaveable(e.id) { mutableStateOf(false) }
+    var web by remember { mutableStateOf<ServerDraft?>(null) }
+    var webMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val locked = e.submitting || e.pendingPayload != null
-    val picker =
-        rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) {
-            uris ->
-            uris.forEach { uri ->
-                runCatching {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
-                }
-            }
-            vm.addPhotos(uris.map(Uri::toString))
-        }
     fun close() {
-        if (e.changed) confirm = true else vm.closeEditor(true)
+        if (e.changed || e.pendingPayload != null) confirm = true else vm.closeEditor(true)
     }
     Dialog(
         onDismissRequest = { if (!e.submitting) close() },
@@ -1145,13 +1340,14 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
                     Text("취소", color = Sub, fontSize = 13.sp)
                 }
                 Text(
-                    if (e.revision == null) "새 기록" else "기록 수정",
+                    if (e.appendTo != null) "스레드 이어 쓰기"
+                    else if (e.revision == null) "새 기록" else "기록 수정",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 Button(
                     vm::publish,
-                    enabled = e.valid,
+                    enabled = e.canSubmit,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
                     shape = RoundedCornerShape(11.dp),
                     modifier = Modifier.testTag("publish"),
@@ -1176,6 +1372,7 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 5.dp),
                         )
+                        Text("@${p?.handle.orEmpty()} · 나만 보기", color = Sub, fontSize = 12.sp)
                         androidx.compose.foundation.text.BasicTextField(
                             e.text,
                             vm::text,
@@ -1211,24 +1408,13 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
                                                 .clip(RoundedCornerShape(11.dp))
                                                 .background(Soft)
                                         ) {
-                                            if (a.uri != null)
-                                                AsyncImage(
-                                                    ImageRequest.Builder(context)
-                                                        .data(Uri.parse(a.uri))
-                                                        .diskCachePolicy(CachePolicy.DISABLED)
-                                                        .build(),
-                                                    "선택 사진 ${index+1}",
-                                                    Modifier.fillMaxSize(),
-                                                    contentScale = ContentScale.Crop,
-                                                )
-                                            else
-                                                PrivatePhoto(
-                                                    e.profile,
-                                                    a.id,
-                                                    vm.repository,
-                                                    Modifier.fillMaxSize(),
-                                                    ContentScale.Crop,
-                                                )
+                                            AttachmentPreview(
+                                                a,
+                                                e.profile,
+                                                vm.repository,
+                                                Modifier.fillMaxSize(),
+                                                "선택 사진 ${index + 1}",
+                                            )
                                             Text(
                                                 "${index+1}",
                                                 Modifier.align(Alignment.TopStart)
@@ -1306,30 +1492,67 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
                                 }
                             }
                         }
-                        OutlinedButton(
-                            {
-                                picker.launch(
-                                    PickVisualMediaRequest(
-                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                        e.parts.forEachIndexed { index, text ->
+                            OutlinedTextField(
+                                text,
+                                { value ->
+                                    vm.parts(e.parts.toMutableList().apply { set(index, value) })
+                                },
+                                Modifier.fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .testTag("thread-part-$index"),
+                                enabled = !locked,
+                                label = { Text("스레드 글 ${index + 2}") },
+                                minLines = 2,
+                                trailingIcon = {
+                                    IconTap(
+                                        Icons.Outlined.Close,
+                                        "스레드 글 제거",
+                                        {
+                                            vm.parts(
+                                                e.parts.toMutableList().apply { removeAt(index) }
+                                            )
+                                        },
+                                        !locked,
                                     )
-                                )
-                            },
-                            Modifier.padding(top = 10.dp).heightIn(min = 44.dp),
-                            enabled =
-                                !locked && w?.storage == true && e.images.size < (w.maxImages),
-                            shape = RoundedCornerShape(11.dp),
-                            border = BorderStroke(1.dp, Line),
-                        ) {
-                            Glyph(Icons.Outlined.Image, null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("사진 선택", fontSize = 12.sp)
+                                },
+                            )
                         }
-                        Text(
-                            "여러 장 첨부 · 순서 변경 가능",
-                            fontSize = 11.sp,
-                            color = Light,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
+                        if (e.revision == null)
+                            TextButton(
+                                { vm.parts(e.parts + "") },
+                                enabled = !locked && e.parts.size < 19,
+                            ) {
+                                Text("이어서 쓰기")
+                            }
+                        if (e.appendTo == null)
+                            OutlinedButton(
+                                { camera = true },
+                                Modifier.padding(top = 10.dp).heightIn(min = 44.dp),
+                                enabled = !locked && w?.storage == true,
+                                shape = RoundedCornerShape(11.dp),
+                                border = BorderStroke(1.dp, Line),
+                            ) {
+                                Glyph(Icons.Outlined.Image, null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("사진 추가", fontSize = 12.sp)
+                            }
+                        if (e.revision == null && e.appendTo == null && !locked)
+                            TextButton({
+                                scope.launch {
+                                    try {
+                                        val remote = vm.webDraft(e.profile)
+                                        if (remote.empty) webMessage = "웹 임시저장이 없습니다."
+                                        else web = remote
+                                    } catch (ex: Exception) {
+                                        if (ex is kotlinx.coroutines.CancellationException) throw ex
+                                        webMessage = "웹 임시저장을 확인하지 못했습니다."
+                                    }
+                                }
+                            }) {
+                                Text("웹 임시저장 보기")
+                            }
+                        webMessage?.let { Text(it, color = Sub) }
                         if (w?.storage == false)
                             Text(
                                 "현재 사진 저장소를 사용할 수 없습니다. 글만 게시할 수 있어요.",
@@ -1370,7 +1593,7 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
                 Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("내 LOG 기록으로 저장", fontSize = 11.sp, color = Light)
+                Text("나만 보기", fontSize = 11.sp, color = Sub)
                 Text("사진 ${e.images.size}장 / ${w?.maxImages?:20}", fontSize = 11.sp, color = Light)
             }
         }
@@ -1384,21 +1607,59 @@ fun Composer(e: Editor, p: Profile?, w: Workspace?, vm: LogViewModel) {
                         confirm = false
                         vm.closeEditor()
                     }) {
-                        Text("초안 보관")
+                        Text("임시저장")
                     }
                 },
                 dismissButton = {
                     Row {
                         TextButton({ confirm = false }) { Text("계속 작성") }
-                        TextButton({
-                            confirm = false
-                            vm.closeEditor(true)
-                        }) {
-                            Text("초안 삭제")
+                        TextButton(
+                            {
+                                confirm = false
+                                vm.closeEditor(true)
+                            },
+                            enabled = e.pendingPayload == null,
+                        ) {
+                            Text("버리기")
                         }
                     }
                 },
             )
+        if (camera && w != null)
+            CameraPicker(e, vm, w.maxImages, { camera = false }) {
+                vm.makePhotoSelection(it)
+                camera = false
+            }
+        web?.let { remote ->
+            AlertDialog(
+                onDismissRequest = { web = null },
+                title = { Text("웹 임시저장") },
+                text = {
+                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                        Text(
+                            (listOf(remote.text) + remote.parts)
+                                .filter(String::isNotBlank)
+                                .joinToString("\n\n")
+                        )
+                        if (remote.images.isNotEmpty()) Text("사진 ${remote.images.size}장")
+                        if (e.changed)
+                            Text("현재 입력을 보관 중입니다. 빈 작성 화면에서 웹 임시저장을 불러올 수 있습니다.", color = Sub)
+                    }
+                },
+                confirmButton = { TextButton({ web = null }) { Text("닫기") } },
+                dismissButton =
+                    if (!e.changed)
+                        ({
+                            TextButton({
+                                vm.useWebDraft(remote)
+                                web = null
+                            }) {
+                                Text("불러오기")
+                            }
+                        })
+                    else null,
+            )
+        }
         if (reload)
             AlertDialog(
                 onDismissRequest = { reload = false },

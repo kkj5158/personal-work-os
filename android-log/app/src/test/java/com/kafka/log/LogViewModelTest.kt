@@ -147,6 +147,42 @@ class LogViewModelTest {
         }
 
     @Test
+    fun pinnedProfilePersistsAcrossColdStartAndDoesNotChangeServerSelection() =
+        runTest(dispatcher) {
+            val repo = Repo()
+            val store = Store()
+            val vm = LogViewModel(repo, Auth(), store, dispatcher)
+            advanceUntilIdle()
+            vm.startWith(repo.a.id)
+            vm.selectProfile(repo.b)
+            vm.refresh()
+            advanceUntilIdle()
+            assertEquals(repo.b.id, vm.state.value.profile?.id)
+            assertEquals(repo.a.id, repo.active)
+            val next = LogViewModel(repo, Auth(), store, dispatcher)
+            advanceUntilIdle()
+            assertEquals(repo.a.id, next.state.value.profile?.id)
+        }
+
+    @Test
+    fun cameraSelectionsRetainSourceIdentityAndDoNotUploadBeforePublish() =
+        runTest(dispatcher) {
+            val repo = Repo()
+            val vm = LogViewModel(repo, Auth(), Store(), dispatcher)
+            advanceUntilIdle()
+            vm.openEditor()
+            val daily = CameraPhoto(CameraSource.DAILY, "same-id", "2026-12-24", "00:00")
+            val diet = daily.copy(source = CameraSource.DIET, time = "12:00")
+            vm.makePhotoSelection(listOf(Attachment(camera = daily), Attachment(camera = diet)))
+            advanceUntilIdle()
+            val images = vm.state.value.editor!!.images
+            assertEquals(listOf(daily.key, diet.key), images.map { it.camera?.key })
+            assertTrue(images.all { !it.ready && it.phase == "대기" })
+            assertEquals("오전 12:00", cameraTime(daily.time))
+            assertEquals("오후 12:00", cameraTime(diet.time))
+        }
+
+    @Test
     fun lostResponseRetainsImmutableIdAndPayload() =
         runTest(dispatcher) {
             val r = Repo()

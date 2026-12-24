@@ -1,8 +1,8 @@
-# POS LOG Android V1
+# POS LOG Android V2
 
 Native Kotlin / Jetpack Compose single-purpose client for the canonical POS LOG API. No WebView, independent LOG database, public photo store, sample production data or embedded login bypass.
 
-`com.kafka.log` production and `com.kafka.log.dev` DEV use separate app data, encrypted sessions and backend environments. Version 1.0.0 / code 1; Android 10+ (API 29), compile/target 36. Toolchain follows the installed POS Android stack: AGP 8.9.2, Kotlin 2.1.20 and Compose BOM 2025.06.01. Run Gradle with JDK 17, not the newer Studio JBR 25.
+`com.kafka.log` production and `com.kafka.log.dev` DEV use separate app data, encrypted sessions and backend environments. Version 2.0.0 / code 2, Android 10+ (API 29), compile/target 36. The build uses AGP 8.9.2, Kotlin 2.1.20 and Compose BOM 2025.06.01. Run Gradle with JDK 17.
 
 ## Build
 
@@ -18,13 +18,13 @@ The `production` variant is non-debuggable and reuses the existing local persona
 
 ## Data and lifecycle
 
-- Navigation Compose owns exactly feed and search. The central + opens the fullscreen native composer; profile and settings are native sheets.
+- The five destinations are feed, search, compose, saved and profiles. The home tabs show grouped threads, replies and dated media from the selected POS profile.
 - ViewModel/StateFlow separates UI state from `LogRepository`; all shared records and media use `/api/log` with the existing POS auth.
 - Auth refresh is serialized, checks user identity and replays a 401 request once. Redirects are refused. Android Keystore AES-GCM encrypts session and owner/profile/post-scoped local drafts; backup and device transfer are excluded. Logout retains encrypted owner-scoped drafts for the same account, while clearing session and image caches.
-- System Photo Picker supplies scoped URI access. Two bounded workers validate and reserve/upload/complete private images. Client UUID, hash claim, attachment order and edit revision survive retries. Removing/canceling an upload cancels its request and ignores late completion. No private media disk cache is created.
-- Pending/failed uploads cannot publish. An uncertain save freezes its payload for an exact retry. Definitively rejected validation/conflict responses permit correction; revision conflicts offer explicit copy/latest-record recovery, without automatic overwrite.
-- Feed uses server `chronological=true` with bounded pagination. Existing Web defaults retain pinned-first ordering. Search and profile requests cancel/ignore obsolete results. Pull refresh and foreground resume load changes from Web.
-- Local drafts store text and URI/media IDs only. The backend remains the sole authoritative LOG store, including reference-aware orphan cleanup.
+- The start profile and last-used profile are kept in the existing vault per account. Profile details and revision-checked order use the shared POS API.
+- Daily and DIET camera thumbnails are fetched as needed and use a bounded memory cache. The system Photo Picker supplies scoped URI access for device images. Publish reads selected originals, then validates, reserves, uploads and completes them. The client UUID, attachment order and frozen payload survive retries.
+- Device drafts retain legacy keys, with additional keys for append targets and replies. Mobile thread publishing uses the same POS timeline and leaves the web draft revision and contents intact.
+- Feed and long threads paginate independently. Search, profile requests and photo views cancel or ignore obsolete results. Pull refresh and foreground resume load server changes.
 
 ## Verification
 

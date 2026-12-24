@@ -35,10 +35,14 @@ interface PrivateStore {
     fun write(name: String, value: JSONObject?)
 
     fun clear()
+
+    fun names(prefix: String): Set<String> = emptySet()
 }
 
 class Vault(context: Context) : PrivateStore {
     private val prefs = context.getSharedPreferences("log_private", Context.MODE_PRIVATE)
+
+    override fun names(prefix: String) = prefs.all.keys.filter { it.startsWith(prefix) }.toSet()
 
     private fun key(): SecretKey =
         (KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey("pos.log.v1", null)
@@ -152,7 +156,12 @@ class Http(
                 .build()
         return execute(request).use { response ->
             val raw = withContext(Dispatchers.IO) { response.body?.string().orEmpty() }
-            val data = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+            val data =
+                runCatching {
+                        if (raw.trimStart().startsWith("[")) obj("items" to org.json.JSONArray(raw))
+                        else JSONObject(raw)
+                    }
+                    .getOrDefault(JSONObject())
             if (!response.isSuccessful)
                 throw ApiFailure(
                     response.code,
@@ -164,6 +173,40 @@ class Http(
             data
         }
     }
+
+    suspend fun imageBytes(request: Request, maxBytes: Long): Pair<ByteArray, String> =
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (continuation.isActive) continuation.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val result =
+                                response.use {
+                                    if (!it.isSuccessful)
+                                        throw ApiFailure(it.code, "사진 요청에 실패했습니다. (${it.code})")
+                                    val body = it.body
+                                    val mime =
+                                        body
+                                            ?.contentType()
+                                            ?.let { type -> "${type.type}/${type.subtype}" }
+                                            .orEmpty()
+                                    (body?.byteStream()?.readLimited(maxBytes) ?: byteArrayOf()) to
+                                        mime
+                                }
+                            continuation.resume(result)
+                        } catch (ex: Exception) {
+                            if (continuation.isActive) continuation.resumeWithException(ex)
+                        }
+                    }
+                }
+            )
+        }
 }
 
 interface Session {
@@ -183,58 +226,60 @@ class PosAuth(private val vault: Vault, private val http: Http) : AuthSession {
     override val owner
         get() = vault.read("session")?.optJSONObject("user")?.optional("id")
 
-    override suspend fun signIn(email: String, password: String) {
-        check(BuildConfig.PUBLISHABLE_KEY.isNotBlank()) { "POS 로그인 구성이 없습니다." }
-        val session =
-            http.json(
-                BuildConfig.AUTH_URL + "/auth/v1/token?grant_type=password",
-                "POST",
-                obj("email" to email.trim(), "password" to password),
-                mapOf("apikey" to BuildConfig.PUBLISHABLE_KEY),
-            )
-        require(
-            session.optJSONObject("user")?.optional("id") != null && session.has("refresh_token")
-        )
-        if (owner != session.getJSONObject("user").getString("id")) vault.write("session", null)
-        vault.write("session", session)
-    }
-
-    override suspend fun token(force: Boolean): String =
+    override suspend fun signIn(email: String, password: String) =
         mutex.withLock {
-            val old = vault.read("session") ?: throw ApiFailure(401, "POS에 로그인해주세요.")
-            if (!force && old.optLong("expires_at") > System.currentTimeMillis() / 1000 + 60)
-                return@withLock old.getString("access_token")
-            val next =
+            check(BuildConfig.PUBLISHABLE_KEY.isNotBlank()) { "POS 로그인 구성이 없습니다." }
+            val session =
                 http.json(
-                    BuildConfig.AUTH_URL + "/auth/v1/token?grant_type=refresh_token",
+                    BuildConfig.AUTH_URL + "/auth/v1/token?grant_type=password",
                     "POST",
-                    obj("refresh_token" to old.getString("refresh_token")),
+                    obj("email" to email.trim(), "password" to password),
                     mapOf("apikey" to BuildConfig.PUBLISHABLE_KEY),
                 )
-            if (
-                next.getJSONObject("user").getString("id") !=
-                    old.getJSONObject("user").getString("id")
+            require(
+                session.optJSONObject("user")?.optional("id") != null &&
+                    session.has("refresh_token")
             )
-                throw ApiFailure(401, "로그인 계정을 확인해주세요.")
-            vault.write("session", next)
-            next.getString("access_token")
+            if (owner != session.getJSONObject("user").getString("id")) vault.write("session", null)
+            vault.write("session", session)
         }
 
-    override suspend fun signOut() {
-        try {
+    override suspend fun token(force: Boolean): String = mutex.withLock { currentToken(force) }
+
+    private suspend fun currentToken(force: Boolean): String {
+        val old = vault.read("session") ?: throw ApiFailure(401, "POS에 로그인해주세요.")
+        if (!force && old.optLong("expires_at") > System.currentTimeMillis() / 1000 + 60)
+            return old.getString("access_token")
+        val next =
             http.json(
-                BuildConfig.AUTH_URL + "/auth/v1/logout?scope=local",
+                BuildConfig.AUTH_URL + "/auth/v1/token?grant_type=refresh_token",
                 "POST",
-                headers =
-                    mapOf(
-                        "apikey" to BuildConfig.PUBLISHABLE_KEY,
-                        "Authorization" to "Bearer ${token()}",
-                    ),
+                obj("refresh_token" to old.getString("refresh_token")),
+                mapOf("apikey" to BuildConfig.PUBLISHABLE_KEY),
             )
-        } finally {
-            vault.write("session", null)
-        }
+        if (next.getJSONObject("user").getString("id") != old.getJSONObject("user").getString("id"))
+            throw ApiFailure(401, "로그인 계정을 확인해주세요.")
+        vault.write("session", next)
+        return next.getString("access_token")
     }
+
+    override suspend fun signOut() =
+        mutex.withLock {
+            try {
+                http.json(
+                    BuildConfig.AUTH_URL + "/auth/v1/logout?scope=local",
+                    "POST",
+                    headers =
+                        mapOf(
+                            "apikey" to BuildConfig.PUBLISHABLE_KEY,
+                            "Authorization" to "Bearer ${currentToken(false)}",
+                        ),
+                )
+            } finally {
+                vault.write("session", null)
+            }
+            Unit
+        }
 }
 
 class LogApi(
@@ -251,6 +296,17 @@ class LogApi(
         method: String = "GET",
         body: JSONObject? = null,
         owner: String = session.owner ?: throw ApiFailure(401, "POS에 로그인해주세요."),
+    ): JSONObject = request(base + "/api/log" + path, method, body, owner)
+
+    suspend fun cameraList(photo: CameraSource, older: String?, owner: String): JSONObject =
+        request(photo.url(base, older = older), "GET", null, owner, photo == CameraSource.DAILY)
+
+    private suspend fun request(
+        url: String,
+        method: String,
+        body: JSONObject?,
+        owner: String,
+        daily: Boolean = false,
     ): JSONObject {
         guard(owner)
         suspend fun run(force: Boolean): JSONObject {
@@ -258,10 +314,11 @@ class LogApi(
             guard(owner)
             return http
                 .json(
-                    base + "/api/log" + path,
+                    url,
                     method,
                     body,
-                    mapOf("Authorization" to "Bearer $token"),
+                    mapOf("Authorization" to "Bearer $token") +
+                        if (daily) mapOf("X-Log-Owner" to owner) else emptyMap(),
                 )
                 .also { guard(owner) }
         }
@@ -276,27 +333,38 @@ class LogApi(
         path: String,
         bytes: ByteArray? = null,
         owner: String = session.owner ?: throw ApiFailure(401, "POS에 로그인해주세요."),
-    ): ByteArray {
-        suspend fun run(force: Boolean): ByteArray {
+    ): ByteArray = readBytes(base + "/api/log" + path, owner, bytes).first
+
+    suspend fun cameraBytes(photo: CameraPhoto, thumb: Boolean, owner: String, maxBytes: Long) =
+        readBytes(
+            photo.source.url(base, photo.id, thumb),
+            owner,
+            daily = photo.source == CameraSource.DAILY,
+            maxBytes = maxBytes,
+        )
+
+    private suspend fun readBytes(
+        url: String,
+        owner: String,
+        bytes: ByteArray? = null,
+        daily: Boolean = false,
+        maxBytes: Long = Long.MAX_VALUE,
+    ): Pair<ByteArray, String> {
+        suspend fun run(force: Boolean): Pair<ByteArray, String> {
             guard(owner)
             val token = session.token(force)
             guard(owner)
             val request =
                 Request.Builder()
-                    .url(base + "/api/log" + path)
+                    .url(url)
                     .header("Authorization", "Bearer $token")
                     .apply {
+                        if (daily) header("X-Log-Owner", owner)
                         if (bytes != null)
                             put(bytes.toRequestBody("application/octet-stream".toMediaType()))
                     }
                     .build()
-            return http.execute(request).use { response ->
-                if (!response.isSuccessful)
-                    throw ApiFailure(response.code, "사진 요청에 실패했습니다. (${response.code})")
-                val result = withContext(Dispatchers.IO) { response.body?.bytes() ?: byteArrayOf() }
-                guard(owner)
-                result
-            }
+            return http.imageBytes(request, maxBytes).also { guard(owner) }
         }
         return try {
             run(false)

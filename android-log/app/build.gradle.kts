@@ -14,11 +14,12 @@ android {
         applicationId = "com.kafka.log"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommit\"")
         buildConfigField("String", "API_URL", "\"https://workflow-api-development-development.up.railway.app\"")
+        buildConfigField("String", "WEB_URL", "\"https://workflow-web-development-development.up.railway.app\"")
         buildConfigField("String", "AUTH_URL", "\"https://pos-auth-dev-development.up.railway.app\"")
         buildConfigField("String", "PUBLISHABLE_KEY", "\"${setting("log.devPublishableKey")}\"")
     }
@@ -31,6 +32,7 @@ android {
             isMinifyEnabled = false
             resValue("string", "app_name", "LOG")
             buildConfigField("String", "API_URL", "\"https://personal-work-os-prod-production.up.railway.app\"")
+            buildConfigField("String", "WEB_URL", "\"https://kafka-sys.life\"")
             buildConfigField("String", "AUTH_URL", "\"https://pos-auth-prod-production.up.railway.app\"")
             buildConfigField("String", "PUBLISHABLE_KEY", "\"${setting("log.prodPublishableKey")}\"")
         }

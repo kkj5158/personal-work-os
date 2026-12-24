@@ -83,7 +83,7 @@ class HostedUiTest {
         ui.onNodeWithContentDescription("LOG 설정").performClick()
         waitText("프로필 관리")
         ui.onNodeWithText("프로필 관리").performClick()
-        waitText("프로필 전환")
+        waitText("순서 변경")
         shot("04-profile-picker")
         ui.onNodeWithText("LOG Second QA").performClick()
         waitText("첫 기록을 남겨보세요")
@@ -139,6 +139,33 @@ class HostedUiTest {
         ui.onNodeWithText("프로필 관리").performClick()
         ui.onNodeWithText("LOG Android QA").performClick()
         waitText("스레드")
+    }
+
+    @Test
+    fun threadPublishAppendAndCameraPickerCancel() {
+        signIn()
+        ui.onNodeWithTag("compose").performClick()
+        waitText("새 기록")
+        ui.onNodeWithTag("compose-text").performTextInput("LOG V2 Android thread")
+        ui.onNodeWithText("이어서 쓰기").performScrollTo().performClick()
+        ui.onNodeWithTag("thread-part-0")
+            .performScrollTo()
+            .performTextInput("LOG V2 Android second part")
+        ui.onNodeWithText("사진 추가").performScrollTo().performClick()
+        ui.onNodeWithTag("camera-picker").assertIsDisplayed()
+        ui.onNodeWithText("다이어트").performClick()
+        ui.onNodeWithContentDescription("사진 선택 취소").performClick()
+        ui.onNodeWithTag("thread-part-0").assertTextContains("LOG V2 Android second part")
+        ui.onNodeWithTag("publish").performClick()
+        ui.waitUntil(90000) { ui.onAllNodesWithTag("composer").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("feed-list").performScrollToNode(hasText("LOG V2 Android thread"))
+        ui.onAllNodesWithContentDescription("게시물 메뉴").onFirst().performClick()
+        ui.onNodeWithText("이어 쓰기").performClick()
+        waitText("스레드 이어 쓰기")
+        ui.onNodeWithTag("compose-text").performTextInput("LOG V2 Android appended part")
+        ui.onNodeWithTag("publish").performClick()
+        ui.waitUntil(90000) { ui.onAllNodesWithTag("composer").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("feed-list").performScrollToNode(hasText("LOG V2 Android appended part"))
     }
 
     @Test

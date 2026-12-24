@@ -7,7 +7,9 @@ import android.util.LruCache
 import java.net.URLEncoder
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -23,6 +25,27 @@ interface LogRepository {
     ): Feed
 
     suspend fun activate(profile: String)
+
+    suspend fun timeline(profile: String, tab: FeedTab, offset: Int = 0): Feed =
+        feed(profile, media = tab == FeedTab.MEDIA, offset = offset)
+
+    suspend fun group(profile: String, root: String, offset: Int): Pair<List<Post>, Int?> =
+        unsupported()
+
+    suspend fun order(ids: List<String>, revision: Int): Workspace = unsupported()
+
+    suspend fun removeProfile(profile: Profile): Workspace = unsupported()
+
+    suspend fun flag(profile: String, post: Post, action: String, value: Boolean): Post =
+        unsupported()
+
+    suspend fun draft(profile: String): ServerDraft = unsupported()
+
+    suspend fun append(profile: String, root: String, payload: JSONObject): Unit = unsupported()
+
+    suspend fun camera(source: CameraSource, older: String? = null): CameraPage = unsupported()
+
+    suspend fun thumbnail(photo: CameraPhoto): ByteArray = unsupported()
 
     suspend fun profile(
         id: String,
@@ -62,6 +85,8 @@ interface LogRepository {
     fun clearImages()
 }
 
+private fun unsupported(): Nothing = error("이 기능을 사용할 수 없습니다.")
+
 class ServerRepository(
     private val context: Context,
     private val api: LogApi,
@@ -69,6 +94,7 @@ class ServerRepository(
 ) : LogRepository {
     private val uploads = Semaphore(2)
     private val downloads = Semaphore(2)
+    private val imageLocks = List(32) { Mutex() }
     private val cache =
         object : LruCache<String, ByteArray>(24 * 1024 * 1024) {
             override fun sizeOf(key: String, value: ByteArray) = value.size
@@ -91,6 +117,80 @@ class ServerRepository(
                     "/posts?chronological=true&limit=30&offset=$offset&filter=${if(media) "media" else "threads"}&q=${URLEncoder.encode(query,"UTF-8")}"
             )
         )
+
+    override suspend fun timeline(profile: String, tab: FeedTab, offset: Int): Feed {
+        val suffix =
+            when (tab) {
+                FeedTab.REPLIES -> "/reply-feed?limit=30&offset=$offset"
+                FeedTab.THREADS -> "/posts?grouped=true&limit=30&offset=$offset"
+                else -> "/posts?filter=${tab.name.lowercase()}&limit=30&offset=$offset"
+            }
+        return Feed.parse(api.call(path(profile) + suffix))
+    }
+
+    override suspend fun group(profile: String, root: String, offset: Int): Pair<List<Post>, Int?> {
+        val group = api.call(path(profile) + "/posts/$root/group?offset=$offset")
+        return group.getJSONArray("parts").mapObjects { Post.parse(it).copy(rootId = root) } to
+            (if (group.isNull("nextOffset")) null else group.getInt("nextOffset"))
+    }
+
+    override suspend fun order(ids: List<String>, revision: Int) =
+        Workspace.parse(
+            api.call(
+                "/profiles/order",
+                "PUT",
+                obj("orderedProfileIds" to ids, "revision" to revision),
+            )
+        )
+
+    override suspend fun removeProfile(profile: Profile) =
+        Workspace.parse(
+            api.call(
+                path(profile.id) + "/delete",
+                "POST",
+                obj("revision" to profile.revision, "confirm" to true),
+            )
+        )
+
+    override suspend fun flag(profile: String, post: Post, action: String, value: Boolean) =
+        Post.parse(
+            api.call(
+                path(profile) + "/posts/${post.id}",
+                "PATCH",
+                obj("revision" to post.revision, "action" to action, "value" to value),
+            )
+        )
+
+    override suspend fun draft(profile: String) =
+        ServerDraft.parse(api.call(path(profile) + "/draft"))
+
+    override suspend fun append(profile: String, root: String, payload: JSONObject) {
+        api.call(path(profile) + "/posts/$root/thread", "POST", payload)
+    }
+
+    override suspend fun camera(source: CameraSource, older: String?): CameraPage {
+        val owner = session.owner ?: throw ApiFailure(401, "로그인이 필요합니다.")
+        val page = api.cameraList(source, older, owner)
+        val items = page.getJSONArray("items")
+        val photos =
+            when (source) {
+                CameraSource.DAILY -> items.mapObjects(CameraPhoto::parse)
+                CameraSource.DIET -> items.mapObjects(CameraPhoto::diet).filterNotNull()
+            }
+        return CameraPage(
+            photos.sortedWith(
+                compareByDescending<CameraPhoto> { it.date }.thenByDescending { it.time }
+            ),
+            page.optional("older"),
+        )
+    }
+
+    override suspend fun thumbnail(photo: CameraPhoto): ByteArray {
+        val owner = session.owner ?: throw ApiFailure(401, "로그인이 필요합니다.")
+        return cachedImage(owner, "$owner/camera/${photo.key}") {
+            api.cameraBytes(photo, true, owner, 2L * 1024 * 1024).first
+        }
+    }
 
     override suspend fun profile(
         id: String,
@@ -165,16 +265,21 @@ class ServerRepository(
     override suspend fun image(profile: String, id: String): ByteArray {
         val owner = session.owner ?: throw ApiFailure(401, "로그인이 필요합니다.")
         val key = "$owner/$profile/$id"
-        cache.get(key)?.let {
-            return it
-        }
-        return downloads.withPermit {
+        return cachedImage(owner, key) { api.binary(path(profile) + "/images/$id", owner = owner) }
+    }
+
+    private suspend fun cachedImage(
+        owner: String,
+        key: String,
+        fetch: suspend () -> ByteArray,
+    ): ByteArray =
+        imageLocks[(key.hashCode() and Int.MAX_VALUE) % imageLocks.size].withLock {
+            check(session.owner == owner)
             cache.get(key)
-                ?: api.binary(path(profile) + "/images/$id", owner = owner).also {
-                    cache.put(key, it)
+                ?: downloads.withPermit {
+                    fetch().also { if (session.owner == owner) cache.put(key, it) }
                 }
         }
-    }
 
     override suspend fun upload(
         profile: String,
@@ -186,29 +291,20 @@ class ServerRepository(
             val owner = session.owner ?: throw ApiFailure(401, "로그인이 필요합니다.")
             phase("검사 중")
             val (bytes, mime) =
-                withContext(Dispatchers.IO) {
-                    val uri = Uri.parse(requireNotNull(attachment.uri))
-                    val type = context.contentResolver.getType(uri) ?: ""
-                    require(type in setOf("image/png", "image/jpeg", "image/webp")) {
-                        "PNG, JPEG, WebP 사진을 선택해주세요. HEIC는 변환 후 첨부해주세요."
+                attachment.camera?.let { api.cameraBytes(it, false, owner, maxBytes) }
+                    ?: withContext(Dispatchers.IO) {
+                        val uri = Uri.parse(requireNotNull(attachment.uri))
+                        val type = context.contentResolver.getType(uri) ?: ""
+                        require(type in setOf("image/png", "image/jpeg", "image/webp")) {
+                            "PNG, JPEG, WebP 사진을 선택해주세요. HEIC는 변환 후 첨부해주세요."
+                        }
+                        val data =
+                            context.contentResolver.openInputStream(uri)?.use {
+                                it.readLimited(maxBytes)
+                            } ?: error("사진을 읽지 못했습니다. 다시 선택해주세요.")
+                        data to type
                     }
-                    val data =
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            val out = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            while (true) {
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                require(out.size().toLong() + n <= maxBytes) {
-                                    "사진 한 장은 ${maxBytes/1024/1024}MB 이하만 첨부할 수 있습니다."
-                                }
-                                out.write(buffer, 0, n)
-                            }
-                            out.toByteArray()
-                        } ?: error("사진을 읽지 못했습니다. 다시 선택해주세요.")
-                    validateImage(data, type, maxBytes)
-                    data to type
-                }
+            withContext(Dispatchers.Default) { validateImage(bytes, mime, maxBytes) }
             val claim =
                 obj(
                     "id" to attachment.id,

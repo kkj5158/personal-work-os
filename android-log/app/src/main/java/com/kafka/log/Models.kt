@@ -54,6 +54,10 @@ data class Post(
     val createdAt: Long,
     val revision: Int,
     val replyCount: Int,
+    val liked: Boolean = false,
+    val saved: Boolean = false,
+    val archived: Boolean = false,
+    val rootId: String? = null,
 ) {
     companion object {
         fun parse(j: JSONObject) =
@@ -64,6 +68,10 @@ data class Post(
                 j.getLong("createdAt"),
                 j.getInt("revision"),
                 j.optInt("replyCount"),
+                j.optBoolean("liked"),
+                j.optBoolean("saved"),
+                j.optBoolean("archived"),
+                j.optional("rootId") ?: j.optional("threadRootId"),
             )
     }
 }
@@ -93,6 +101,7 @@ data class Workspace(
     val maxImages: Int,
     val maxBytes: Long,
     val storage: Boolean,
+    val orderRevision: Int = 0,
 ) {
     companion object {
         fun parse(j: JSONObject) =
@@ -103,18 +112,76 @@ data class Workspace(
                 j.optInt("maxImagesPerPost", 20).coerceIn(1, 100),
                 j.optLong("maxImageBytes", 18L * 1024 * 1024),
                 j.optBoolean("storageEnabled"),
+                j.optInt("profileOrderRevision"),
             )
     }
 }
 
-data class Feed(val posts: List<Post>, val next: Int?, val total: Int, val stats: Stats) {
+data class Feed(
+    val posts: List<Post>,
+    val next: Int?,
+    val total: Int,
+    val stats: Stats,
+    val replyEntries: List<ReplyEntry> = emptyList(),
+    val groupOffsets: Map<String, Int> = emptyMap(),
+) {
     companion object {
         fun parse(j: JSONObject) =
             Feed(
-                j.getJSONArray("posts").mapObjects(Post::parse),
+                j.optJSONArray("groups")
+                    ?.mapObjects { group ->
+                        group.getJSONArray("parts").mapObjects {
+                            Post.parse(it).copy(rootId = group.getString("rootId"))
+                        }
+                    }
+                    ?.flatten() ?: j.getJSONArray("posts").mapObjects(Post::parse),
                 if (j.isNull("nextOffset")) null else j.getInt("nextOffset"),
                 j.getInt("total"),
                 Stats.parse(j.getJSONObject("stats")),
+                j.optJSONArray("replyEntries")?.mapObjects(ReplyEntry::parse).orEmpty(),
+                j.optJSONArray("groups")
+                    ?.mapObjects { group ->
+                        group.getString("rootId") to
+                            (if (group.isNull("nextOffset")) null else group.getInt("nextOffset"))
+                    }
+                    ?.mapNotNull { (id, offset) -> offset?.let { id to it } }
+                    ?.toMap()
+                    .orEmpty(),
+            )
+    }
+}
+
+data class ReplyEntry(val post: Post, val reply: Reply) {
+    companion object {
+        fun parse(j: JSONObject) =
+            ReplyEntry(Post.parse(j.getJSONObject("post")), Reply.parse(j.getJSONObject("reply")))
+    }
+}
+
+enum class FeedTab {
+    THREADS,
+    REPLIES,
+    MEDIA,
+    SAVED,
+    ARCHIVE,
+}
+
+data class ServerDraft(
+    val text: String,
+    val images: List<String>,
+    val parts: List<String>,
+    val revision: Int,
+) {
+    val empty
+        get() = text.isBlank() && images.isEmpty() && parts.all(String::isBlank)
+
+    companion object {
+        fun parse(j: JSONObject) =
+            ServerDraft(
+                j.optString("text"),
+                j.optJSONArray("images")?.strings().orEmpty(),
+                j.optJSONArray("parts")?.strings().orEmpty(),
+                j.getInt("revision"),
             )
     }
 }
@@ -125,8 +192,9 @@ data class Attachment(
     val ready: Boolean = false,
     val phase: String = if (ready) "완료" else "대기",
     val error: String? = null,
+    val camera: CameraPhoto? = null,
 ) {
-    fun json() = obj("id" to id, "uri" to uri, "ready" to ready)
+    fun json() = obj("id" to id, "uri" to uri, "ready" to ready, "camera" to camera?.json())
 
     companion object {
         fun parse(j: JSONObject) =
@@ -135,6 +203,7 @@ data class Attachment(
                 j.optional("uri"),
                 j.optBoolean("ready"),
                 if (j.optBoolean("ready")) "완료" else "대기",
+                camera = j.optJSONObject("camera")?.let(CameraPhoto::parse),
             )
     }
 }
@@ -150,15 +219,20 @@ data class Editor(
     val submitting: Boolean = false,
     val pendingPayload: String? = null,
     val conflict: Boolean = false,
+    val parts: List<String> = emptyList(),
+    val appendTo: String? = null,
 ) {
     val changed
-        get() = text != originalText || images.map { it.id } != originalImages
+        get() = text != originalText || images.map { it.id } != originalImages || parts.isNotEmpty()
 
     val valid
+        get() = canSubmit && images.all(Attachment::ready)
+
+    val canSubmit
         get() =
             text.length <= 50000 &&
-                (text.isNotBlank() || images.isNotEmpty()) &&
-                images.all { it.ready } &&
+                (text.isNotBlank() || (appendTo == null && images.isNotEmpty())) &&
+                parts.all { it.isNotBlank() && it.length <= 50000 } &&
                 !submitting
 
     fun json() =
@@ -172,6 +246,8 @@ data class Editor(
             "originalImages" to originalImages,
             "pendingPayload" to pendingPayload,
             "conflict" to conflict,
+            "parts" to parts,
+            "appendTo" to appendTo,
         )
 
     companion object {
@@ -186,6 +262,8 @@ data class Editor(
                 j.optJSONArray("originalImages")?.strings().orEmpty(),
                 pendingPayload = j.optional("pendingPayload"),
                 conflict = j.optBoolean("conflict"),
+                parts = j.optJSONArray("parts")?.strings().orEmpty(),
+                appendTo = j.optional("appendTo"),
             )
     }
 }
