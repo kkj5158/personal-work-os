@@ -24,6 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AttentionBridgeIsolationTest {
     @RestController static class Receipt { @PostMapping("/api/money/notifications") public String receive(){return new ProdCurrentUserProvider().getCurrentUserId().toString();} }
     @Autowired MockMvc mvc;@MockitoBean AttentionCredentials attention;@MockitoBean MoneyBridgeService money;@MockitoBean JwtDecoder decoder;
+    @MockitoBean com.kafka.backend.money.MoneyBridgeRenewal renewal;
     @Test void existingMoneyBridgeRemainsNarrowAndAttentionDoesNotCaptureItsPrefix()throws Exception{
         UUID owner=UUID.randomUUID();String token="mb1_"+"a".repeat(43);
         when(money.authenticate(token)).thenReturn(new BridgeAuthentication(owner,UUID.randomUUID(),UUID.randomUUID()));

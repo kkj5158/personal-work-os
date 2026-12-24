@@ -24,6 +24,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 class MoneyBridgeSecurityTest {
     @Autowired MockMvc mvc;
     @MockitoBean MoneyBridgeService bridge;
+    @MockitoBean MoneyBridgeRenewal renewal;
     @MockitoBean MoneyService money;
     @MockitoBean MoneyProductService product;
     @MockitoBean MoneyMobileCommandService mobile;
@@ -47,6 +48,19 @@ class MoneyBridgeSecurityTest {
         when(bridge.authenticate(token)).thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         mvc.perform(post("/api/money/notifications").header("Authorization","Bearer "+token).contentType("application/json").content("{}"))
             .andExpect(status().isUnauthorized());verifyNoInteractions(money);
+    }
+    @Test void onlyTheSignedDeviceRequestCanUseRenewalWithoutAnOwnerSession() throws Exception {
+        accepted();
+        when(renewal.renew(any())).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
+        mvc.perform(post("/api/money/bridge/renew").contentType("application/json").content("{}"))
+            .andExpect(status().isForbidden());
+        mvc.perform(get("/api/money/bridge/renew")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/money/bridge/bind-renewal").contentType("application/json").content("{}"))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/money/bridge/bind-renewal").header("Authorization", "Bearer "+token)
+            .contentType("application/json").content("{}")).andExpect(status().isForbidden());
+        verify(renewal).renew(any());
+        verify(renewal, never()).bind(any());
     }
     @Test void mobileTransportUsesNormalJwtOwnerAndIgnoresUserQuery() throws Exception {
         UUID owner=UUID.randomUUID(),request=UUID.randomUUID();

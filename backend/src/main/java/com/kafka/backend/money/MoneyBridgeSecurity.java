@@ -20,12 +20,13 @@ public class MoneyBridgeSecurity {
     static boolean bridgeHeader(HttpServletRequest r){String h=r.getHeader("Authorization");return h!=null&&h.startsWith("Bearer mb1_");}
     static boolean path(HttpServletRequest r,String path){return (r.getContextPath()+path).equals(r.getRequestURI());}
     static boolean exchange(HttpServletRequest r){return path(r,"/api/money/bridge/exchange");}
+    static boolean renew(HttpServletRequest r){return path(r,"/api/money/bridge/renew");}
     @Bean @Order(1)
     public SecurityFilterChain bridgeChain(HttpSecurity http,MoneyBridgeService service)throws Exception{
-        http.securityMatcher(r->exchange(r)||bridgeHeader(r))
+        http.securityMatcher(r->exchange(r)||renew(r)||bridgeHeader(r))
             .csrf(c->c.disable()).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .requestCache(c->c.disable())
-            .authorizeHttpRequests(a->a.requestMatchers(r->exchange(r)&&"POST".equals(r.getMethod())).permitAll()
+            .authorizeHttpRequests(a->a.requestMatchers(r->(exchange(r)||renew(r))&&"POST".equals(r.getMethod())).permitAll()
                 .requestMatchers(r->path(r,"/api/money/notifications")&&"POST".equals(r.getMethod())).authenticated()
                 .anyRequest().denyAll())
             // Do not sendError: a container /error dispatch would lose this
