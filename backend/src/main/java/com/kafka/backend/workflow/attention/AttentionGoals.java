@@ -131,6 +131,7 @@ final class AttentionGoals {
             insert into attention_goal_events(user_id,item_id,origin,event_id,stream,version,occurred_at,payload,fingerprint)
             values(?,?,?,?,?,?,?,?::jsonb,?)
             """,user,item,origin,eventId,stream,version,Timestamp.from(time),json.writeValueAsString(e),hash);
+        queue.enqueueChange(user,origin,eventId);
         db.update("update attention_items set updated_at=clock_timestamp() where user_id=? and id=?",user,item);
         queue.bumpForOwner(user);
     }

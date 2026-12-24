@@ -300,6 +300,11 @@ public class AttentionService {
             user,origin).stream().findFirst().orElse(null);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AttentionKafkaDelivery kafkaDelivery;
+    void enqueueChange(UUID user,String origin,UUID eventId){
+        if(kafkaDelivery!=null)kafkaDelivery.append(user,origin,eventId);
+    }
     AttentionGoals goals(){return new AttentionGoals(this,db,json);}
     public Mutation linkGoal(UUID item,AttentionGoals.Rebind input){
         requireOwnerSession();

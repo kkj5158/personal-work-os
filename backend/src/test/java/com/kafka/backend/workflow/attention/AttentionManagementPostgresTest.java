@@ -756,4 +756,41 @@ class AttentionManagementPostgresTest {
     n++;
   }
  }
+
+ @Test void kafkaReceiptIsAtomicLeasedAndReplaySafe() throws Exception {
+  db.execute(Files.readString(Path.of("src/main/resources/db/migration/R__wq_kafka_delivery.sql")));
+  var channel=new AttentionKafkaDelivery(db,"unused","test","test");
+  var item=create("owned test").id();
+  var event=UUID.randomUUID();
+  var tx=new org.springframework.transaction.support.TransactionTemplate(
+    new DataSourceTransactionManager(db.getDataSource()));
+  Runnable record=()->{
+   db.update("""
+    insert into attention_goal_events(user_id,item_id,origin,event_id,fingerprint,stream,version,occurred_at,payload)
+    values(?,?,'USER',?,repeat('a',64),'test',0,now(),'{}'::jsonb)
+    """,owner,item,event);
+   channel.append(owner,"USER",event);
+  };
+  tx.executeWithoutResult(status->{record.run();status.setRollbackOnly();});
+  assertThat(channel.claim()).isEmpty();
+  tx.executeWithoutResult(status->record.run());
+  var claimed=channel.claim();
+  assertThat(claimed).hasSize(1);
+  var first=claimed.getFirst();
+  assertThat(channel.claim()).isEmpty();
+  String value="v1:"+first.id();
+  channel.receive(UUID.randomUUID().toString(),value);
+  db.update("update attention_kafka_delivery set next_attempt=now() where delivery_id=?",first.id());
+  assertThat(channel.claim().getFirst().attempts()).isEqualTo(2);
+  channel.receive(item.toString(),value);
+  var check="select consumed_at from attention_kafka_delivery where delivery_id=?";
+  var receipt=db.queryForObject(check,Timestamp.class,first.id());
+  assertThat(receipt).isNotNull();
+  channel.receive(item.toString(),value);
+  assertThat(db.queryForObject(check,Timestamp.class,first.id())).isEqualTo(receipt);
+  db.update("delete from attention_goal_events where user_id=? and event_id=?",owner,event);
+  channel.receive(item.toString(),value);
+  assertThat(db.queryForObject("select count(*) from attention_kafka_delivery",Integer.class)).isZero();
+  channel.shutdown();
+ }
 }
