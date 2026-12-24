@@ -15,7 +15,7 @@ import java.io.IOException;
 
 /** Narrow chain: device tokens cannot read money data or use any other POS API. Web JWT chain unchanged. */
 @Configuration
-@Profile({"dev","prod"})
+@Profile({"dev","hosted-dev","prod"})
 public class MoneyBridgeSecurity {
     static boolean bridgeHeader(HttpServletRequest r){String h=r.getHeader("Authorization");return h!=null&&h.startsWith("Bearer mb1_");}
     static boolean path(HttpServletRequest r,String path){return (r.getContextPath()+path).equals(r.getRequestURI());}
