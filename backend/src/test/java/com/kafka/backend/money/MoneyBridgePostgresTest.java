@@ -8,6 +8,10 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.server.ResponseStatusException;
 import java.util.*;
+import java.time.*;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
 import static org.assertj.core.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="DEV_DB_URL",matches=".+")
@@ -40,4 +44,46 @@ class MoneyBridgePostgresTest {
         body.put("deviceId",auth.installId().toString());body.put("sourcePackage","com.example.unlisted");assertThatThrownBy(()->money.ingest(body)).isInstanceOf(InvalidRequestException.class);
         b.revoke(auth.deviceId());assertThatThrownBy(()->b.authenticate(c.token())).isInstanceOf(ResponseStatusException.class);
     });}
+
+    @Test void deviceKeyRenewsForNinetySixDaysAndReplaysOnlyTheLastRequest() throws Exception {
+        var keys = KeyPairGenerator.getInstance("EC");
+        keys.initialize(new ECGenParameterSpec("secp256r1"));
+        var key = keys.generateKeyPair();
+        var base64 = Base64.getUrlEncoder().withoutPadding();
+        rollback((bridge, db) -> {
+            UUID install = UUID.randomUUID();
+            var legacy = bridge.exchange(bridge.enroll().code(), install);
+            var start = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+            var bind = new MoneyBridgeRenewal.Bind(install, legacy.token(), base64.encodeToString(key.getPublic().getEncoded()));
+            var stranger = new MoneyBridgeRenewal(db, UUID::randomUUID, Clock.fixed(start, ZoneOffset.UTC));
+            assertThatThrownBy(() -> stranger.bind(bind)).isInstanceOf(ResponseStatusException.class);
+            var service = new MoneyBridgeRenewal(db, () -> legacy.ownerId(), Clock.fixed(start, ZoneOffset.UTC));
+            var registration = service.bind(bind);
+            UUID device = registration.deviceId();
+            MoneyBridgeRenewal.Renew previous = null;
+            for (int n = 1; n <= 4; n++) {
+                Instant checkAt = start.plus(Duration.ofDays(n * 24L));
+                var clocked = new MoneyBridgeRenewal(db, () -> legacy.ownerId(), Clock.fixed(checkAt, ZoneOffset.UTC));
+                String token = "mb1_" + base64.encodeToString(new java.security.SecureRandom().generateSeed(32));
+                var unsigned = new MoneyBridgeRenewal.Renew(device, install, n - 1, UUID.randomUUID(), MoneyBridgeService.hash(token), "");
+                MoneyBridgeRenewal.Renew request;
+                try {
+                    var signer = Signature.getInstance("SHA256withECDSA");
+                    signer.initSign(key.getPrivate());
+                    signer.update(MoneyBridgeRenewal.signedBytes(unsigned));
+                    request = new MoneyBridgeRenewal.Renew(device, install, n - 1, unsigned.requestId(),
+                        unsigned.nextTokenHash(), base64.encodeToString(signer.sign()));
+                } catch (Exception error) { throw new AssertionError(error); }
+                assertThat(clocked.renew(request).generation()).isEqualTo(n);
+                assertThat(clocked.renew(request).expiresAt()).isEqualTo(checkAt.plus(Duration.ofDays(30)));
+                assertThat(bridge.authenticate(token).installId()).isEqualTo(install);
+                var stale = previous;
+                if (stale != null) assertThatThrownBy(() -> clocked.renew(stale)).isInstanceOf(ResponseStatusException.class);
+                previous = request;
+            }
+            bridge.revoke(device);
+            var last = previous;
+            assertThatThrownBy(() -> service.renew(last)).isInstanceOf(ResponseStatusException.class);
+        });
+    }
 }

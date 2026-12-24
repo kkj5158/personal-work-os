@@ -24,7 +24,8 @@ public class MoneyBridgeService {
     public record Enrollment(String code, Instant expiresAt) { @Override public String toString(){return "Enrollment[REDACTED]";} }
     public record Credential(String token, UUID ownerId, UUID installId, Instant expiresAt) { @Override public String toString(){return "Credential[REDACTED]";} }
     public record Device(UUID id, UUID installId, Instant expiresAt, Instant revokedAt, Instant lastReceivedAt,
-                         String lastStatus,long acceptedCount,long duplicateCount,long rejectedCount) {}
+                         String lastStatus,long acceptedCount,long duplicateCount,long rejectedCount,
+                         Instant lastRenewedAt, Instant renewalUntil) {}
     private String secret(String prefix){byte[] b=new byte[32];random.nextBytes(b);return prefix+Base64.getUrlEncoder().withoutPadding().encodeToString(b);}
     static String hash(String s){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
     private static Instant instant(java.sql.ResultSet r,String name)throws java.sql.SQLException{var v=r.getTimestamp(name);return v==null?null:v.toInstant();}
@@ -44,7 +45,8 @@ public class MoneyBridgeService {
         UUID owner=owners.getFirst();String token=secret("mb1_");Instant expires=Instant.now().plus(30,ChronoUnit.DAYS);
         db.update("""
             insert into money_bridge_devices(id,user_id,install_id,token_hash,expires_at) values(?,?,?,?,?)
-            on conflict(user_id,install_id) do update set token_hash=excluded.token_hash,expires_at=excluded.expires_at,revoked_at=null
+            on conflict(user_id,install_id) do update set token_hash=excluded.token_hash,expires_at=excluded.expires_at,revoked_at=null,
+              renewal_public_key=null,renewal_generation=0,renewal_request_id=null,renewal_last_at=null,renewal_until=null
             """,UUID.randomUUID(),owner,install,hash(token),Timestamp.from(expires));
         return new Credential(token,owner,install,expires);
     }
@@ -54,7 +56,7 @@ public class MoneyBridgeService {
             (r,n)->new BridgeAuthentication(r.getObject("user_id",UUID.class),r.getObject("id",UUID.class),r.getObject("install_id",UUID.class)),hash(token));
         if(rows.size()!=1)throw unauthorized();return rows.getFirst();
     }
-    public List<Device> devices(){return db.query("select * from money_bridge_devices where user_id=? order by created_at desc",(r,n)->new Device(r.getObject("id",UUID.class),r.getObject("install_id",UUID.class),instant(r,"expires_at"),instant(r,"revoked_at"),instant(r,"last_received_at"),r.getString("last_status"),r.getLong("accepted_count"),r.getLong("duplicate_count"),r.getLong("rejected_count")),users.getCurrentUserId());}
+    public List<Device> devices(){return db.query("select * from money_bridge_devices where user_id=? order by created_at desc",(r,n)->new Device(r.getObject("id",UUID.class),r.getObject("install_id",UUID.class),instant(r,"expires_at"),instant(r,"revoked_at"),instant(r,"last_received_at"),r.getString("last_status"),r.getLong("accepted_count"),r.getLong("duplicate_count"),r.getLong("rejected_count"),instant(r,"renewal_last_at"),instant(r,"renewal_until")),users.getCurrentUserId());}
     public void revoke(UUID id){if(db.update("update money_bridge_devices set revoked_at=now() where id=? and user_id=?",id,users.getCurrentUserId())!=1)throw new ResponseStatusException(HttpStatus.NOT_FOUND);}
     public void receipt(BridgeAuthentication auth,int status){
         String result=status==201?"ACCEPTED":status==200?"DUPLICATE":"REJECTED";
