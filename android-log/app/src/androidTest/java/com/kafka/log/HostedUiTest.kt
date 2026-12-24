@@ -79,6 +79,17 @@ class HostedUiTest {
     @Test
     fun nativeCrudProfilesSearchAndMedia() {
         signIn()
+        val model = ui.runOnIdle {
+            androidx.lifecycle.ViewModelProvider(ui.activity)[LogViewModel::class.java]
+        }
+        val secondaryId = fixture().getJSONObject("secondary").getString("id")
+        fun checkEmptySecondary() {
+            ui.waitUntil(90000) {
+                val state = model.state.value
+                state.profile?.id == secondaryId && !state.loading
+            }
+            ui.onNodeWithTag("feed-list").performScrollToNode(hasText("첫 기록을 남겨보세요"))
+        }
         shot("01-feed")
         ui.onNodeWithContentDescription("LOG 설정").performClick()
         waitText("프로필 관리")
@@ -86,7 +97,7 @@ class HostedUiTest {
         waitText("순서 변경")
         shot("04-profile-picker")
         ui.onNodeWithText("LOG Second QA").performClick()
-        ui.onNodeWithTag("feed-list").performScrollToNode(hasText("첫 기록을 남겨보세요"))
+        checkEmptySecondary()
         ui.onNodeWithContentDescription("LOG 설정").performClick()
         ui.onNodeWithText("프로필 관리").performClick()
         ui.onNodeWithText("LOG Android QA").performClick()
@@ -134,7 +145,7 @@ class HostedUiTest {
         ui.onNodeWithContentDescription("LOG 설정").performClick()
         ui.onNodeWithText("프로필 관리").performClick()
         ui.onNodeWithText("LOG Second QA").performClick()
-        ui.onNodeWithTag("feed-list").performScrollToNode(hasText("첫 기록을 남겨보세요"))
+        checkEmptySecondary()
         ui.onNodeWithContentDescription("LOG 설정").performClick()
         ui.onNodeWithText("프로필 관리").performClick()
         ui.onNodeWithText("LOG Android QA").performClick()
