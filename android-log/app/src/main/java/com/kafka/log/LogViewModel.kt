@@ -884,8 +884,8 @@ class LogViewModel(
                 commentPayload = null
                 if (delete == null) store.write(key, null)
                 update { it.copy(commentText = "", commentEditing = null) }
-                comments(post)
                 refresh()
+                comments(post)
             } catch (e: Exception) {
                 if (delete == null && e is ApiFailure && e.code in listOf(400, 404, 409, 422)) {
                     commentPayload = null

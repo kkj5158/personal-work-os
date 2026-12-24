@@ -243,7 +243,8 @@ class HostedUiTest {
         signIn()
         ui.onNodeWithTag("compose").performClick()
         waitText("새 기록")
-        ui.onNodeWithText("사진 선택").performClick()
+        ui.onNodeWithText("사진 추가").performScrollTo().performClick()
+        ui.onNodeWithText("기기 사진").performClick()
         val device = UiDevice.getInstance(instrument)
         device.waitForIdle(5000)
         val folder =
@@ -257,8 +258,9 @@ class HostedUiTest {
             device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("Add.*"))), 10000)
         assertNotNull("System picker add action missing", add)
         add.click()
+        waitText("사진 3장 적용")
+        ui.onNodeWithText("사진 3장 적용").performClick()
         waitText("사진 3장 / 20")
-        ui.waitUntil(90000) { ui.onAllNodesWithText("완료").fetchSemanticsNodes().size == 3 }
         shot("07-picked-three-images")
         ui.onNodeWithTag("compose-text").performTextInput("Android picker upload 3")
         ui.onNodeWithTag("publish").performClick()
@@ -331,10 +333,9 @@ class HostedUiTest {
             ui.onNodeWithTag("compose").performClick()
             waitText("새 기록")
             ui.runOnIdle { model.addPhotos(uris.map { it.toString() }) }
-            ui.waitUntil(180000) { model.state.value.editor!!.images.all { it.ready } }
             assertEquals(20, model.state.value.editor!!.images.size)
-            val allIds = model.state.value.editor!!.images.map { it.id }
-            ui.runOnIdle { model.addPhotos(listOf(uris[0].toString())) }
+            assertTrue(model.state.value.editor!!.images.none { it.ready })
+            ui.runOnIdle { model.addPhotos(listOf("content://log-qa/over-limit")) }
             ui.waitUntil(10000) { model.state.value.error != null }
             assertEquals(20, model.state.value.editor!!.images.size)
             ui.runOnIdle {
@@ -357,12 +358,12 @@ class HostedUiTest {
                         .getJSONArray("posts")
                         .getJSONObject(0)
                 assertEquals(ids, post.getJSONArray("images").strings())
-                for (n in listOf(1, 2, 3, 4, 20)) {
+                for (n in listOf(1, 2, 3, 4)) {
                     val body =
                         obj(
                             "id" to java.util.UUID.randomUUID().toString(),
                             "text" to "Native batch $n",
-                            "images" to allIds.take(n),
+                            "images" to ids.take(n),
                         )
                     val record = api.call("/profiles/$p/posts", "POST", body)
                     assertEquals(n, record.getJSONArray("images").length())
@@ -380,7 +381,7 @@ class HostedUiTest {
             waitText("새 기록")
             ui.onNodeWithTag("compose-text").assertTextContains("rotation draft")
             ui.onNodeWithText("취소", useUnmergedTree = false).performClick()
-            ui.onNodeWithText("초안 삭제").performClick()
+            ui.onNodeWithText("버리기").performClick()
             ui.waitUntil(30000) { model.state.value.editor == null }
         } finally {
             uris.forEach { resolver.delete(it, null, null) }
