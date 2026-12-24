@@ -7,7 +7,7 @@ import AttentionSettings from './AttentionSettings';
 import AttentionCard from './AttentionCard';
 import CompletedCleanup from './CompletedCleanup';
 import ManagedConsent from './ManagedConsent';
-import {collectBoard,readBoard,boardPolling,onBoardHint} from './pages';
+import {collectBoard,readBoard,boardPolling,onBoardHint,expandBoard,type BoardCache} from './pages';
 import GoalBoard from './GoalBoard';
 import {GROUPS,itemGroup,codexThreadUrl} from './cardModel';
 import './attention.css';
@@ -20,7 +20,7 @@ export default function AttentionPage(){
  const workflow=useWorkflow();
  const [feed,setFeed]=useState<AttentionFeed|null>(null),[mode,setMode]=useState<'GROUP'|'STACK'>('STACK'),[query,setQuery]=useState(''),[search,setSearch]=useState(''),[kind,setKind]=useState(''),[intent,setIntent]=useState(''),[incomplete,setIncomplete]=useState(false);
  const [error,setError]=useState(''),[offline,setOffline]=useState(false),[busy,setBusy]=useState(false),[settings,setSettings]=useState(false),[capture,setCapture]=useState(false),[draft,setDraft]=useState(emptyDraft),[edit,setEdit]=useState<AttentionItem|null>(null),[incoming,setIncoming]=useState<AttentionFeed|null>(null),[held,setHeld]=useState(0),[dragging,setDragging]=useState(false),[undo,setUndo]=useState<AttentionItem|null>(null),[retry,setRetry]=useState<{item:AttentionItem;group:AttentionGroup;body:object;conflict:boolean}|null>(null),[history,setHistory]=useState<AttentionItem[]|null>(null),[historyCursor,setHistoryCursor]=useState<string|null>(null),[recovery,setRecovery]=useState<AttentionItem|null>(null),[recoveryUrl,setRecoveryUrl]=useState('');
- const current=useRef<AttentionFeed|null>(null),holds=useRef(new Set<string>()),drag=useRef(false),working=useRef(false),tag=useRef<string|undefined>(undefined),serial=useRef(0),applied=useRef(0),searchComposing=useRef(false),filterKey=useRef('');
+ const current=useRef<AttentionFeed|null>(null),holds=useRef(new Set<string>()),drag=useRef(false),working=useRef(false),tag=useRef<BoardCache|undefined>(undefined),serial=useRef(0),applied=useRef(0),searchComposing=useRef(false),filterKey=useRef('');
  const filters=useMemo(()=>({q:search,kind,intent,incomplete}),[search,kind,intent,incomplete]);
  const install=useCallback((next:AttentionFeed)=>{if(current.current?.ownerScope===next.ownerScope&&next.queueRevision<current.current.queueRevision)return;current.current=next;setFeed(next);},[]);
  const hold=useCallback((id:string,value:boolean)=>{if(value)holds.current.add(id);else holds.current.delete(id);setHeld(holds.current.size);},[]);
@@ -32,8 +32,10 @@ export default function AttentionPage(){
   try{
    const stale=()=>request<applied.current||key!==filterKey.current;
    const {first,next}=await readBoard(async retrying=>{
-     const first=await attentionApi.board(filters,'',force||retrying?undefined:tag.current);
-     const next=!first.data||stale()?null:await collectBoard(first.data,async cursor=>(await attentionApi.board(filters,cursor)).data??null,stale);
+     const base=force||retrying?undefined:tag.current;
+     const first=await attentionApi.board(filters,'',base?.etag);
+     const head=stale()?null:expandBoard(first,base);
+     const next=!head?null:await collectBoard(head,async cursor=>(await attentionApi.board(filters,cursor)).data??null,stale);
      return {first,next};
    },stale);
    if(stale())return;
@@ -43,7 +45,7 @@ export default function AttentionPage(){
    const changedOwner=!!current.current&&next.ownerScope!==current.current.ownerScope;
    applied.current=request;setOffline(false);
    if(!changedOwner&&current.current&&next.queueRevision<current.current.queueRevision){tag.current=undefined;return;}
-   tag.current=first.etag??undefined;
+   tag.current=first.etag?{etag:first.etag,feed:next}:undefined;
    if (changedOwner){holds.current.clear();drag.current=false;setHeld(0);setDragging(false);setEdit(null);setCapture(false);setUndo(null);setHistory(null);setSettings(false);setRetry(null);setRecovery(null);}
    if(!changedOwner&&(holds.current.size||drag.current||working.current)){setIncoming(next);}else{install(next);setIncoming(null);}
   }catch(e){if(request<applied.current||key!==filterKey.current)return;tag.current=undefined;if(e instanceof ApiError&&e.status===409){setError('목록 변경을 감지했습니다. 다음 조회 때 자동으로 갱신합니다.');}else setOffline(true);}

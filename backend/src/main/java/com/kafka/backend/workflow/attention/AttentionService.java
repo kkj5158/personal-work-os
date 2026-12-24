@@ -324,6 +324,46 @@ public class AttentionService {
         String tag=feedEtag(feed);
         return new Board(feed,tag.equals(previous)?null:goals().views(feed.items()),tag);
     }
+    // Only fingerprints are retained. Misses (including another replica) return a
+    // complete response. Neither the manifest nor an ETag authorizes any read.
+    private record Manifest(String scope,Map<UUID,String> rows) {}
+    private final Map<String,Manifest> manifests=Collections.synchronizedMap(new LinkedHashMap<>(32,0.75f,true){
+        @Override protected boolean removeEldestEntry(Map.Entry<String,Manifest> entry){return size()>32;}
+    });
+    public record Position(UUID id,int stackOrder,int laneOrder) {}
+    public record BoardUpdate(Feed feed,Map<UUID,AttentionGoals.View> goals,String tag,String baseTag,List<Position> order) {}
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public BoardUpdate compactBoard(String q,String kind,String intent,boolean incomplete,String previous){
+        requireOwnerSession();
+        var feed=page(null,q,kind,intent,incomplete,400);
+        String scope=hash(encode(Arrays.asList(owner(),q,kind,intent,incomplete,contentRender,contentIngest)));
+        String tag="\"wq1-"+hash(scope+feedEtag(feed))+"\"";
+        if(tag.equals(previous))return new BoardUpdate(feed,null,tag,null,null);
+        var views=goals().views(feed.items());
+        if(feed.nextCursor()!=null)return new BoardUpdate(feed,views,tag,null,null);
+
+        var prior=previous==null?null:manifests.get(previous);
+        boolean diff=prior!=null&&scope.equals(prior.scope());
+        var rows=new HashMap<UUID,String>();
+        var changed=new ArrayList<Item>();
+        for(var row:feed.items()){
+            // Inserting at the head renumbers existing rows. Positions are sent
+            // explicitly for every row, so they do not invalidate unchanged content.
+            var content=(tools.jackson.databind.node.ObjectNode)json.valueToTree(row);
+            content.remove("stackOrder");
+            content.remove("laneOrder");
+            String fingerprint=hash(encode(Arrays.asList(content,views.get(row.id()))));
+            rows.put(row.id(),fingerprint);
+            if(!diff||!fingerprint.equals(prior.rows().get(row.id())))changed.add(row);
+        }
+        manifests.put(tag,new Manifest(scope,Map.copyOf(rows)));
+        if(!diff||changed.size()==rows.size())return new BoardUpdate(feed,views,tag,null,null);
+        var patch=new Feed(feed.queueRevision(),changed,null,feed.totals(),feed.serverTime(),
+                feed.ownerScope(),feed.managedContentEnabled());
+        var goals=new LinkedHashMap<UUID,AttentionGoals.View>();
+        for(var item:changed)goals.put(item.id(),views.get(item.id()));
+        return new BoardUpdate(patch,goals,tag,previous,feed.items().stream().map(i->new Position(i.id(),i.stackOrder(),i.laneOrder())).toList());
+    }
     private void requireOwnerSession() {
         if(principal()!=null) throw error(403,"OWNER_AUTH_REQUIRED");
     }

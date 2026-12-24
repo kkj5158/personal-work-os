@@ -1,5 +1,5 @@
 import {ApiError} from '@/lib/api/client';
-import type { AttentionFeed } from '@/lib/api/attention';
+import type { AttentionFeed,BoardPosition } from '@/lib/api/attention';
 
 // Publish the complete revision atomically. Never mix pages across owners or revisions.
 export async function collectBoard(head:AttentionFeed, load:(cursor:string)=>Promise<AttentionFeed|null>, stale:()=>boolean) {
@@ -88,4 +88,28 @@ export function onBoardHint(self:Window,wake:()=>void,now=()=>performance.now())
   }
   self.addEventListener('message',receive);
   return ()=>self.removeEventListener('message',receive);
+}
+
+// The cache holds the last complete server response, never a drag preview
+// or an optimistic edit. Order is the complete membership of the new revision.
+export type BoardCache={etag:string;feed:AttentionFeed};
+export function expandBoard(update:{data:AttentionFeed|null;baseTag?:string|null;order?:BoardPosition[]|null},base?:BoardCache){
+  const {data,baseTag,order}=update;
+  if(baseTag==null&&order==null)return data;
+  const invalid=()=>new ApiError(409,'Board base mismatch');
+  if(!data||!baseTag||!base||base.etag!==baseTag||!Array.isArray(order)||
+     base.feed.ownerScope!==data.ownerScope||base.feed.nextCursor||data.nextCursor||
+     data.queueRevision<base.feed.queueRevision||new Set(order.map(p=>p.id)).size!==order.length||
+     order.length!==Object.values(data.totals).reduce((a,b)=>a+b,0))throw invalid();
+  const rows=new Map(base.feed.items.map(row=>[row.id,row]));
+  const changed=new Set<string>(),ids=new Set(order.map(p=>p.id));
+  for(const row of data.items){
+    if(changed.has(row.id)||!ids.has(row.id))throw invalid();
+    changed.add(row.id);rows.set(row.id,row);
+  }
+  return {...data,items:order.map(({id,stackOrder,laneOrder})=>{
+    const row=rows.get(id);
+    if(!row||!Number.isSafeInteger(stackOrder)||!Number.isSafeInteger(laneOrder))throw invalid();
+    return row.stackOrder===stackOrder&&row.laneOrder===laneOrder?row:{...row,stackOrder,laneOrder};
+  })};
 }

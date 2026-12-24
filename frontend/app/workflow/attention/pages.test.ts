@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {ApiError} from '@/lib/api/client';
-import {collectBoard,readBoard,boardPolling,onBoardHint} from './pages';
+import {collectBoard,readBoard,boardPolling,onBoardHint,expandBoard} from './pages';
 import type {AttentionFeed} from '@/lib/api/attention';
 
 function page(start:number,size:number,nextCursor:string|null){
@@ -66,4 +66,30 @@ test('only visible same-window receipt hints can wake the board and only once pe
  emit();t=999;emit();assert.equal(count,1);
  t=1000;emit();assert.equal(count,2);
  detach();t=5000;emit();assert.equal(count,2);
+});
+
+test('incremental board reuses the exact server base and applies deletion, inserts and edits atomically',async()=>{
+ const base={etag:'old',feed:page(0,210,null)};
+ const data={...page(210,1,null),queueRevision:6,totals:{ACTIVE:210,DEFERRED:0,COMPLETED:0}};
+ data.items.push({...base.feed.items[5],projectLabel:'renamed'});
+ const order=['210',...base.feed.items.slice(1).map(row=>row.id)].map((id,n)=>({id,stackOrder:210-n,laneOrder:n}));
+ base.feed.items[6].stackOrder=204;base.feed.items[6].laneOrder=6;
+ const delta={data,baseTag:'old',order};
+ const board=expandBoard(delta,base);
+ assert.deepEqual(board?.items.map(row=>row.id),order.map(row=>row.id));
+ assert.equal(board?.items[5].projectLabel,'renamed');
+ assert.equal(board?.items[6],base.feed.items[6]);
+ assert.equal(board?.items[4].stackOrder,206);
+ assert.equal(board?.items[4].laneOrder,4);
+ assert.equal(base.feed.items[4].stackOrder,undefined);
+ assert.equal(base.feed.items[5].projectLabel,'first');
+ for(const broken of [{...delta,baseTag:'wrong'},{...delta,data:{...data,ownerScope:'B'}},
+  {...delta,order:[order[0],order[0],...order.slice(2)]},{...delta,order:order.slice(1)},
+  {...delta,order:[...order.slice(0,-1),{...order[0],id:'missing'}]},{...delta,data:{...data,queueRevision:3}},
+  {...delta,data:{...data,nextCursor:'mixed'}},{...delta,data:{...data,items:[...data.items,...data.items]}}]){
+  assert.throws(()=>expandBoard(broken,base),ApiError);
+ }
+ assert.throws(()=>expandBoard(delta),ApiError);
+ assert.equal(expandBoard({data:null},base),null);
+ assert.equal(await readBoard(async retry=>retry?expandBoard({data}):expandBoard(delta),()=>false),data);
 });

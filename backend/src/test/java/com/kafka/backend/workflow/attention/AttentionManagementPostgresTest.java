@@ -489,6 +489,17 @@ class AttentionManagementPostgresTest {
   assertThat(actual.links).hasSize(1);
   assertThat(actual.activityCount).isEqualTo(1);
   device(owner,device);
+  var additional=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,room,Instant.now(),
+    "수업 계획 화면 기획",List.of("과목 검색","학기 필터"),"START");
+  var extraGoal=service.browserGoal(new AttentionGoals.BrowserReport(scope,additional)).get("goalId");
+  SecurityContextHolder.clearContext();
+  var another=Map.<String,Object>of("phase","START","title","수업 계획 화면 기획","conversationId",host,
+     "requestId",UUID.randomUUID().toString(),"fact","과목 검색 및 학기 필터",
+     "changes",List.of(Map.of("name","학기 필터","state","OPEN"),Map.of("name","과목 검색","state","OPEN")));
+  assertThat(command("observe",another).get("goalId").toString()).isEqualTo(extraGoal.toString());
+  assertThat(command("observe",another).get("goalId").toString()).isEqualTo(extraGoal.toString());
+  assertThat(service.board(null,null,null,null,false,null).goals().get(extraGoal).activityCount).isEqualTo(1);
+  device(owner,device);
   var secondTarget=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,room,Instant.now(),
     "여행 기록 화면 기획",List.of("날짜 조건","장소 필터"),"START");
   var secondGoal=service.browserGoal(new AttentionGoals.BrowserReport(scope,secondTarget)).get("goalId");

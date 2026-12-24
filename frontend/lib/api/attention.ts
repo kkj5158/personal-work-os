@@ -19,6 +19,7 @@ export type IntakeReceipt={occurredAt:string;receivedAt:string};
 export type IntakeState={chatEnabled:boolean;chat:IntakeReceipt|null;desktop:IntakeReceipt|null};
 export type AttentionDevice={id:string;kind:'DEVICE'|'PRODUCER';name:string;namespace:string;expiresAt:string|null;revokedAt:string|null;lastUsedAt?:string|null;persistent?:boolean};
 export type AttentionCredential={token:string;ownerId:string;credentialId:string;expiresAt:string;persistent?:boolean};
+export type BoardPosition={id:string;stackOrder:number;laneOrder:number};
 export type AttentionFeed={queueRevision:number;items:AttentionItem[];nextCursor:string|null;totals:Record<AttentionGroup,number>;serverTime:string;ownerScope:string;managedContentEnabled?:boolean};
 export type AttentionFilters={q?:string;kind?:string;intent?:string;incomplete?:boolean};
 const base='/api/workflow/attention';
@@ -30,9 +31,10 @@ export const attentionApi={
   const params=new URLSearchParams();
   for(const [k,v] of Object.entries(filters))if(v)params.set(k,String(v));
   if(cursor)params.set('cursor',cursor);
-  const r=await apiClient.conditional<{feed:AttentionFeed;goals:Record<string,Goal>}>(base+'/board?'+params,etag);
+  if(!cursor)params.set('compact','true');
+  const r=await apiClient.conditional<{feed:AttentionFeed;goals:Record<string,Goal>;baseTag?:string|null;order?:BoardPosition[]|null}>(base+'/board?'+params,etag);
   const board=r.data;
-  return {etag:r.etag,data:board?{...board.feed,items:board.feed.items.map(i=>({...i,goal:board.goals[i.id]} as AttentionItem))}:null};
+  return {etag:r.etag,baseTag:board?.baseTag,order:board?.order,data:board?{...board.feed,items:board.feed.items.map(i=>({...i,goal:board.goals[i.id]} as AttentionItem))}:null};
  },
  previewCompleted:(body:{requestId:string;ids?:string[];undoBatch?:string})=>apiClient.post<{data:{candidateCount:number;previewId:string;fingerprint:string}}>(base+'/completed-cards/preview',body),
  executeCompleted:(body:{requestId:string;previewId:string;fingerprint:string;confirmed:true})=>apiClient.post<{data:{status:string;appliedCount:number;restorationBatchId:string}}>(base+'/completed-cards/execute',body),

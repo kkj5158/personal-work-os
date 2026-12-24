@@ -152,6 +152,48 @@ class AttentionSnapshotPostgresTest {
         db.sql.clear();assertThat(service.move(moved.id(),request)).isEqualTo(a);assertThat(db.sql).noneMatch(sql->sql.startsWith("update attention_items a set"));
         UUID rejected=UUID.randomUUID();assertThatThrownBy(()->service.move(ids.getFirst(),new Move(rejected,service.item(ids.getFirst()).revision(),before.queueRevision(),"STACK",null,null))).isInstanceOf(AttentionException.class).satisfies(error->assertThat(((AttentionException)error).code()).isEqualTo("QUEUE_ORDER_CHANGED"));assertThat(db.queryForObject("select count(*) from attention_operations where operation_id=?",Integer.class,rejected)).isZero();assertThat(service.snapshot().queueRevision()).isEqualTo(snapshot.queueRevision());
     }
+    @Test void compactBoardOnlyReusesUnchangedRowsWithinOneOwnerAndFilter(){
+        seedOpen(210);
+        var a=service.compactBoard(null,null,null,false,null);
+        assertThat(a.feed().items()).hasSize(210);
+        assertThat(a.feed().nextCursor()).isNull();
+        assertThat(a.baseTag()).isNull();
+        assertThat(service.compactBoard(null,null,null,false,a.tag()).goals()).isNull();
+        var old=a.feed().items().getLast();
+        service.memo(old.id(),new Memo(UUID.randomUUID(),old.memoRevision(),"edited"));
+        var b=service.compactBoard(null,null,null,false,a.tag());
+        assertThat(b.baseTag()).isEqualTo(a.tag());
+        assertThat(b.order()).extracting(AttentionService.Position::id).containsExactlyElementsOf(a.feed().items().stream().map(Item::id).toList());
+        assertThat(b.feed().items()).extracting(Item::id).containsExactly(old.id());
+        assertThat(b.goals()).containsOnlyKeys(old.id());
+        var full=service.compactBoard(null,null,null,false,"unknown");
+        assertThat(full.feed().items()).hasSize(210);
+        assertThat(full.tag()).isEqualTo(b.tag());
+        assertThat(service.compactBoard(null,"CHATGPT",null,false,a.tag()).baseTag()).isNull();
+        assertThat(proxy(other).compactBoard(null,null,null,false,a.tag()).feed().items()).isEmpty();
+        var mapper=JsonMapper.builder().build();
+        int payload=mapper.writeValueAsBytes(b).length,all=mapper.writeValueAsBytes(full).length;
+        System.out.println("COMPACT_QA payload="+payload+" full="+all);
+        assertThat(payload).isLessThan(all/4);
+        var fresh=service.create(new Create(UUID.randomUUID(),UUID.randomUUID(),"added",null,"",null,new Source("CHATGPT","compact-new","https://chatgpt.com/c/new","MANUAL","RESPONSE_COMPLETED","v1","ACK_ONLY",null),null)).item();
+        var c=service.compactBoard(null,null,null,false,b.tag());
+        assertThat(c.order()).hasSize(211).extracting(AttentionService.Position::id).contains(fresh.id());
+        assertThat(c.feed().items()).hasSize(1);
+        var inserted=service.compactBoard(null,null,null,false,null);
+        assertThat(c.order()).containsExactlyElementsOf(inserted.feed().items().stream().map(i->new AttentionService.Position(i.id(),i.stackOrder(),i.laneOrder())).toList());
+        System.out.println("INSERT_QA payload="+mapper.writeValueAsBytes(c).length+" full="+mapper.writeValueAsBytes(inserted).length);
+        assertThat(c.feed().items()).extracting(Item::id).contains(fresh.id());
+        service.status(fresh.id(),"DISMISSED",new Action(UUID.randomUUID(),fresh.revision(),fresh.source().generation()));
+        var d=service.compactBoard(null,null,null,false,c.tag());
+        assertThat(d.order()).hasSize(210).extracting(AttentionService.Position::id).doesNotContain(fresh.id());
+    }
+    @Test void compactBoardKeepsCursorFallbackBeyondBound(){
+        seedOpen(405);
+        var a=service.compactBoard(null,null,null,false,null);
+        assertThat(a.baseTag()).isNull();
+        assertThat(a.feed().items()).hasSize(400);
+        assertThat(service.board(a.feed().nextCursor(),null,null,null,false,null).feed().items()).hasSize(5);
+    }
     @Test void boardBatchesRowsWithoutChangingFeedOrAcceptingMixedRevisions(){
         seedOpen(205);
         var first=service.board(null,null,null,null,false,null);

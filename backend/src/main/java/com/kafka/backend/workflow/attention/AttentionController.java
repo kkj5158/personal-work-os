@@ -20,6 +20,15 @@ public class AttentionController {
     public List<AttentionGoals.Log> activity(@PathVariable UUID id,@RequestParam int offset,@RequestParam long revision){
         return service.goalHistory(id,offset,revision);
     }
+    @GetMapping(value="/board",params="compact=true")
+    public ResponseEntity<AttentionService.BoardUpdate> compactBoard(
+            @RequestParam(required=false) String q,@RequestParam(required=false) String kind,
+            @RequestParam(required=false) String intent,@RequestParam(defaultValue="false") boolean incomplete,
+            @RequestHeader(value="If-None-Match",required=false) String previous){
+        var change=service.compactBoard(q,kind,intent,incomplete,previous);
+        return ResponseEntity.status(change.goals()==null?304:200).cacheControl(CacheControl.noStore())
+                .eTag(change.tag()).body(change.goals()==null?null:change);
+    }
     @GetMapping("/board")
     public ResponseEntity<AttentionService.Board> board(@RequestParam(required=false) String cursor,
             @RequestParam(required=false) String q,@RequestParam(required=false) String kind,
