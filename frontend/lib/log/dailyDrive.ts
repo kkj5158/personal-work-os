@@ -18,6 +18,9 @@ const validId = (id: string) => /^[\w-]{1,160}$/.test(id);
 const year = /^20\d\d$/;
 const week = /^20\d\d-W(?:0[1-9]|[1-4]\d|5[0-3])(?:\s*\(.*\))?$/;
 const weeksPerPage = 2;
+// Hints allow concurrent lookups. Never use them as evidence of membership.
+const paths = new Map<string, [string, string]>();
+const pendingFolders = new Map<string, Promise<Entry | null>>();
 const encode = (data: unknown) =>
   Buffer.from(JSON.stringify(data)).toString("base64url");
 let cache: { email: string; access: string; until: number } | undefined;
@@ -94,12 +97,12 @@ export async function openDailyDrive(
 ) {
   if (!validId(root)) throw Error("Invalid folder");
   const access = await accessToken(credentials);
-  async function read(url: string, allowMissing = false) {
+  async function read(url: string, allowMissing = false, requestSignal = signal) {
     const res = await fetch(url, {
       headers: { Authorization: "Bearer " + access },
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+      signal: AbortSignal.any([requestSignal, AbortSignal.timeout(15000)]),
     });
     if (allowMissing && res.status === 404) return res;
     if (!res.ok) {
@@ -137,7 +140,7 @@ export async function openDailyDrive(
     }
     return results;
   }
-  async function details(id: string): Promise<Entry | null> {
+  async function details(id: string, requestSignal = signal): Promise<Entry | null> {
     if (!validId(id)) throw Error("Invalid id");
     const response = await read(
         endpoint +
@@ -145,16 +148,31 @@ export async function openDailyDrive(
           id +
           "?fields=id,name,mimeType,parents,size,trashed,thumbnailLink",
         true,
+        requestSignal,
     );
     return response.status === 404 ? null : response.json();
   }
+  function folderDetails(id: string) {
+    // Share only overlapping requests for the same Drive identity and root.
+    // Individual client disconnects must not cancel another user's lookup.
+    const key = JSON.stringify([access, root, id]);
+    let pending = pendingFolders.get(key);
+    if (!pending) {
+      pending = details(id, AbortSignal.timeout(15000))
+        .finally(() => pendingFolders.delete(key));
+      pendingFolders.set(key, pending);
+    }
+    return pending;
+  }
   return {
     async list(through = "", older = "") {
-      const base = await details(root);
+      const [base, directories] = await Promise.all([
+        folderDetails(root), children([root], folder),
+      ]);
       if (!base || base.trashed || base.mimeType !== folder)
         throw Error("Folder missing");
       const latestWeek = through ? dailyWeek(through) : null;
-      const years = (await children([root], folder)).filter((f) =>
+      const years = directories.filter((f) =>
         year.test(f.name) && (!latestWeek || f.name <= latestWeek.slice(0, 4)),
       );
       const yearNames = new Map(years.map((entry) => [entry.id, entry.name]));
@@ -175,6 +193,15 @@ export async function openDailyDrive(
         weeks.filter((f) => pageWeeks.includes(f.name.slice(0, 8))).map((f) => f.id),
         "image/jpeg",
       );
+      const parents = new Map(weeks.map(w => [w.id, w.parents?.[0]]));
+      for (const photo of photos) {
+        const w = photo.parents?.[0];
+        const y = w && parents.get(w);
+        if (w && y && validId(w) && validId(y) && validId(photo.id)) {
+          paths.set(root + ":" + photo.id, [w, y]);
+          if (paths.size > 2048) paths.delete(paths.keys().next().value!);
+        }
+      }
       return {
         items: photos.map(fromDailyFile).filter((item): item is LibraryItem =>
           !!item && (!through || item.date <= through),
@@ -185,9 +212,16 @@ export async function openDailyDrive(
     async image(id: string, small: boolean) {
       // Check membership on every file request, including when the user supplied an arbitrary ID.
       if (!validId(id)) return null;
-      const file = await details(id);
+      const hint = paths.get(root + ":" + id);
+      // Speculative lookups must not block a file whose actual parents changed.
+      const hintedWeek = hint && folderDetails(hint[0]).catch(() => undefined);
+      const hintedYear = hint && folderDetails(hint[1]).catch(() => undefined);
+      const [file, base] = await Promise.all([details(id), folderDetails(root)]);
+      signal.throwIfAborted();
+      if (!base || base.trashed || base.mimeType !== folder) return null;
       if (!file || !fromDailyFile(file) || !file.parents?.[0]) return null;
-      const w = await details(file.parents[0]);
+      let w = hint?.[0] === file.parents[0] ? await hintedWeek : undefined;
+      if (w === undefined) w = await folderDetails(file.parents[0]);
       if (
         !w || w.trashed ||
         w.mimeType !== folder ||
@@ -195,7 +229,8 @@ export async function openDailyDrive(
         !w.parents?.[0]
       )
         return null;
-      const y = await details(w.parents[0]);
+      let y = hint?.[1] === w.parents[0] ? await hintedYear : undefined;
+      if (y === undefined) y = await folderDetails(w.parents[0]);
       if (
         !y || y.trashed ||
         y.mimeType !== folder ||
@@ -203,8 +238,7 @@ export async function openDailyDrive(
         y.parents?.[0] !== root
       )
         return null;
-      const base = await details(root);
-      if (!base || base.trashed || base.mimeType !== folder) return null;
+      signal.throwIfAborted();
       let url = endpoint + "/" + id + "?alt=media";
       if (small) {
         if (!file.thumbnailLink) return null;
