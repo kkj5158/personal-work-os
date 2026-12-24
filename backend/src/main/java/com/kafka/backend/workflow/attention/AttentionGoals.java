@@ -260,129 +260,12 @@ final class AttentionGoals {
                 default -> steps.keySet().removeAll(existing.index.keySet());
             }
         }
-        // A delayed browser receipt may follow the app. Never infer the anonymous
-        // session from content. Only the previously verified room may supply it.
-        if("START".equals(in.phase()) && steps.size()>=2 && !in.submittedAt().isBefore(Instant.now().minusSeconds(120))){
-            var existing=appFirst(in,scope,title,steps.keySet());
-            if(existing!=null){
-                var link=new Event("SOURCE","ChatGPT 원본 연결",List.of(),ref,"https://chatgpt.com/c/"+ref,
-                    List.of(),List.of(),List.of());
-                var receipt=observe("CHATGPT",in.requestId(),"paired:"+in.requestId(),0,in.submittedAt(),
-                    existing,null,null,link,AttentionContent.digest(json.writeValueAsBytes(in)));
-                return Map.of("goalId",receipt,"queueRevision",queue.revision());
-            }
-        }
         String summary=title+" · "+String.join(" / ",in.steps());
         var event=new Event(Set.of("EXCLUDE","RESTORE").contains(in.phase())?"PROGRESS":in.phase(),summary,List.copyOf(steps.values()),ref,
             "https://chatgpt.com/c/"+ref,List.of(),List.of(),List.of());
         UUID id=observe("CHATGPT",in.requestId(),stream,0,in.submittedAt(),in.goalId(),
             title,null,event,AttentionContent.digest(json.writeValueAsBytes(in)));
         return Map.of("goalId",id,"queueRevision",queue.revision());
-    }
-
-    // Only an owner-verified handoff may bind an anonymous host session to a room.
-    // Never infer this association from similar wording or simultaneous delivery.
-    private record Candidate(UUID id, String title, Event event) {}
-    private UUID appFirst(BrowserEvent in, UUID scope, String title, Set<String> steps) {
-        var matches=db.query("""
-            with bindings as (
-                select first_event.payload->>'reference' as host,link.payload->>'reference' as room,
-                    s.id as scope_id,link.received_at as linked_at
-                from attention_goal_events link
-                join attention_browser_scopes s on s.user_id=link.user_id
-                    and link.stream='bound:'||s.id::text||':'||link.event_id::text
-                join attention_goal_events first_event on first_event.user_id=link.user_id
-                    and first_event.item_id=link.item_id
-                where link.user_id=? and s.revoked_at is null and link.origin='CHATGPT'
-                    and link.payload->>'phase'='SOURCE' and first_event.origin='CHATGPT'
-                    and first_event.payload->>'phase'='START'
-                    and first_event.payload->>'reference' ~ '^anon_[0-9a-f]{64}$'
-                    and link.received_at>clock_timestamp()-interval '24 hours'
-            ), verified as (
-                select distinct b.host,b.room,b.linked_at from bindings b
-                where b.scope_id=? and b.room=? and not exists (
-                    select 1 from bindings other where (other.host=b.host and other.room<>b.room)
-                        or (other.room=b.room and other.host<>b.host))
-            )
-            select g.item_id,i.action,g.payload::text from attention_goal_events g
-            join attention_items i on i.user_id=g.user_id and i.id=g.item_id
-            where g.user_id=? and g.origin='CHATGPT' and g.stream=g.event_id::text
-                and g.payload->>'phase'='START' and i.status='OPEN' and not i.queue_deleted
-                and i.action=? and g.received_at>clock_timestamp()-interval '120 seconds'
-                and exists (select 1 from verified v where v.host=g.payload->>'reference'
-                    and g.received_at>v.linked_at)
-                and not exists (select 1 from attention_goal_events e where e.user_id=g.user_id
-                    and e.item_id=g.item_id and e.event_id<>g.event_id)
-            limit 2
-            """,(r,n)->new Candidate(r.getObject(1,UUID.class),r.getString(2),json.readValue(r.getString(3),Event.class)),
-            user,scope,in.conversationId(),user,title);
-        if(matches.size()!=1)return null;
-        var candidate=matches.getFirst();
-        var changes=candidate.event().changes();
-        if(!title.equals(candidate.title()) || changes.size()!=steps.size()
-            || changes.stream().anyMatch(c->!"OPEN".equals(c.state()))
-            || !steps.equals(changes.stream().map(c->key(c.name())).collect(java.util.stream.Collectors.toSet())))return null;
-        return candidate.id();
-    }
-
-    private Candidate pairedStart(Chat in, String ref) {
-        if(!"START".equals(in.phase()) || in.goalId()!=null || !ref.matches("anon_[0-9a-f]{64}")
-                || in.title()==null || in.changes()!=null && in.changes().stream().anyMatch(c->!"OPEN".equals(c.state())))
-            return null;
-        // A different verified goal in the same conversation must not suppress
-        // this match. Reject competing host/room bindings and ambiguous starts.
-        var candidates=db.query("""
-            with bindings as (
-                select start_event.payload->>'reference' as host,link.payload->>'reference' as room,
-                    scope.id as scope_id,link.received_at as linked_at
-                from attention_goal_events start_event
-                join attention_goal_events link on link.user_id=start_event.user_id and link.item_id=start_event.item_id
-                join attention_browser_scopes scope on scope.user_id=link.user_id
-                    and link.stream='bound:'||scope.id::text||':'||link.event_id::text
-                where start_event.user_id=? and start_event.origin='CHATGPT' and link.origin='CHATGPT'
-                  and start_event.payload->>'phase'='START' and link.payload->>'phase'='SOURCE'
-                  and start_event.payload->>'reference' ~ '^anon_[0-9a-f]{64}$'
-                  and scope.revoked_at is null and link.received_at>clock_timestamp()-interval '24 hours'
-            )
-            select g.item_id,i.action,g.payload::text from attention_goal_events g
-            join attention_items i on i.user_id=g.user_id and i.id=g.item_id
-            where g.user_id=? and g.origin='CHATGPT' and g.payload->>'phase'='START'
-              and exists (select 1 from bindings b where b.host=? and b.room=g.payload->>'reference'
-                and g.stream='browser:'||b.scope_id::text||':'||g.event_id::text
-                and g.received_at>b.linked_at and not exists (
-                  select 1 from bindings other where (other.host=b.host and other.room<>b.room)
-                      or (other.room=b.room and other.host<>b.host)))
-              and g.received_at>clock_timestamp()-interval '120 seconds'
-              and i.status='OPEN' and not i.queue_deleted
-            order by g.received_at desc limit 9
-            """,(r,n)->new Candidate(r.getObject(1,UUID.class),r.getString(2),json.readValue(r.getString(3),Event.class)),
-            user,user,ref);
-        if(candidates.size()>8)return null;
-        boolean multiple=candidates.size()>1;
-        if(multiple){
-            String title=safe(in.title(),100);
-            candidates=candidates.stream().filter(c->c.title().replaceFirst("^\\[[^\\]]+\\] *","").equals(title)).toList();
-        }
-        if(candidates.size()!=1)return null;
-        var candidate=candidates.getFirst();
-        var start=candidate.event();
-        if(multiple && (in.changes()==null || in.changes().size()!=start.changes().size() ||
-                !in.changes().stream().map(c->key(safe(c.name(),160))).collect(java.util.stream.Collectors.toSet())
-                    .equals(start.changes().stream().map(c->key(c.name())).collect(java.util.stream.Collectors.toSet()))))return null;
-        String combined=key(safe(in.title(),100)+" "+safe(in.fact(),1000));
-        String subject=key(candidate.title().replaceFirst("^\\[[^\\]]+\\] *","").replaceFirst(" (기획|구현)$",""));
-        if(subject.length()<4 || !combined.contains(subject) || start.changes().size()<2)return null;
-        for(var step:start.changes()){
-            String name=key(step.name());
-            if(name.length()<2 || !combined.contains(name))return null;
-        }
-        if(in.changes()!=null && in.changes().stream().anyMatch(c->start.changes().stream()
-                .noneMatch(old->key(old.name()).equals(key(safe(c.name(),160))))))return null;
-        if(Boolean.TRUE.equals(db.queryForObject("""
-            select exists(select 1 from attention_goal_events
-                where user_id=? and item_id=? and origin='CHATGPT' and stream like 'paired:%')
-            """,Boolean.class,user,candidate.id())))return null;
-        return candidate;
     }
 
     Map<String,Object> chat(Map<String,Object> input){
@@ -395,16 +278,6 @@ final class AttentionGoals {
            !Set.of("START","PROGRESS","WAIT","REVIEW","BLOCKED","FAILED","VERIFY","RESULT","RESUMED").contains(in.phase()))
             throw new AttentionException(400,"INVALID_CHAT_EVENT");
         if(!"START".equals(in.phase()) && in.goalId()==null)throw new AttentionException(400,"GOAL_REQUIRED");
-        var paired=pairedStart(in,ref);
-        if(paired!=null){
-            // Keep an idempotency receipt without replaying the same checklist or activity.
-            var src=paired.event();
-            var receipt=new Event("SOURCE","연결된 앱의 동일 요청 확인",List.of(),src.reference(),src.url(),
-                List.of(),List.of(),List.of());
-            var matched=observe("CHATGPT",in.requestId(),"paired:"+in.requestId(),0,Instant.now(),
-                paired.id(),null,in.projectId(),receipt,AttentionContent.digest(json.writeValueAsBytes(in)));
-            return Map.of("goalId",matched,"handoff","WQ-GOAL="+matched,"queueRevision",queue.revision());
-        }
         String url=ref.startsWith("anon_")?null:"https://chatgpt.com/c/"+ref;
         var event=new Event(in.phase(),in.fact(),in.changes()==null && "START".equals(in.phase())?requirements(in.fact()):in.changes()==null?List.of():in.changes(),ref,url,
             List.of(),List.of(),List.of());

@@ -462,12 +462,15 @@ class AttentionManagementPostgresTest {
   assertThat(service.browserGoal(new AttentionGoals.BrowserReport(scope,wrongRoom)).get("goalId")).isNotEqualTo(earlyId);
   var delayed=new AttentionGoals.BrowserReport(scope,new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,room,Instant.now(),
     "산책 계획 화면 기획",List.of("경로 검색","거리 정렬"),"START"));
-  assertThat(service.browserGoal(delayed).get("goalId")).isEqualTo(earlyId);
-  assertThat(service.browserGoal(delayed).get("goalId")).isEqualTo(earlyId);
+  var delayedId=service.browserGoal(delayed).get("goalId");
+  assertThat(delayedId).isNotEqualTo(earlyId);
+  assertThat(service.browserGoal(delayed).get("goalId")).isEqualTo(delayedId);
   SecurityContextHolder.clearContext();
   var bound=service.board(null,null,null,null,false,null).goals().get(earlyId);
   assertThat(bound.activityCount).isEqualTo(1);
-  assertThat(bound.links).containsExactly(new AttentionGoals.Link("CHATGPT",room,"https://chatgpt.com/c/"+room));
+   assertThat(bound.links).containsExactly(new AttentionGoals.Link("CHATGPT",host,null));
+  assertThat(service.board(null,null,null,null,false,null).goals().get(delayedId).links)
+      .containsExactly(new AttentionGoals.Link("CHATGPT",room,"https://chatgpt.com/c/"+room));
   device(owner,device);
   var target=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,room,Instant.now(),
     "[연습] 여행 기록 화면 기획",List.of("날짜 조건","장소 필터"),"START");
@@ -483,8 +486,9 @@ class AttentionManagementPostgresTest {
   different.put("fact","날짜 조건만 기획");
   different.put("requestId",UUID.randomUUID().toString());
   assertThat(command("observe",different).get("goalId").toString()).isNotEqualTo(first.toString());
-  assertThat(command("observe",observed).get("goalId").toString()).isEqualTo(first.toString());
-  assertThat(command("observe",observed).get("goalId").toString()).isEqualTo(first.toString());
+  var standalone=command("observe",observed).get("goalId");
+  assertThat(standalone.toString()).isNotEqualTo(first.toString());
+   assertThat(command("observe",observed).get("goalId").toString()).isEqualTo(standalone.toString());
   var actual=service.board(null,null,null,null,false,null).goals().get(first);
   assertThat(actual.links).hasSize(1);
   assertThat(actual.activityCount).isEqualTo(1);
@@ -496,8 +500,9 @@ class AttentionManagementPostgresTest {
   var another=Map.<String,Object>of("phase","START","title","수업 계획 화면 기획","conversationId",host,
      "requestId",UUID.randomUUID().toString(),"fact","과목 검색 및 학기 필터",
      "changes",List.of(Map.of("name","학기 필터","state","OPEN"),Map.of("name","과목 검색","state","OPEN")));
-  assertThat(command("observe",another).get("goalId").toString()).isEqualTo(extraGoal.toString());
-  assertThat(command("observe",another).get("goalId").toString()).isEqualTo(extraGoal.toString());
+  var otherStandalone=command("observe",another).get("goalId");
+  assertThat(otherStandalone.toString()).isNotEqualTo(extraGoal.toString());
+   assertThat(command("observe",another).get("goalId").toString()).isEqualTo(otherStandalone.toString());
   assertThat(service.board(null,null,null,null,false,null).goals().get(extraGoal).activityCount).isEqualTo(1);
   device(owner,device);
   var secondTarget=new AttentionGoals.BrowserEvent(UUID.randomUUID(),null,room,Instant.now(),
