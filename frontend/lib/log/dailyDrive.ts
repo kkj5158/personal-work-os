@@ -19,6 +19,9 @@ const year = /^20\d\d$/;
 const week = /^20\d\d-W(?:0[1-9]|[1-4]\d|5[0-3])(?:\s*\(.*\))?$/;
 const weeksPerPage = 2;
 // Hints allow concurrent lookups. Never use them as evidence of membership.
+// A short-lived folder index only predicts which requests to start together.
+// File listings and actual membership are checked live, even on a hit.
+const indexes = new Map<string, { until: number; weeks: Entry[] }>();
 const paths = new Map<string, [string, string]>();
 const pendingFolders = new Map<string, Promise<Entry | null>>();
 const encode = (data: unknown) =>
@@ -164,35 +167,63 @@ export async function openDailyDrive(
     }
     return pending;
   }
+  const indexKey = JSON.stringify([root, JSON.parse(credentials).client_email]);
+  async function discover() {
+    const years = (await children([root], folder)).filter(f => year.test(f.name));
+    const names = new Map(years.map(f => [f.id, f.name]));
+    const weeks = (await children(years.map(f => f.id), folder)).filter(f =>
+      week.test(f.name) && names.get(f.parents?.[0] ?? "") === f.name.slice(0, 4),
+    );
+    if (weeks.length && weeks.length <= 2048) {
+      indexes.set(indexKey, { until: Date.now() + 30_000, weeks });
+      if (indexes.size > 8) indexes.delete(indexes.keys().next().value!);
+    }
+    return weeks;
+  }
+  async function stillUnderRoot(page: Entry[]) {
+    const expected = new Map<string,string>();
+    for (const w of page) expected.set(w.parents![0], w.name.slice(0, 4));
+    const match = async (id: string, parent: string, name: string) => {
+      const current = await folderDetails(id);
+      return !!current && !current.trashed && current.mimeType === folder &&
+        current.name === name && current.parents?.[0] === parent;
+    };
+    return (await Promise.all([
+      ...page.map(w => match(w.id, w.parents![0], w.name)),
+      ...Array.from(expected, ([id, name]) => match(id, root, name)),
+    ])).every(Boolean);
+  }
   return {
     async list(through = "", older = "") {
-      const [base, directories] = await Promise.all([
-        folderDetails(root), children([root], folder),
-      ]);
-      if (!base || base.trashed || base.mimeType !== folder)
-        throw Error("Folder missing");
       const latestWeek = through ? dailyWeek(through) : null;
-      const years = directories.filter((f) =>
-        year.test(f.name) && (!latestWeek || f.name <= latestWeek.slice(0, 4)),
-      );
-      const yearNames = new Map(years.map((entry) => [entry.id, entry.name]));
-      const weeks = (
-        await children(
-          years.map((f) => f.id),
-          folder,
-        )
-      ).filter((f) =>
-        week.test(f.name) &&
-        f.parents?.some((id) => yearNames.get(id) === f.name.slice(0, 4)) &&
-        (!latestWeek || f.name.slice(0, 8) <= latestWeek) &&
-        (!older || f.name.slice(0, 8) < older),
-      );
-      const orderedWeeks = [...new Set(weeks.map((f) => f.name.slice(0, 8)))].sort().reverse();
-      const pageWeeks = orderedWeeks.slice(0, weeksPerPage);
-      const photos = await children(
-        weeks.filter((f) => pageWeeks.includes(f.name.slice(0, 8))).map((f) => f.id),
-        "image/jpeg",
-      );
+      const cached = indexes.get(indexKey);
+      const reuse = !!cached && cached.until > Date.now();
+      const select = (weeks: Entry[]) => {
+        const ordered = [...new Set(weeks.map(w => w.name.slice(0, 8)))]
+          .filter(k => (!latestWeek || k <= latestWeek) && (!older || k < older))
+          .sort().reverse();
+        const keys = ordered.slice(0, weeksPerPage);
+        return {
+          weeks: weeks.filter(w => keys.includes(w.name.slice(0, 8))),
+          next: ordered.length > weeksPerPage ? keys.at(-1)! : null,
+        };
+      };
+      const page = async () => {
+        let { weeks, next } = select(reuse ? cached.weeks : await discover());
+        const photosFor = (dirs: Entry[]) => children(dirs.map(w => w.id), "image/jpeg");
+        if (reuse && weeks.length <= 4) {
+          // A moved folder invalidates the speculative response.
+          const [valid, photos] = await Promise.all([stillUnderRoot(weeks), photosFor(weeks)]);
+          if (valid) return { weeks, next, photos };
+        }
+        if (reuse) {
+          indexes.delete(indexKey);
+          ({ weeks, next } = select(await discover()));
+        }
+        return { weeks, next, photos: await photosFor(weeks) };
+      };
+      const [base, { weeks, next, photos }] = await Promise.all([folderDetails(root), page()]);
+      if (!base || base.trashed || base.mimeType !== folder) throw Error("Folder missing");
       const parents = new Map(weeks.map(w => [w.id, w.parents?.[0]]));
       for (const photo of photos) {
         const w = photo.parents?.[0];
@@ -206,7 +237,7 @@ export async function openDailyDrive(
         items: photos.map(fromDailyFile).filter((item): item is LibraryItem =>
           !!item && (!through || item.date <= through),
         ),
-        older: orderedWeeks.length > weeksPerPage ? pageWeeks.at(-1)! : null,
+        older: next,
       };
     },
     async image(id: string, small: boolean) {

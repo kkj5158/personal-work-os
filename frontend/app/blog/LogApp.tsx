@@ -1,7 +1,7 @@
 "use client";
 import { ApiError } from "@/lib/api/client";
 import { MAX_LOG_TEXT, nextPartDisabled, submittedParts } from "@/lib/log/threadParts";
-import { LogPhotoPicker } from "./LogPhotoPicker";
+import { LogPhotoPicker, useWarmPhotoPicker } from "./LogPhotoPicker";
 import "./log-photo-picker.css";
 import { useLogScope, LogScopeContext } from "@/lib/log/scope";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -387,6 +387,7 @@ function Timeline({
     state.maxImagesPerPost,
     state.maxImageBytes,
   );
+  useWarmPhotoPicker(owner, attachments, composer && state.storageEnabled && !!draft.revision);
   const uploading = attachments.blocked;
   const dropping = useFileDrop(
     (files) => {

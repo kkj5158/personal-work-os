@@ -126,6 +126,7 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
   const oldestWeek = { ...week, id: "oldest", name: "2026-W50" };
   let reads = 0;
   let staleWeekUnavailable = false;
+  let yearScans = 0;
   const lookups: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: string) => {
     const url = new URL(input);
@@ -133,7 +134,10 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
       return Response.json({ access_token: "test", expires_in: 500 });
     assert.equal(url.host, "www.googleapis.com");
     const q = url.searchParams.get("q");
-    if (q?.includes("'base'")) return Response.json({ files: [year] });
+    if (q?.includes("'base'")) {
+      yearScans++;
+      return Response.json({ files: year.parents.includes("base") ? [year] : [] });
+    }
     if (q?.includes("'year'")) return Response.json({ files: [week, olderWeek, oldestWeek] });
     if (q?.includes("'oldest'")) return Response.json({ files: [] });
     if (q?.includes("'week'"))
@@ -165,6 +169,8 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
     new AbortController().signal,
   );
   assert.deepEqual(await drive.list(), { items: [daily], older: "2026-W51" });
+  assert.deepEqual(await drive.list(), { items: [daily], older: "2026-W51" });
+  assert.equal(yearScans, 1, "warm page skips hierarchy traversal");
   assert.deepEqual(await drive.list("", "2026-W51"), { items: [], older: null });
   assert.deepEqual(await drive.list("2026-12-21"), { items: [], older: "2026-W51" });
   lookups.length = 0;
@@ -183,6 +189,7 @@ test("Read-only Drive traversal respects pagination, folder membership and rejec
   assert.equal((await drive.image("d", false))?.type, "image/jpeg");
   year.parents = ["unrelated"];
   assert.equal(await drive.image("d", false), null);
+  assert.deepEqual(await drive.list(), { items: [], older: null }, "reject cached moved folders");
   assert.equal(await drive.image("../x", false), null);
   assert.equal(reads, 2);
 });

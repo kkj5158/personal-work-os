@@ -62,7 +62,7 @@ const describe = (p: Pick) =>
     : tabs[p.source] + " " + p.date + " " + clock(p.time);
 
 function createThumbnailLoader() {
-  // Instance belongs to one open dialog. Never put media in persistent storage.
+  // Bound to the current composer queue. Never put media in persistent storage.
   const ready = new Map<string, Blob>();
   let bytes = 0;
   const waiting: (() => void)[] = [];
@@ -111,6 +111,51 @@ function createThumbnailLoader() {
       });
       next();
     });
+}
+
+// The composer owns its queue. Never share blobs across accounts or profiles.
+function createSession(owner: string) {
+  return {
+    owner,
+    until: Date.now() + 30_000,
+    thumbnail: createThumbnailLoader(),
+    pages: new Map<Source, LibraryPage>(),
+    pending: new Map<Source, Promise<LibraryPage>>(),
+    dialogs: 0,
+  };
+}
+type Session = ReturnType<typeof createSession>;
+const sessions = new WeakMap<AttachmentQueue, Session>();
+function sessionFor(queue: AttachmentQueue, owner: string) {
+  const previous = sessions.get(queue);
+  if (previous?.owner === owner && previous.until > Date.now()) return previous;
+  const session = createSession(owner);
+  sessions.set(queue, session);
+  return session;
+}
+
+// Start only after the user enters the composer. Preload metadata, never originals.
+export function useWarmPhotoPicker(owner: string, queue: AttachmentQueue, enabled: boolean) {
+  const source = useContext(LogPhotoSourceContext);
+  useEffect(() => {
+    if (!enabled) return;
+    const request = new AbortController();
+    const timer = window.setTimeout(() => {
+      const session = sessionFor(queue, owner);
+      if (session.dialogs || session.pages.has(source) || session.pending.has(source)) return;
+      const work = loadLibrary(owner, source, request.signal, "", "");
+      session.pending.set(source, work);
+      void work.then(page => {
+        if (!request.signal.aborted) session.pages.set(source, page);
+      }, () => {}).finally(() => {
+        if (session.pending.get(source) === work) session.pending.delete(source);
+      });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      request.abort();
+    };
+  }, [owner, queue, source, enabled]);
 }
 
 function Photo({
@@ -188,12 +233,13 @@ function Photo({
 }
 
 function usePhotos(
-  owner: string,
+  session: Session,
   source: Source,
   active: boolean,
   through = "",
   older = "",
 ) {
+  const owner = session.owner;
   const [result, setResult] = useState<{
     through: string;
     cursor: string;
@@ -213,9 +259,15 @@ function usePhotos(
     if (!active || finished || error) return;
     const request = new AbortController();
     const { signal } = request;
-    loadLibrary(owner, source, signal, through, older)
+    const warmRequest = !through && !older ? session.pending.get(source) : undefined;
+    const load = () => {
+      signal.throwIfAborted();
+      return loadLibrary(owner, source, signal, through, older);
+    };
+    (warmRequest ? warmRequest.catch(load) : load())
       .then((page) => {
         if (signal.aborted) return;
+        if (!through && !older) session.pages.set(source, page);
         setResult((previous) => ({
           through,
           cursor: older,
@@ -229,21 +281,24 @@ function usePhotos(
         }));
       })
       .catch((e) => {
-        if (!signal.aborted)
-          setFailure({
-            through,
-            cursor: older,
-            message:
-              source === "daily" &&
-              e instanceof Error &&
-              e.message.includes("연결 설정")
-                ? e.message
-                : tabs[source] + " 갤러리에 연결할 수 없습니다.",
-          });
+        if (signal.aborted) return;
+        session.pages.delete(source);
+        setFailure({
+          through,
+          cursor: older,
+          message:
+            source === "daily" &&
+            e instanceof Error &&
+            e.message.includes("연결 설정")
+              ? e.message
+              : tabs[source] + " 갤러리에 연결할 수 없습니다.",
+        });
       });
     return () => request.abort();
-  }, [active, owner, source, through, older, finished, error]);
-  const current = result?.through === through ? result.page : undefined;
+  }, [active, owner, source, through, older, finished, error, session]);
+  // Always revalidate on reopen. Never keep stale rows after an error.
+  const warm = !through && !older && !error ? session.pages.get(source) : undefined;
+  const current = result?.through === through ? result.page : warm;
   return {
     items: current?.items,
     older: current?.older,
@@ -272,11 +327,22 @@ function Picker({
   const initialTab = useContext(LogPhotoSourceContext);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [through, setThrough] = useState("");
-  const [older, setOlder] = useState("");
-  const [loadThumbnail] = useState(createThumbnailLoader);
+  const [older, setOlder] = useState({ daily: "", diet: "" });
+  const [session] = useState(() => sessionFor(queue, owner));
+  useEffect(() => {
+    session.dialogs++;
+    return () => { session.dialogs--; };
+  }, [session]);
+  const loadThumbnail = session.thumbnail;
+  // Fetch metadata for the other tab after the active request gets a head start.
+  const [warmBoth, setWarmBoth] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setWarmBoth(true), 300);
+    return () => window.clearTimeout(timer);
+  }, []);
   const library = {
-    daily: usePhotos(owner, "daily", tab !== "diet", through, older),
-    diet: usePhotos(owner, "diet", tab !== "daily"),
+    daily: usePhotos(session, "daily", tab !== "diet" || (warmBoth && !through && !older.daily), through, older.daily),
+    diet: usePhotos(session, "diet", tab !== "daily" || (warmBoth && !through && !older.diet), through, older.diet),
   };
   const [largeGrid, setLargeGrid] = useState(false);
   const today = todayKst();
@@ -328,35 +394,38 @@ function Picker({
     observer.observe(more.current);
     return () => observer.disconnect();
   }, [count, groups.length]);
-  const nextPage = library.daily.older;
-  const canLoad =
-    !!nextPage &&
-    tab !== "diet" &&
-    !library.daily.error &&
-    !library.daily.waiting &&
-    count >= groups.length &&
-    !preview;
+  const dailyNext = tab !== "diet" && !library.daily.error ? library.daily.older : null;
+  const dietNext = tab !== "daily" && !library.diet.error ? library.diet.older : null;
+  const hasNext = !!(dailyNext || dietNext);
+  const canLoad = hasNext && !waiting && count >= groups.length && !preview;
+  const loadEarlier = () => setOlder(previous => ({
+    daily: dailyNext || previous.daily,
+    diet: dietNext || previous.diet,
+  }));
   useEffect(() => {
     if (!canLoad || !earlier.current || !window.IntersectionObserver) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
           observer.disconnect();
-          setOlder(nextPage!);
+          setOlder(previous => ({
+            daily: dailyNext || previous.daily,
+            diet: dietNext || previous.diet,
+          }));
         }
       },
       { root: scroll.current, rootMargin: "0px 0px 200px" },
     );
     observer.observe(earlier.current);
     return () => observer.disconnect();
-  }, [canLoad, nextPage]);
+  }, [canLoad, dailyNext, dietNext]);
   function reset() {
     setCount(6);
     setMessage("");
     if (scroll.current) scroll.current.scrollTop = 0;
   }
   function chooseDate(date: string) {
-    setOlder("");
+    setOlder({ daily: "", diet: "" });
     setThrough(date);
     reset();
   }
@@ -632,19 +701,19 @@ function Picker({
               이전 사진 더 보기
             </button>
           )}
-          {tab !== "diet" && library.daily.older && !library.daily.error && (
+          {hasNext && (
             <button
               type="button"
               ref={earlier}
-              disabled={library.daily.waiting}
+              disabled={waiting}
               onClick={() => {
-                setOlder(library.daily.older!);
+                loadEarlier();
                 setCount((current) => Math.max(current, groups.length + 6));
               }}
             >
-              {library.daily.waiting
+              {waiting
                 ? "이전 사진 불러오는 중…"
-                : "이전 일상 사진 불러오기"}
+                : "이전 " + (tab === "all" ? "" : tabs[tab] + " ") + "사진 불러오기"}
             </button>
           )}
         </div>
