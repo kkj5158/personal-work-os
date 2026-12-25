@@ -38,7 +38,8 @@ class StudyMigrationPostgresTest {
                 && !p.getFileName().toString().startsWith("V106__")
                 && !p.getFileName().toString().startsWith("V125__")
                 && !p.getFileName().toString().startsWith("V135__")
-                && !p.getFileName().toString().startsWith("V157__"))
+                && !p.getFileName().toString().startsWith("V157__")
+                && !p.getFileName().toString().startsWith("V159__"))
               Files.copy(p, migrations.resolve(p.getFileName()));
         }
         String location = "filesystem:" + migrations.toAbsolutePath().toString().replace('\\', '/');
@@ -77,15 +78,30 @@ class StudyMigrationPostgresTest {
           r.next();
           assertThat(r.getInt(1)).isEqualTo(15);
         }
-        String mapMigration = "V157__study_map.sql";
-        Files.copy(Path.of("src/main/resources/db/migration", mapMigration), migrations.resolve(mapMigration));
+        s.execute("""
+            insert into auth.users(id) values ('00000000-0000-4000-8000-000000000001');
+            insert into study_learning_session(id,owner_id,status,source,started,effective_start,provenance)
+            values ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001',
+              'ACTIVE','CHATGPT_MCP',100,100,'AI_GENERATED');
+            """);
+        for (String file : java.util.List.of("V157__study_map.sql", "V159__study_chat_timer.sql"))
+          Files.copy(Path.of("src/main/resources/db/migration", file), migrations.resolve(file));
         var normal =
             Flyway.configure()
                 .dataSource(target, "study_test", "")
                 .locations(location)
+                .outOfOrder(true)
                 .cleanDisabled(true)
                 .load();
-        assertThat(normal.migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(normal.migrate().migrationsExecuted).isEqualTo(2);
+        try (var result = s.executeQuery("select status,time_mode,revision,started from study_learning_session")) {
+          assertThat(result.next()).isTrue();
+          assertThat(result.getString("status")).isEqualTo("ACTIVE");
+          assertThat(result.getString("time_mode")).isEqualTo("OBSERVATION");
+          assertThat(result.getLong("revision")).isEqualTo(1);
+          assertThat(result.getLong("started")).isEqualTo(100);
+          assertThat(result.next()).isFalse();
+        }
         normal.validate();
         assertThat(normal.migrate().migrationsExecuted).isZero();
         try (var r =

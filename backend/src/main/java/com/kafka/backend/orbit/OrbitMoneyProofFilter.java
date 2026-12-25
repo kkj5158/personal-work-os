@@ -45,7 +45,7 @@ public final class OrbitMoneyProofFilter extends OncePerRequestFilter {
   boolean diary=path.startsWith(com.kafka.backend.naverarchive.ArchiveRoutes.PREFIX+"/");
   boolean queue=path.startsWith(com.kafka.backend.workflow.attention.AttentionManagementRoutes.PREFIX);
   boolean read="GET".equals(method)||diary&&path.endsWith("/duplicate-check");
-  try{var p=decoder.decode(proof);var now=Instant.now();String scope=studyMap?(read?StudyMapRoutes.READ:StudyMapRoutes.PROPOSE):study?(read?"orbit:read:study":"orbit:write:study"):queue?(read?"orbit:read":"orbit:write:work-queue"):diary?(read?"orbit:read:diary":"orbit:write:diary"):(read?"orbit:read":"orbit:write:money");
+  try{var p=decoder.decode(proof);var now=Instant.now();String scope=studyMap?(read?StudyMapRoutes.READ:StudyMapRoutes.PROPOSE):study?(read?"orbit:read:study":com.kafka.backend.study.LearningRoutes.finishesWithLog(method,path)?"orbit:write:study-log":"orbit:write:study"):queue?(read?"orbit:read":"orbit:write:work-queue"):diary?(read?"orbit:read:diary":"orbit:write:diary"):(read?"orbit:read":"orbit:write:money");
    return issuer.equals(p.getIssuer().toString())&&p.getAudience().equals(List.of(queue?queueAudience:audience))&&user.getName().equals(p.getSubject())
     &&Objects.equals(user.getTokenAttributes().get("client_id"),p.getClaimAsString("upstream_client"))
     &&(studyMap?"orbit-study-map-v1":study?"orbit-study-v1":queue?"orbit-work-queue-v1":diary?"orbit-diary-v1":"orbit-money-v1").equals(p.getClaimAsString("purpose"))&&scope.equals(p.getClaimAsString("scope"))

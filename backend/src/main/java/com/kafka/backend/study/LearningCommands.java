@@ -5,6 +5,7 @@ import static com.kafka.backend.study.LearningRecords.*;
 import static com.kafka.backend.study.StudyException.*;
 import static com.kafka.backend.study.StudyValidation.JSON;
 import com.kafka.backend.common.CurrentUserProvider;
+import com.kafka.backend.log.LogService;
 import com.kafka.backend.orbit.OrbitMoneyProofFilter;
 import java.time.*;
 import java.util.*;
@@ -19,14 +20,19 @@ class LearningCommands {
     final LearningRecords records;
     final CurrentUserProvider users;
     final Clock clock;
-    @Autowired LearningCommands(LearningRecords r,CurrentUserProvider u){this(r,u,Clock.systemUTC());}
-    LearningCommands(LearningRecords r,CurrentUserProvider u,Clock clock){records=r;users=u;this.clock=clock;}
+    final LogService log;
+    @Autowired LearningCommands(LearningRecords r,CurrentUserProvider u,LogService log){this(r,u,log,Clock.systemUTC());}
+    LearningCommands(LearningRecords r,CurrentUserProvider u,LogService log,Clock clock){
+        records=r;users=u;this.log=log;this.clock=clock;
+    }
 
     public UUID owner(){return users.getCurrentUserId();}
     public long now(){return clock.instant().getEpochSecond();}
 
     @Transactional
     public JsonNode execute(String action,UUID target,JsonNode body,boolean delegated) {
+        if(action.equals("finish") && !delegated)
+            throw new StudyException(403,"FORBIDDEN","스터디 LOG 저장은 승인된 ORBIT 연결이 필요합니다.");
         bounded(body);
         UUID owner=users.getCurrentUserId(),key=uuid(body,"operationKey");
         records.lock(owner);
@@ -41,8 +47,11 @@ class LearningCommands {
         long now=clock.instant().getEpochSecond();
         if(now<records.latest(owner))throw new StudyException(503,"CLOCK_REGRESSION","서버 시계 복구 후 같은 요청으로 재시도하세요.");
         UUID id=target;
+        String startDisposition=null;
         if(action.equals("start")) {
-            fields(body,"operationKey","title","topics");
+            fields(body,"operationKey","title","topics","timeMode");
+            String timeMode=body.has("timeMode")?string(body,"timeMode",20):"OBSERVATION";
+            require(Set.of("OBSERVATION","CHAT_TIMER").contains(timeMode));
             var init=JSON.createObjectNode();
             if(body.has("title"))init.put("title",string(body,"title",200));
             if(body.has("topics")){
@@ -51,11 +60,12 @@ class LearningCommands {
                 init.set("topics",topics);
             }
             var open=records.open(owner);
+            startDisposition=open.isPresent()?"EXISTING_OPEN":"CREATED";
             if(open.isPresent())id=open.get().id();
             else {
                 id=UUID.randomUUID();
-                records.db.update("insert into study_learning_session(id,owner_id,status,source,started,effective_start,summary,provenance) values (?,?,'ACTIVE',?,?,?,?::jsonb,?)",
-                    id,owner,delegated?"CHATGPT_MCP":"WEB",now,now,init.toString(),delegated?"AI_GENERATED":"USER_EDITED");
+                records.db.update("insert into study_learning_session(id,owner_id,status,source,started,effective_start,summary,provenance,time_mode) values (?,?,'ACTIVE',?,?,?,?::jsonb,?,?)",
+                    id,owner,delegated?"CHATGPT_MCP":"WEB",now,now,init.toString(),delegated?"AI_GENERATED":"USER_EDITED",timeMode);
             }
         } else if(action.equals("manual")) {
             fields(body,"operationKey","effectiveStart","effectiveEnd","allocations","reason","summary");
@@ -79,6 +89,7 @@ class LearningCommands {
             records.db.update("update study_learning_session set revision=revision+1 where id=? and owner_id=?",id,owner);
         }
         var result=records.detail(owner,records.session(owner,id),now);
+        if(startDisposition!=null)result.put("startDisposition",startDisposition);
         result.put("receiptId",key.toString()).put("operationKey",key.toString());
         records.db.update("""
             insert into study_learning_operation(owner_id,session_id,operation_key,at_second,action,request_hash,reason,response)
@@ -129,25 +140,42 @@ class LearningCommands {
                 if(body.hasNonNull("lastQuestion"))cp.put("lastQuestion",string(body,"lastQuestion",2000));
                 records.db.update("insert into study_learning_checkpoint values (?,?,?,?,?::jsonb)",owner,id,s.revision()+1,now,cp.toString());
             }
-            case "complete","cancel" -> {
-                boolean complete=action.equals("complete");
-                fields(body,"operationKey","expectedRevision",complete?"summary":"reason");
+            case "complete","finish","cancel" -> {
+                boolean finish=action.equals("finish"), complete=!action.equals("cancel");
+                if(finish)fields(body,"operationKey","expectedRevision","summary","logText");
+                else fields(body,"operationKey","expectedRevision",complete?"summary":"reason");
                 if(!complete)string(body,"reason",500);
+                if(complete)complete(owner,s,body,key,now,delegated,finish);
                 endPause(owner,id,now);
-                if(complete){
-                    var sum=summary(body.path("summary"));
-                    var t=records.time(owner,s,now);
-                    ObjectNode snapshot=breakdown(t).put("receiptId",key.toString()).put("completedAt",iso(now));
-                    snapshot.set("summary",sum);
-                    records.db.update("update study_learning_session set summary=?::jsonb,original=?::jsonb,provenance=? where id=? and owner_id=?",
-                        sum.toString(),snapshot.toString(),delegated?"AI_GENERATED":"USER_EDITED",id,owner);
-                    records.writeDays(owner,id,t.measuredDays(),now);
-                }
                 records.db.update("update study_learning_session set status=?,ended=?,effective_end=? where id=? and owner_id=?",
                     complete?"COMPLETED":"CANCELLED",now,now,id,owner);
                 records.db.update("update study_learning_binding set token_hash=null,challenge_hash=null,lease_until=null where session_id=? and owner_id=?",id,owner);
             }
             default -> throw invalid();
+        }
+    }
+    private void complete(UUID owner,Session s,JsonNode body,UUID key,long now,boolean delegated,boolean finish) {
+        var sum=summary(body.path("summary"));
+        String logText=finish?string(body,"logText",8000):null;
+        if(s.chatTimer() && now-s.started()>LearningTime.MAX_TIMER_SECONDS)
+            throw new StudyException(409,"CHAT_TIMER_STALE","시작 후 8시간이 지났습니다. 실제 학습 구간을 확인하세요.");
+        if(s.chatTimer() || finish)records.checkSpan(owner,s.id(),s.started(),now);
+        var measured=records.time(owner,s,now);
+        var days=s.chatTimer()?records.timerDays(owner,s,now):measured.measuredDays();
+        if((s.chatTimer() || finish) && days.isEmpty())
+            throw new StudyException(409,"NO_EFFECTIVE_TIME","저장할 유효 학습 시간이 없습니다.");
+        ObjectNode snapshot=breakdown(measured).put("receiptId",key.toString()).put("completedAt",iso(now))
+            .put("timeMode",s.timeMode());
+        snapshot.set("summary",sum);
+        records.db.update("update study_learning_session set summary=?::jsonb,original=?::jsonb,provenance=? where id=? and owner_id=?",
+            sum.toString(),snapshot.toString(),delegated?"AI_GENERATED":"USER_EDITED",s.id(),owner);
+        records.writeDays(owner,s.id(),days,now);
+        if(finish){
+            UUID post=log.createStudyPost(logText,Instant.ofEpochSecond(now)).orElseThrow(()->new StudyException(
+                409,"STUDY_LOG_PROFILE_REQUIRED","유효한 STUDY LOG 진입 프로필을 설정하세요."));
+            snapshot.put("logPostId",post.toString());
+            records.db.update("update study_learning_session set original=?::jsonb where owner_id=? and id=?",
+                snapshot.toString(),owner,s.id());
         }
     }
     private void endPause(UUID owner,UUID id,long now){

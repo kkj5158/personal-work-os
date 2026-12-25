@@ -7,6 +7,8 @@ import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import com.kafka.backend.common.CurrentUserProvider;
+import com.kafka.backend.log.LogService;
 import com.kafka.backend.orbit.OrbitMoneyProofFilter;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -28,9 +30,12 @@ class LearningConversationPostgresTest {
     static final UUID OWNER=UUID.randomUUID(),OTHER=UUID.randomUUID();
     static final ThreadLocal<UUID> user=ThreadLocal.withInitial(()->OWNER);
     @Configuration @EnableAutoConfiguration @Import({LearningRecords.class,LearningQueries.class,LearningActivity.class})
+    @ComponentScan(basePackageClasses=LogService.class,useDefaultFilters=false,includeFilters=
+        @ComponentScan.Filter(type=FilterType.REGEX,pattern="com[.]kafka[.]backend[.]log[.]Log(Service|Storage)"))
     static class Config {
-        @Bean LearningCommands commands(LearningRecords r){
-            return new LearningCommands(r,user::get,new Clock(){
+        @Bean CurrentUserProvider currentUser(){return user::get;}
+        @Bean LearningCommands commands(LearningRecords r,LogService log){
+            return new LearningCommands(r,user::get,log,new Clock(){
                 public ZoneId getZone(){return ZoneOffset.UTC;}
                 public Clock withZone(ZoneId zone){return this;}
                 public Instant instant(){return Instant.ofEpochSecond(time.get());}
@@ -45,11 +50,29 @@ class LearningConversationPostgresTest {
     @Autowired LearningQueries read;
     @Autowired LearningActivity activity;
     @Autowired JdbcTemplate db;
+    @Autowired LogService log;
+
+    @BeforeAll static void createLogSchema(@Autowired JdbcTemplate db)throws Exception{
+        // The configured database is an owned loopback fixture, as required by the test guard.
+        db.execute("""
+            create schema if not exists auth;
+            create table if not exists auth.users(id uuid primary key);
+            create table if not exists public.journal_media(id uuid primary key,diet_owner_id uuid,mime_type text,data bytea);
+            """);
+        if(Boolean.TRUE.equals(db.queryForObject("select to_regclass('public.log_entry_profiles') is not null",Boolean.class)))
+            return;
+        for(String migration:List.of("V108__log_v4","V114__log_multi_image_attachments","V137__diet_presentation",
+                "V139__diet_log_namespace","V140__diet_threads","V141__shared_pos_profiles","V144__log_thread_continuations",
+                "V145__log_shared_journal_cutover","V146__log_thread_composition_and_profile_order","V146_1__log_entry_profiles")){
+            db.execute(Files.readString(Path.of("src/main/resources/db/migration",migration+".sql")));
+        }
+    }
     @BeforeEach void setup()throws Exception{
         user.remove();time.set(T);
         db.execute("drop schema if exists learning_test cascade");db.execute("create schema learning_test");
         db.update("insert into auth.users values(?),(?) on conflict do nothing",OWNER,OTHER);
         db.execute(Files.readString(Path.of("src/main/resources/db/migration/V135__study_conversation_log.sql")));
+        db.execute(Files.readString(Path.of("src/main/resources/db/migration/V159__study_chat_timer.sql")));
     }
     ObjectNode op(){return JSON.createObjectNode().put("operationKey",UUID.randomUUID().toString());}
     ObjectNode cmd(int rev){return op().put("expectedRevision",rev);}
@@ -170,5 +193,181 @@ class LearningConversationPostgresTest {
         commands.execute("delete",UUID.fromString(other.path("sessionId").asString()),cmd(1).put("reason","합성 삭제"),false);
         commands.execute("restore",id,cmd(4).put("reason","복원"),false);
         var day=LocalDate.parse("2026-10-31");assertThat(read.list(day,day.plusDays(1),"",20,false,false).at("/items/0/sliceSeconds").asInt()).isEqualTo(18);
+    }
+
+    ObjectNode startTimer(){return op().put("timeMode","CHAT_TIMER").put("title","Synthetic topic");}
+    UUID timer(){return UUID.fromString(commands.execute("start",null,startTimer(),true).path("sessionId").asString());}
+    ObjectNode finishWithLog(int rev){
+        var body=finish(rev).put("logText","Synthetic LOG");
+        ((ObjectNode)body.path("summary")).put("nextStudyPoint","Synthetic next step");
+        return body;
+    }
+    UUID profile(String handle){
+        UUID id=UUID.randomUUID();
+        log.createProfile(Map.of("id",id,"name",handle,"handle",handle));
+        return id;
+    }
+    UUID syntheticOwner(){
+        UUID owner=UUID.randomUUID();
+        db.update("insert into auth.users values (?)",owner);
+        user.set(owner);
+        return owner;
+    }
+    void selectStudy(UUID profile,long revision){
+        log.updateEntryProfiles(Map.of("revision",revision,"changes",Map.of("STUDY",profile)));
+    }
+    void assertCode(Runnable action,String code){
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(StudyException.class,e->assertThat(e.code).isEqualTo(code));
+    }
+    int rows(String table,UUID owner){
+        return db.queryForObject("select count(*) from "+table+" where owner_id=?",Integer.class,owner);
+    }
+
+    @Test void oldOpenIsPreservedUntilExplicitChoiceAndOverlapIsClear(){
+        time.set(T-32*86400);
+        var original=commands.execute("start",null,op().put("title","Different older topic"),true);
+        UUID old=UUID.fromString(original.path("sessionId").asString());
+        time.set(T);
+        var attempt=startTimer();
+        var recovered=commands.execute("start",null,attempt,true);
+        assertThat(recovered.path("startDisposition").asString()).isEqualTo("EXISTING_OPEN");
+        assertThat(recovered.path("startedAt")).isEqualTo(original.path("startedAt"));
+        assertThat(recovered.path("timeMode").asString()).isEqualTo("OBSERVATION");
+        assertThat(recovered.at("/provisional/measuredSeconds").asLong()).isZero();
+        assertThat(recovered.path("bindingState").asString()).isEqualTo("UNBOUND");
+        var request=op().put("reason","synthetic").put("effectiveStart",LearningRecords.iso(T-10)).put("effectiveEnd",LearningRecords.iso(T));
+        request.set("summary",summary());
+        request.putArray("allocations").addObject().put("date","2026-10-31").put("effectiveSeconds",10);
+        assertCode(()->commands.execute("manual",null,request,true),"OVERLAP");
+        assertThat(read.detail(old).path("revision").asLong()).isEqualTo(1);
+        commands.execute("cancel",old,cmd(1).put("reason","Explicit synthetic choice"),true);
+        var fresh=commands.execute("start",null,startTimer(),true);
+        assertThat(fresh.path("sessionId")).isNotEqualTo(original.path("sessionId"));
+        assertThat(fresh.path("startedAt").asString()).isEqualTo(LearningRecords.iso(T));
+        assertThat(fresh.path("startDisposition").asString()).isEqualTo("CREATED");
+        assertThat(commands.execute("start",null,attempt,true)).isEqualTo(recovered);
+    }
+
+    @Test void timerUsesPausedUnionWithoutCreatingObservationAndOldCompleteStaysLedgerOnly(){
+        time.set(Instant.parse("2026-12-25T13:57:00Z").getEpochSecond());
+        long start=time.get();
+        var key=startTimer();
+        var opened=commands.execute("start",null,key,true);
+        var id=UUID.fromString(opened.path("sessionId").asString());
+        assertCode(()->challenge(id,secret),"REVISION_CONFLICT");
+        time.set(start+120);commands.execute("pause",id,cmd(1),true);
+        time.set(start+210);commands.execute("resume",id,cmd(2),true);
+        time.set(start+420);
+        assertThat(commands.execute("start",null,key,true)).isEqualTo(opened);
+        var receipt=commands.execute("complete",id,finish(3),true);
+        assertThat(receipt.path("effectiveSeconds").asInt()).isEqualTo(330);
+        assertThat(receipt.path("timeMode").asString()).isEqualTo("CHAT_TIMER");
+        assertThat(receipt.at("/original/measuredSeconds").asInt()).isZero();
+        assertThat(receipt.at("/original/manualPausedSeconds").asInt()).isEqualTo(90);
+        assertThat(receipt.has("logPostId")).isFalse();
+        assertThat(rows("study_learning_observation",OWNER)).isZero();
+        assertThat(rows("public.log_posts",OWNER)).isZero();
+    }
+
+    @Test void integratedFinishSplitsMidnightPreservesProfilesAndRecoversLostResponse()throws Exception{
+        var owner=syntheticOwner();
+        UUID active=profile("active"), study=profile("study");
+        selectStudy(study,0);
+        db.update("update public.log_drafts set text='preserved draft' where owner_id=? and profile_id=?",owner,study);
+        long start=Instant.parse("2026-10-31T14:58:00Z").getEpochSecond();
+        time.set(start);
+        UUID id=timer();
+        time.set(start+60);commands.execute("pause",id,cmd(1),true);
+        time.set(start+180);commands.execute("resume",id,cmd(2),true);
+        time.set(start+300);
+        assertCode(()->commands.execute("finish",id,finishWithLog(2),true),"REVISION_CONFLICT");
+        var body=finishWithLog(3);
+        try(var executor=Executors.newSingleThreadExecutor()) {
+            var concurrent=executor.submit(()->{
+                user.set(owner);
+                try {return commands.execute("finish",id,finishWithLog(3),true);}
+                finally {user.remove();}
+            });
+            JsonNode first;
+            try {
+                first=commands.execute("finish",id,body,true);
+                assertThatThrownBy(concurrent::get).hasCauseInstanceOf(StudyException.class);
+            } catch(StudyException e) {
+                assertThat(e.code).isEqualTo("REVISION_CONFLICT");
+                first=concurrent.get();
+            }
+            var key=UUID.fromString(first.path("operationKey").asString());
+            assertThat(read.receipt(key)).isEqualTo(first);
+            assertThat(read.detail(id).path("logPostId")).isEqualTo(first.path("logPostId"));
+            assertThat(first.path("nextStudyPoint").asString()).isEqualTo("Synthetic next step");
+            assertThat(first.path("effectiveSeconds").asInt()).isEqualTo(180);
+            assertThat(first.at("/allocations/0/effectiveSeconds").asInt()).isEqualTo(60);
+            assertThat(first.at("/allocations/1/effectiveSeconds").asInt()).isEqualTo(120);
+            assertThat(read.statistics(LocalDate.parse("2026-10-31"),LocalDate.parse("2026-11-02"))
+                .path("totalSeconds").asInt()).isEqualTo(180);
+            var same=finishWithLog(3).put("operationKey",key.toString());
+            assertThat(commands.execute("finish",id,same,true)).isEqualTo(first);
+            assertCode(()->commands.execute("finish",id,same.put("logText","Different"),true),"REVISION_CONFLICT");
+            assertThat(first.path("logPostId").asString()).isEqualTo(db.queryForObject(
+                "select id::text from public.log_posts where owner_id=? and profile_id=? and text='Synthetic LOG'",String.class,owner,study));
+            assertThat(read.context(1,"").at("/recent/0/summary/summaryCoverage").asString()).isEqualTo("PARTIAL_CONTEXT");
+            assertThat(read.context(1,"").at("/recent/0/summary/nextStudyPoint").asString()).isEqualTo("Synthetic next step");
+        }
+        assertThat(rows("public.log_posts",owner)).isEqualTo(1);
+        assertThat(rows("study_learning_session",owner)).isEqualTo(1);
+        assertThat(db.queryForObject("select active_profile_id from public.log_workspaces where owner_id=?",UUID.class,owner)).isEqualTo(active);
+        assertThat(db.queryForObject("select text from public.log_drafts where owner_id=? and profile_id=?",String.class,owner,study)).isEqualTo("preserved draft");
+    }
+
+    @Test void timerRejectsInstantAndStaleAndStopsAccountingDuringPause(){
+        UUID id=timer();
+        assertCode(()->commands.execute("complete",id,finish(1),true),"NO_EFFECTIVE_TIME");
+        time.set(T+1);commands.execute("pause",id,cmd(1),true);
+        time.set(T+121);
+        assertThat(commands.execute("complete",id,finish(2),true).path("effectiveSeconds").asInt()).isEqualTo(1);
+        UUID stale=timer();
+        time.addAndGet(LearningTime.MAX_TIMER_SECONDS+1);
+        assertCode(()->commands.execute("finish",stale,finishWithLog(1),true),"CHAT_TIMER_STALE");
+        assertThat(read.current().at("/session/chatTimer/stale").asBoolean()).isTrue();
+        assertThat(read.detail(stale).path("status").asString()).isEqualTo("ACTIVE");
+    }
+
+    @Test void profileAndReceiptFailuresRollbackTheWholeFinish() {
+        var owner=syntheticOwner();
+        var fallback=profile("fallback");
+        UUID chosen=profile("chosen");
+        UUID id=timer();
+        time.set(T+60);
+        var request=finishWithLog(1);
+        assertCode(()->commands.execute("finish",id,request,false),"FORBIDDEN");
+        assertCode(()->commands.execute("finish",id,request.deepCopy().put("profileId",fallback.toString()),true),"INVALID_STUDY_DATA");
+        user.set(OTHER);
+        assertCode(()->commands.execute("finish",id,request,true),"NOT_FOUND");
+        user.set(owner);
+        assertCode(()->commands.execute("finish",id,request,true),"STUDY_LOG_PROFILE_REQUIRED");
+        selectStudy(chosen,0);
+        db.update("update public.log_profiles set deleted_at=now() where id=? and owner_id=?",chosen,owner);
+        assertCode(()->commands.execute("finish",id,request,true),"STUDY_LOG_PROFILE_REQUIRED");
+        assertNoFinish(owner,id);
+        UUID replacement=profile("replacement");
+        selectStudy(replacement,2);
+        db.execute("alter table study_learning_operation add constraint reject_finish check (action<>'finish')");
+        assertThatThrownBy(()->commands.execute("finish",id,request,true))
+            .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertNoFinish(owner,id);
+        db.execute("alter table study_learning_operation drop constraint reject_finish");
+        var receipt=commands.execute("finish",id,request,true);
+        assertThat(receipt.path("effectiveSeconds").asInt()).isEqualTo(60);
+        assertThat(rows("public.log_posts",owner)).isEqualTo(1);
+        assertThat(db.queryForObject("select profile_id from public.log_posts where owner_id=?",UUID.class,owner))
+            .isEqualTo(replacement);
+    }
+
+    private void assertNoFinish(UUID owner,UUID id){
+        assertThat(read.detail(id).path("status").asString()).isEqualTo("ACTIVE");
+        assertThat(read.detail(id).path("revision").asInt()).isEqualTo(1);
+        assertThat(rows("study_learning_day",owner)).isZero();
+        assertThat(rows("public.log_posts",owner)).isZero();
+        assertThat(rows("study_learning_operation",owner)).isEqualTo(1);
     }
 }

@@ -14,13 +14,15 @@ class LearningRecords {
     final JdbcTemplate db;
     LearningRecords(JdbcTemplate db) { this.db=db; }
 
-    record Session(UUID id,String status,String source,long started,Long ended,long revision,boolean deleted,
-                   JsonNode summary,String provenance,JsonNode original,long effectiveStart,Long effectiveEnd) {}
+    record Session(UUID id,String status,String source,String timeMode,long started,Long ended,long revision,boolean deleted,
+                   JsonNode summary,String provenance,JsonNode original,long effectiveStart,Long effectiveEnd) {
+        boolean chatTimer() { return "CHAT_TIMER".equals(timeMode); }
+    }
     List<Session> sessions(UUID owner,String clause,Object... args) {
         var params=new ArrayList<Object>(); params.add(owner); Collections.addAll(params,args);
         return db.query("select * from study_learning_session where owner_id=? "+clause,
             (r,i)->new Session(r.getObject("id",UUID.class),r.getString("status"),r.getString("source"),
-                r.getLong("started"),r.getObject("ended",Long.class),r.getLong("revision"),r.getBoolean("deleted"),
+                r.getString("time_mode"),r.getLong("started"),r.getObject("ended",Long.class),r.getLong("revision"),r.getBoolean("deleted"),
                 JSON.readTree(r.getString("summary")),r.getString("provenance"),
                 r.getString("original")==null?null:JSON.readTree(r.getString("original")),
                 r.getLong("effective_start"),r.getObject("effective_end",Long.class)),params.toArray());
@@ -49,9 +51,14 @@ class LearningRecords {
     LearningTime.Totals time(UUID owner,Session s,long end) {
         var obs=db.query("select started,ended,state from study_learning_observation where owner_id=? and session_id=?",
             (r,i)->new LearningTime.Span(r.getLong(1),r.getLong(2),r.getString(3)),owner,s.id());
-        var pauses=db.query("select started,coalesce(ended,?) from study_learning_pause where owner_id=? and session_id=?",
-            (r,i)->new LearningTime.Span(r.getLong(1),r.getLong(2),"MANUAL_PAUSED"),end,owner,s.id());
-        return LearningTime.project(s.started(),end,obs,pauses);
+        return LearningTime.project(s.started(),end,obs,pauses(owner,s.id(),end));
+    }
+    Map<LocalDate,Long> timerDays(UUID owner,Session s,long end) {
+        return LearningTime.timerDays(s.started(),end,pauses(owner,s.id(),end));
+    }
+    private List<LearningTime.Span> pauses(UUID owner,UUID id,long end) {
+        return db.query("select started,coalesce(ended,?) from study_learning_pause where owner_id=? and session_id=?",
+            (r,i)->new LearningTime.Span(r.getLong(1),r.getLong(2),"MANUAL_PAUSED"),end,owner,id);
     }
     static ObjectNode breakdown(LearningTime.Totals t) {
         var out=JSON.createObjectNode();
@@ -66,6 +73,7 @@ class LearningRecords {
     static ObjectNode header(Session s) {
         var out=JSON.createObjectNode();
         out.put("sessionId",s.id().toString()).put("status",s.status()).put("source",s.source())
+            .put("timeMode",s.source().equals("MANUAL")?"MANUAL":s.timeMode())
             .put("revision",s.revision()).put("deleted",s.deleted()).put("provenance",s.provenance())
             .put("startedAt",iso(s.started())).put("endedAt",iso(s.ended()))
             .put("effectiveStart",iso(s.effectiveStart())).put("effectiveEnd",iso(s.effectiveEnd()))
@@ -81,11 +89,23 @@ class LearningRecords {
             (r,i)->Map.entry(r.getString(1),r.getLong(2)),owner,s.id());
         long effective=0;
         for(var e:entries) {days.addObject().put("date",e.getKey()).put("effectiveSeconds",e.getValue());effective+=e.getValue();}
-        out.put("effectiveSeconds",effective);
+        out.put("effectiveSeconds",effective)
+            .put("nextStudyPoint",s.summary().path("nextStudyPoint").asString(null));
+        if(s.original()!=null && s.original().has("logPostId"))out.set("logPostId",s.original().path("logPostId"));
         if(s.ended()==null) {
             out.set("provisional",breakdown(time(owner,s,Math.max(s.started(),now))));
             var binding=db.query("select case when token_hash is null then 'UNBOUND' when lease_until>=? then 'CONNECTED' else 'DISCONNECTED' end from study_learning_binding where owner_id=? and session_id=?",
                 (r,i)->r.getString(1),now,owner,s.id());
+            if(s.chatTimer()){
+                long elapsed=now-s.started();
+                var timer=out.putObject("chatTimer").put("stale",elapsed>LearningTime.MAX_TIMER_SECONDS);
+                if(elapsed>=0 && elapsed<=LearningTime.MAX_TIMER_SECONDS){
+                    var projected=timerDays(owner,s,now);
+                    timer.put("effectiveSeconds",projected.values().stream().mapToLong(Long::longValue).sum());
+                    var allocations=timer.putArray("allocations");
+                    projected.forEach((date,seconds)->allocations.addObject().put("date",date.toString()).put("effectiveSeconds",seconds));
+                }
+            }
             out.put("bindingState",binding.stream().findFirst().orElse("UNBOUND")).put("asOf",iso(now));
         }
         return out;
@@ -101,6 +121,6 @@ class LearningRecords {
             select id from study_learning_session where owner_id=? and id<>? and not deleted and status<>'CANCELLED'
             and effective_start < ? and (effective_end is null or effective_end > ? and effective_end > effective_start) limit 1
             """,(r,i)->r.getString(1),owner,id,end,start);
-        if(!overlaps.isEmpty()) throw new StudyException(409,"OVERLAP","겹치는 대화 기록 "+overlaps.getFirst());
+        if(!overlaps.isEmpty()) throw new StudyException(409,"OVERLAP","시간이 겹치는 학습 기록이 있습니다.");
     }
 }
