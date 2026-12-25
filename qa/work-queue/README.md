@@ -42,3 +42,11 @@ Lenovo의 인증된 고정 HTTPS 접수, 실제 Chrome 지정 프로젝트의 �
 4. 이상이 생기면 새 발신을 일시 중지하고 호환 버전의 `WQ_LEGACY_PAUSED=true`를 유지한다. 데이터 스키마와 대기열을 보존한 채 코드·설정을 복귀한다. 원래 요청 키로 POS 영수증과 TEAM의 수신·반영을 대조하고 다시 연결한다.
 
 자동 시험의 결과는 실제 Chrome 및 Codex 첫 입력 인수 결과와 따로 기록한다.
+
+## Railway DEV 수동 업무
+
+POS API의 `hosted-dev` 프로필에서만 `WQ_HOSTED_DEV=true`를 사용할 수 있다. `WQ_PHASE1_ENABLED=true`와 DEV 전용 `WQ_WORKER_TOKEN`으로 수동 접수와 TEAM 서비스 연결을 켠다. 기존 소유자 고정 및 Kafka 경로는 별도 모드로 유지한다.
+
+브라우저 세션의 사용자 UUID로 보드, 접수, 영수증과 수정 요청을 격리한다. 정상 세션에서 `POST /api/workflow/work-queue/events`로 요청 UUID와 업무 내용을 보내고, `GET /api/workflow/work-queue/receipt?requestId=…`에서 그 요청을 조회한다. 요청 UUID는 업무 UUID 및 표시 ID와 별개다. 조회와 개정 번호를 쓰는 편집은 `POST /api/workflow/work-queue/relay`를 사용한다.
+
+TEAM 서비스는 DEV 작업자 자격으로 `POST /bridge/owners`에서 처리할 소유자 목록을 받고 각 브리지 호출에 `X-Work-Queue-Owner`를 넣는다. 브리지 URL의 접두사는 `/api/workflow/work-queue`다. 접수 후 저장과 적용은 각각 확인한다. 수동 업무 모드의 ChatGPT와 Codex 접수는 비활성이다.

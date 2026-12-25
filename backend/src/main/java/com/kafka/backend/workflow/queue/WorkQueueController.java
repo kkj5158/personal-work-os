@@ -16,6 +16,7 @@ import static com.kafka.backend.workflow.queue.WorkQueueIntake.rejected;
 @RestController
 @RequestMapping(WorkQueueConfig.WEB)
 public class WorkQueueController {
+    private static final String BRIDGE_OWNER = "X-Work-Queue-Owner";
     private final WorkQueueConfig config;
     private final WorkQueueIntake intake;
     private final WorkQueueRelay relay;
@@ -33,7 +34,7 @@ public class WorkQueueController {
     @GetMapping("/status")
     public Map<String,Object> status() {
         UUID owner=owner();
-        return Map.of("online",relay.online(owner),"receipts",intake.pending(owner));
+        return Map.of("online",relay.online(owner),"receipts",intake.pending(owner),"hosted",config.hostedDev);
     }
 
     @PostMapping("/events")
@@ -65,35 +66,46 @@ public class WorkQueueController {
         return response;
     }
 
+    @PostMapping("/bridge/owners")
+    public Map<String,Object> owners(@RequestHeader(value="X-Work-Queue-Worker",required=false) String token,
+            @RequestBody JsonNode input) {
+        config.requireTransport(token,true);
+        if (!config.hostedDev) throw rejected(404,"HOSTED_WORKER_DISABLED");
+        requireEnvironment(input);
+        relay.hostedHeartbeat();
+        var owners=relay.waitingOwners();
+        owners.addAll(intake.waitingOwners());
+        return Map.of("version",1,"environment",intake.environment(),"owners",owners);
+    }
+
     @PostMapping("/bridge/poll")
     public Map<String,Object> poll(@RequestHeader(value="X-Work-Queue-Worker",required=false) String token,
-            @RequestBody JsonNode input) {
-        UUID owner=config.ownerFor(token,true);
-        if (!intake.environment().equals(input.path("environment").asText()))
-            throw rejected(403,"WRONG_ENVIRONMENT");
+            @RequestHeader(value=BRIDGE_OWNER,required=false) String ownerHeader,@RequestBody JsonNode input) {
+        UUID owner=workerOwner(token,ownerHeader);
+        requireEnvironment(input);
         return Map.of("version",1,"ownerId",owner,"environment",intake.environment(),
                 "events",intake.pull(owner),"requests",relay.poll(owner));
     }
 
     @PostMapping("/bridge/ack")
     public ResponseEntity<Void> ack(@RequestHeader(value="X-Work-Queue-Worker",required=false) String token,
-            @RequestBody List<JsonNode> input) {
-        intake.feedback(config.ownerFor(token,true),input);
+            @RequestHeader(value=BRIDGE_OWNER,required=false) String ownerHeader,@RequestBody List<JsonNode> input) {
+        intake.feedback(workerOwner(token,ownerHeader),input);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/bridge/answer")
     public ResponseEntity<Void> answer(@RequestHeader(value="X-Work-Queue-Worker",required=false) String token,
-            @RequestBody JsonNode input) {
-        UUID owner=config.ownerFor(token,true);
+            @RequestHeader(value=BRIDGE_OWNER,required=false) String ownerHeader,@RequestBody JsonNode input) {
+        UUID owner=workerOwner(token,ownerHeader);
         relay.answer(owner,WorkQueueIntake.uuid(input.path("id").asText()),input.path("result"));
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/bridge/registrations")
     public ResponseEntity<Void> registrations(@RequestHeader(value="X-Work-Queue-Worker",required=false) String token,
-            @RequestBody JsonNode input) {
-        UUID owner=config.ownerFor(token,true);
+            @RequestHeader(value=BRIDGE_OWNER,required=false) String ownerHeader,@RequestBody JsonNode input) {
+        UUID owner=workerOwner(token,ownerHeader);
         if (!input.path("registrations").isArray() || input.path("registrations").size()>200)
             throw rejected(400,"INVALID_REGISTRATIONS");
         intake.updateRegistration(owner,input);
@@ -110,6 +122,16 @@ public class WorkQueueController {
     public Map<String,Object> codexReceipt(@RequestHeader(value="X-Work-Queue-Codex",required=false) String token,
             @RequestParam UUID requestId) {
         return find(config.ownerFor(token,false),"CODEX",requestId);
+    }
+
+    private void requireEnvironment(JsonNode input) {
+        if (!intake.environment().equals(input.path("environment").asText()))
+            throw rejected(403,"WRONG_ENVIRONMENT");
+    }
+
+    private UUID workerOwner(String token,String ownerHeader) {
+        config.requireTransport(token,true);
+        return config.workerOwner(ownerHeader);
     }
 
     private UUID owner() {

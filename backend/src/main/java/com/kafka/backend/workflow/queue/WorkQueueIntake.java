@@ -149,6 +149,15 @@ public class WorkQueueIntake {
     }
 
     @Transactional
+    List<UUID> waitingOwners() {
+        return db.query("""
+            SELECT owner_id FROM wq_intake_event
+             WHERE environment=? AND stored_at IS NULL AND failure IS NULL
+               AND (lease_until IS NULL OR lease_until<=now())
+             GROUP BY owner_id ORDER BY min(created_at),owner_id LIMIT 64
+            """,(rs,n)->rs.getObject(1,UUID.class),environment);
+    }
+
     public List<Map<String,Object>> pull(UUID owner) {
         return db.query("""
             WITH batch AS (

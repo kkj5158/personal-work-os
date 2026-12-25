@@ -11,7 +11,7 @@ import java.util.concurrent.*;
 
 import static com.kafka.backend.workflow.queue.WorkQueueIntake.rejected;
 
-/** A desktop-initiated relay. Results live only until the waiting HTTPS request returns. */
+/** Results live only until the waiting HTTPS request returns. */
 @Component
 public class WorkQueueRelay {
     private record Request(UUID owner,JsonNode body,CompletableFuture<JsonNode> result) {}
@@ -19,15 +19,30 @@ public class WorkQueueRelay {
     private final ConcurrentMap<UUID,Instant> heartbeats = new ConcurrentHashMap<>();
     private final Semaphore slots = new Semaphore(64);
     private final WorkQueueIntake intake;
+    private final WorkQueueConfig config;
+    private volatile Instant hostedHeartbeat=Instant.EPOCH;
 
-    public WorkQueueRelay(WorkQueueIntake intake) { this.intake=intake; }
+    public WorkQueueRelay(WorkQueueIntake intake,WorkQueueConfig config) {
+        this.intake=intake;
+        this.config=config;
+    }
+
+    public void hostedHeartbeat() { hostedHeartbeat=Instant.now(); }
+
+    public Set<UUID> waitingOwners() {
+        var owners = new LinkedHashSet<UUID>();
+        for (var request : requests.values())
+            if (!request.result().isDone()) owners.add(request.owner());
+        return owners;
+    }
 
     public boolean online(UUID owner) {
-        return heartbeats.getOrDefault(owner,Instant.EPOCH).plusSeconds(18).isAfter(Instant.now());
+        Instant last=config.hostedDev?hostedHeartbeat:heartbeats.getOrDefault(owner,Instant.EPOCH);
+        return last.plusSeconds(18).isAfter(Instant.now());
     }
 
     public List<Map<String,Object>> poll(UUID owner) {
-        heartbeats.put(owner,Instant.now());
+        if (!config.hostedDev) heartbeats.put(owner,Instant.now());
         return requests.entrySet().stream().filter(e -> e.getValue().owner().equals(owner)
                   && !e.getValue().result().isDone()).limit(16)
                 .map(e -> Map.<String,Object>of("id",e.getKey(),"body",e.getValue().body())).toList();
@@ -47,7 +62,7 @@ public class WorkQueueRelay {
     public long timeoutMillis() { return Duration.ofSeconds(12).toMillis(); }
 
     public CompletableFuture<JsonNode> request(UUID owner,JsonNode body) {
-        if (!online(owner)) throw rejected(503,"DESKTOP_OFFLINE");
+        if (!online(owner)) throw rejected(503,config.hostedDev?"WORKER_OFFLINE":"DESKTOP_OFFLINE");
         if (!slots.tryAcquire()) throw rejected(503,"RELAY_BUSY");
         UUID id=UUID.randomUUID();
         var request=new Request(owner,body,new CompletableFuture<>());

@@ -36,6 +36,7 @@ export type Detail = Card & {
 };
 export type QueueStatus = {
   online: boolean;
+  hosted?: boolean;
   receipts: { goalId: string; displayId: string; waiting: number; rejected: number; createdAt: string }[];
 };
 export type Write = { route: "relay" | "events"; body: Record<string, unknown> };
