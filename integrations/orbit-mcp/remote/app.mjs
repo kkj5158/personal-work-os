@@ -24,6 +24,11 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
  const publicKey={...jwk};delete publicKey.d;const verifier=createLocalJWKSet({keys:[publicKey]});
  const signingKey=await importJWK(jwk,'ES256');
  const allTools=[...tools,...moneyTools,...diaryTools,...queueTools,...studyTools],scopes=new Set([MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
+ const mapTools=studyTools.filter(tool=>studyDefinition(tool.name)?.map);
+ const mapPath='/mcp/study-map',mapResource=config.issuer+mapPath;
+ const mapScopes=new Set([MONEY_READ,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
+ const resources=new Map([[config.resource,scopes],[mapResource,mapScopes]]);
+ const metadataPath='/.well-known/oauth-protected-resource/mcp',mapMetadataPath='/.well-known/oauth-protected-resource'+mapPath;
  upstream??=new Upstream(config,store,{fetcher});
  const provider=new Provider(config.issuer,{
   adapter:store.adapter(),jwks:{keys:[jwk]},
@@ -39,7 +44,11 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
    clientIdMetadataDocument:{enabled:false},requestObjects:{enabled:false},
    revocation:{enabled:true},userinfo:{enabled:false},rpInitiatedLogout:{enabled:false},pushedAuthorizationRequests:{enabled:false},
    resourceIndicators:{enabled:true,defaultResource:()=>config.resource,useGrantedResource:()=>true,
-    getResourceServerInfo:(_ctx,resource)=>{if(resource!==config.resource)throw new errors.InvalidTarget();return {scope:[...scopes].join(' '),audience:config.resource,accessTokenTTL:300,accessTokenFormat:'jwt',jwt:{sign:{alg:'ES256'}}};}}
+    getResourceServerInfo:(_ctx,resource)=>{
+     const allowed=resources.get(resource);
+     if(!allowed)throw new errors.InvalidTarget();
+     return {scope:[...allowed].join(' '),audience:resource,accessTokenTTL:300,accessTokenFormat:'jwt',jwt:{sign:{alg:'ES256'}}};
+    }}
   },
   extraClientMetadata:{properties:['orbit_policy'],validator:(_ctx,_key,_value,metadata)=>{
    const value=metadata.redirect_uris;
@@ -79,31 +88,41 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
   next();
  });
  const resourceMetadata={resource:config.resource,authorization_servers:[config.issuer],scopes_supported:[...scopes],bearer_methods_supported:['header'],resource_name:'ORBIT POS private archive and operating console'};
- app.get(['/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'],(_req,res)=>res.set('Access-Control-Allow-Origin','*').json(resourceMetadata));
+ app.get(['/.well-known/oauth-protected-resource',metadataPath],(_req,res)=>res.set('Access-Control-Allow-Origin','*').json(resourceMetadata));
+ app.get(mapMetadataPath,(_req,res)=>res.set('Access-Control-Allow-Origin','*').json({
+  ...resourceMetadata,resource:mapResource,scopes_supported:[...mapScopes],resource_name:'ORBIT POS Study Map',
+ }));
  // Owner decision 2026-11-21: new connections request baseline read plus private diary read.
  // Clients without a scope picker (Claude web) take this challenge scope; the consent screen
  // still lists the diary warning and every write scope still needs its own fresh consent.
- const authChallenge=(res,status,error)=>res.status(status).set('WWW-Authenticate','Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", scope="'+MONEY_READ+' '+DIARY_READ+'"'+(error?', error="'+error+'"':'')).json({error:error||'unauthorized'});
+ const authChallenge=(res,status,resource,error)=>{
+  const map=resource===mapResource;
+  return res.status(status).set('WWW-Authenticate','Bearer resource_metadata="'+config.issuer+(map?mapMetadataPath:metadataPath)+'", scope="'+MONEY_READ+' '+(map?STUDY_MAP_READ:DIARY_READ)+'"'+(error?', error="'+error+'"':'')).json({error:error||'unauthorized'});
+ };
  async function authenticate(req,res,next){
+  const resource=req.path.startsWith(mapPath)?mapResource:config.resource;
+  const challenge=(status,error)=>authChallenge(res,status,resource,error);
   try{
-   if(req.headers.origin&&req.headers.origin!==config.issuer&&req.headers.origin!=='https://chatgpt.com')return authChallenge(res,403,'invalid_request');
-   const match=/^Bearer ([A-Za-z0-9._-]+)$/.exec(req.headers.authorization||'');if(!match)return authChallenge(res,401);
-   const {payload}=await jwtVerify(match[1],verifier,{issuer:config.issuer,audience:config.resource,algorithms:['ES256'],typ:'at+jwt',requiredClaims:['sub','exp','iat','client_id','orbit_grant'],clockTolerance:0});
-   if(!uuid.test(payload.sub))return authChallenge(res,401,'invalid_token');
+   if(req.headers.origin&&req.headers.origin!==config.issuer&&req.headers.origin!=='https://chatgpt.com')return challenge(403,'invalid_request');
+   const match=/^Bearer ([A-Za-z0-9._-]+)$/.exec(req.headers.authorization||'');if(!match)return challenge(401);
+   const {payload}=await jwtVerify(match[1],verifier,{issuer:config.issuer,audience:resource,algorithms:['ES256'],typ:'at+jwt',requiredClaims:['sub','exp','iat','client_id','orbit_grant'],clockTolerance:0});
+   if(!uuid.test(payload.sub))return challenge(401,'invalid_token');
    const granted=new Set(typeof payload.scope==='string'?payload.scope.split(' '):[]);
-   if(!granted.has(MONEY_READ)||[...granted].some(s=>!scopes.has(s)))return authChallenge(res,403,'insufficient_scope');
+   if(!granted.has(MONEY_READ)||[...granted].some(s=>!resources.get(resource).has(s)))return challenge(403,'insufficient_scope');
    const grant=await provider.Grant.find(payload.orbit_grant);
-   if(!grant||grant.accountId!==payload.sub||grant.clientId!==payload.client_id||[...granted].some(s=>!grant.getResourceScope(config.resource).split(' ').includes(s)))return authChallenge(res,401,'invalid_token');
+   if(!grant||grant.accountId!==payload.sub||grant.clientId!==payload.client_id||[...granted].some(s=>!grant.getResourceScope(resource).split(' ').includes(s)))return challenge(401,'invalid_token');
    if(limited('user:'+payload.sub,60,60))return res.status(429).set('Retry-After','60').json({error:'rate_limited'});
-   req.orbitUser=payload.sub;req.orbitScopes=granted;req.orbitClaims=payload;next();
-  }catch{return authChallenge(res,401,'invalid_token');}
+   req.orbitUser=payload.sub;req.orbitScopes=granted;req.orbitClaims=payload;req.orbitResource=resource;next();
+  }catch{return challenge(401,'invalid_token');}
  }
- app.post('/mcp',authenticate,express.json({limit:'64kb',strict:true}),async(req,res)=>{
+ app.post(['/mcp',mapPath],authenticate,express.json({limit:'64kb',strict:true}),async(req,res)=>{
+  const mapOnly=req.orbitResource===mapResource;
   const server=new Server({name:'orbit-pos-context-v1',version:'1.0.0'},{capabilities:{tools:{}}});
-  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:allTools.map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
+  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(mapOnly?mapTools:allTools).map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    try{
     const study=studyDefinition(params.name),queue=queueDefinition(params.name),diary=diaryDefinition(params.name),money=definition(params.name),permission=study??queue??diary??money,args={...params.arguments};
+    if(mapOnly&&!study?.map)throw Error('FORBIDDEN');
     if(params.name==='work_queue_observe' && !args.conversationId){
      // This identifier is anonymized. It is neither an authority nor a deep link.
      const session=params._meta?.['openai/session'];
@@ -113,7 +132,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
     }
     const handoffMode=params.name==='work_queue_observe'?args.handoffMode:undefined;
     if(study)validateStudy(params.name,args);else if(queue)validateQueue(params.name,args);else if(diary)validateDiary(params.name,args);else if(money)validateMoney(params.name,args);else validate(params.name,args);
-    if(study&&!req.orbitScopes.has(study.scope))return {isError:true,content:[{type:'text',text:'STUDY consent required: '+study.scope}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="'+study.scope+'"']}};
+    if(study&&!req.orbitScopes.has(study.scope))return {isError:true,content:[{type:'text',text:'STUDY consent required: '+study.scope}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+(mapOnly?mapMetadataPath:metadataPath)+'", error="insufficient_scope", scope="'+study.scope+'"']}};
     if(queue&&!req.orbitScopes.has(queue.scope))return {isError:true,content:[{type:'text',text:'FORBIDDEN: Fresh explicit orbit:write:work-queue consent required. Existing grants cannot manage the queue.'}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="orbit:write:work-queue"']}};
     if(diary&&!req.orbitScopes.has(diary.scope))return {isError:true,content:[{type:'text',text:'FORBIDDEN: Fresh explicit '+diary.scope+' consent required. Existing grants do not include private diary access.'}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="'+diary.scope+'"']}};
     if(money&&!req.orbitScopes.has(money.scope))return {isError:true,content:[{type:'text',text:'FORBIDDEN: Fresh explicit orbit:write:money consent required. Existing read grants cannot write.'}],_meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.issuer+'/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="orbit:write:money"']}};
@@ -121,7 +140,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
     const proof=async({method,path,body})=>{
      // Grant revocation is checked again immediately before issuing a request-bound entitlement.
      const grant=await provider.Grant.find(req.orbitClaims.orbit_grant);
-     if(!grant||grant.accountId!==req.orbitUser||grant.clientId!==req.orbitClaims.client_id||!grant.getResourceScope(config.resource).split(' ').includes(permission.scope))throw Error('FORBIDDEN');
+     if(!grant||grant.accountId!==req.orbitUser||grant.clientId!==req.orbitClaims.client_id||!grant.getResourceScope(req.orbitResource).split(' ').includes(permission.scope))throw Error('FORBIDDEN');
      const hash=v=>createHash('sha256').update(v).digest('hex');
      return new SignJWT({purpose:study?.map?'orbit-study-map-v1':study?'orbit-study-v1':queue?'orbit-work-queue-v1':diary?'orbit-diary-v1':'orbit-money-v1',scope:permission.scope,upstream_client:config.upstreamClient,upstream_hash:hash(token),request_hash:hash(method+'\n'+path+'\n'+body),orbit_grant:req.orbitClaims.orbit_grant,client_id:req.orbitClaims.client_id}).setProtectedHeader({alg:'ES256',kid:jwk.kid,typ:'JWT'}).setIssuer(config.issuer).setAudience(config.api).setSubject(req.orbitUser).setIssuedAt().setExpirationTime('30s').setJti(opaque()).sign(signingKey);
     };
@@ -149,7 +168,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
   try{await server.connect(transport);await transport.handleRequest(req,res,req.body);}
   catch{if(!res.headersSent)res.status(500).json({jsonrpc:'2.0',id:null,error:{code:-32603,message:'MCP request unavailable'}});}
  });
- app.all('/mcp',authenticate,(_req,res)=>res.status(405).set('Allow','POST').json({error:'method_not_allowed'}));
+ app.all(['/mcp',mapPath],authenticate,(_req,res)=>res.status(405).set('Allow','POST').json({error:'method_not_allowed'}));
  const form=express.urlencoded({extended:false,limit:'8kb',parameterLimit:8});
  app.get('/interaction',async(req,res,next)=>{
   try{
@@ -157,7 +176,11 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
    if(d.prompt.name==='login')return res.redirect(303,upstream.authorize(d.uid));
    if(d.prompt.name!=='consent')throw Error('INTERACTION_INVALID');
    const client=await provider.Client.find(d.params.client_id);
-   const csrf=opaque(),requested=new Set(String(d.params.scope??'').split(' ')),write=requested.has(MONEY_WRITE),diaryRead=requested.has(DIARY_READ),diaryWrite=requested.has(DIARY_WRITE),queueWrite=requested.has(QUEUE_WRITE),studyRead=requested.has(STUDY_READ),studyWrite=requested.has(STUDY_WRITE),mapRead=requested.has(STUDY_MAP_READ),mapPropose=requested.has(STUDY_MAP_PROPOSE);store.put('Csrf',d.uid,{csrf,write,diaryRead,diaryWrite,queueWrite,studyRead,studyWrite,mapRead,mapPropose,subject:d.session.accountId,clientId:client.clientId},600);
+   const indicators=[d.params.resource].flat().filter(Boolean);
+   const mapOnly=indicators.length===1&&indicators[0]===mapResource;
+   const requested=new Set(String(d.params.scope??'').split(' ').filter(scope=>!mapOnly||mapScopes.has(scope)));
+   const csrf=opaque(),write=requested.has(MONEY_WRITE),diaryRead=requested.has(DIARY_READ),diaryWrite=requested.has(DIARY_WRITE),queueWrite=requested.has(QUEUE_WRITE),studyRead=requested.has(STUDY_READ),studyWrite=requested.has(STUDY_WRITE),mapRead=requested.has(STUDY_MAP_READ),mapPropose=requested.has(STUDY_MAP_PROPOSE);
+   store.put('Csrf',d.uid,{csrf,requested:[...requested],subject:d.session.accountId,clientId:client.clientId},600);
    // no-referrer can make Chromium navigation POSTs carry Origin:null. Keep
    // strict Origin/CSRF checks and expose referrers only within this origin.
    res.set('Referrer-Policy','same-origin');
@@ -183,7 +206,8 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
    if(details.missingOIDCScope)grant.addOIDCScope(details.missingOIDCScope.join(' '));
    if(details.missingOIDCClaims)grant.addOIDCClaims(details.missingOIDCClaims);
    for(const[indicator,scopes]of Object.entries(details.missingResourceScopes??{})){
-    if(indicator!==config.resource||scopes.some(s=>![MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE].includes(s))||scopes.includes(MONEY_WRITE)&&!saved.write||scopes.includes(DIARY_READ)&&!saved.diaryRead||scopes.includes(DIARY_WRITE)&&!saved.diaryWrite||scopes.includes(QUEUE_WRITE)&&!saved.queueWrite||scopes.includes(STUDY_READ)&&!saved.studyRead||scopes.includes(STUDY_WRITE)&&!saved.studyWrite||scopes.includes(STUDY_MAP_READ)&&!saved.mapRead||scopes.includes(STUDY_MAP_PROPOSE)&&!saved.mapPropose)throw Error('CONSENT_INVALID');
+    const allowed=resources.get(indicator);
+    if(!allowed||scopes.some(scope=>!allowed.has(scope)||!saved.requested.includes(scope)))throw Error('CONSENT_INVALID');
     grant.addResourceScope(indicator,scopes.join(' '));
    }
    const grantId=await grant.save();

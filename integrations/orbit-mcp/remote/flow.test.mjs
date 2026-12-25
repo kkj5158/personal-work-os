@@ -140,7 +140,7 @@ async function setup(liveQueueOrigin){
  async function token(client,code,verifier,extra={}){
   const r=await fetch(issuer+'/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client.client_id,redirect_uri:client.redirect_uris[0],code,code_verifier:verifier,resource:config.resource,...extra})});return {status:r.status,body:await r.json()};
  }
- const mcp=(token,method='tools/list',params={})=>fetch(config.resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+ const mcp=(token,method='tools/list',params={},resource=config.resource)=>fetch(resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
  return {...runtime,config,issuer,register,flow,token,mcp,get reads(){return reads;},get writes(){return writes;},get refreshCount(){return refreshCount;},cleanup:async()=>{await close(server);await close(authServer);store.close();}};
 }
 
@@ -167,6 +167,34 @@ test('study map requires independent scopes and the signed broker can only propo
   assert.equal(JSON.parse(result.content[0].text).reviewUrl,'https://kafka-sys.life/study/map?draft='+A);
   assert.equal((await invoke(both,{name:'study_apply_map_draft',arguments:{draftId:A}})).isError,true);
   assert.equal(s.writes,1);
+ }finally{await s.cleanup();}
+});
+
+test('study map resource advertises only map tools and binds consent to its own audience',async()=>{
+ const s=await setup();try{
+  const resource=s.config.resource+'/study-map';
+  const protectedMetadata=await (await fetch(s.issuer+'/.well-known/oauth-protected-resource/mcp/study-map')).json();
+  assert.equal(protectedMetadata.resource,resource);
+  assert.deepEqual(protectedMetadata.scopes_supported,['orbit:read','orbit:read:study-map','orbit:propose:study-map']);
+  const anon=await fetch(resource,{method:'POST'});
+  assert.equal(anon.status,401);
+  assert.match(anon.headers.get('www-authenticate'),/oauth-protected-resource\/mcp\/study-map", scope="orbit:read orbit:read:study-map"$/);
+  const scope='orbit:read orbit:read:study-map orbit:propose:study-map';
+  const {body:client,status}=await s.register(undefined,scope);assert.equal(status,201);
+  const flow=await s.flow(client,A,{scope,resource});
+  const t=await s.token(client,flow.callback.searchParams.get('code'),flow.verifier,{resource});assert.equal(t.status,200);
+  const token=t.body.access_token;
+  assert.equal((await s.mcp(token)).status,401,'An isolated map grant cannot use the main POS MCP route');
+  const listed=(await (await s.mcp(token,'tools/list',{},resource)).json()).result.tools;
+  assert.deepEqual(listed.map(t=>t.name),['study_get_map_context','study_propose_map_changes']);
+  const invalid=(await (await s.mcp(token,'tools/call',{name:'get_diet_context',arguments:{}},resource)).json()).result;
+  assert.equal(invalid.isError,true);
+  const context=(await (await s.mcp(token,'tools/call',{name:'study_get_map_context',arguments:{mapId:A,coach:true}},resource)).json()).result;
+  assert.ok(!context.isError);
+  const foreign=(await (await s.mcp(token,'tools/call',{name:'study_apply_map_draft',arguments:{draftId:A}},resource)).json()).result;
+  assert.equal(foreign.isError,true);
+  assert.equal(s.reads,1);
+  assert.equal(s.writes,0);
  }finally{await s.cleanup();}
 });
 
