@@ -16,7 +16,7 @@ const fixtures={
 };
 for(const [key,args] of Object.entries(fixtures))test('STUDY contract '+key,async()=>{
     const name='study_'+key, d=validateStudy(name,args);
-    assert.equal(studyTools.length,15);
+    assert.equal(studyTools.filter(tool=>!tool.name.includes("_map_")).length,15);
     assert.equal(d.scope,d.method==='GET'?'orbit:read:study':'orbit:write:study');
     assert.throws(()=>validateStudy(name,{...args,ownerId:id}));
     let signed;
@@ -29,4 +29,23 @@ for(const [key,args] of Object.entries(fixtures))test('STUDY contract '+key,asyn
             assert.ok(!url.pathname.includes('/activity/'));return new Response('{"verified":true}');
         }});
     assert.equal(result.verified,true);
+});
+
+test('스터디맵 위임은 지정한 맥락 읽기와 초안 제안만 허용한다',async()=>{
+    const args={mapId:id,operationKey:id,expectedDraftRevision:0,changes:[{id,kind:'ADD',baseVersion:0,title:'격리 검증'}]};
+    assert.deepEqual(studyTools.filter(t=>t.name.includes("_map_")).map(t=>t.name),['study_get_map_context','study_propose_map_changes']);
+    assert.throws(()=>validateStudy('study_get_map_context',{mapId:id}));
+    assert.throws(()=>validateStudy('study_propose_map_changes',{...args,apply:true}));
+    assert.throws(()=>validateStudy('study_propose_map_changes',{...args,draftId:id}));
+    assert.throws(()=>validateStudy('study_apply_map_draft',args));
+    let signed;
+    await callStudy('study_propose_map_changes',args,{origin:'https://workflow-api-development-development.up.railway.app',
+        token:'fixture',proof:async request=>{signed=request;return 'map-proof';},
+        fetcher:async(url,init)=>{
+            assert.equal(url.pathname,'/api/study/map/proposals');
+            assert.equal(signed.body,init.body);
+            assert.equal(init.headers['X-Orbit-Study-Map-Proof'],'map-proof');
+            assert.equal(init.headers['X-Orbit-Study-Proof'],undefined);
+            return new Response('{"verified":true}');
+        }});
 });

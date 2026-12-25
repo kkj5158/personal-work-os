@@ -174,7 +174,8 @@ public class StudyEngine {
                   .orElse(JSON.createObjectNode());
           String time = settings.path("time").asString("20:00");
           out.putObject("schedule")
-              .put("enabled", settings.path("enabled").asBoolean())
+              .put("enabled", false)
+              .put("workbookRetired", true)
               .put("time", time)
               .put("zone", "Asia/Seoul")
               .put("nextRun", nextRun(Instant.now(clock), time).toString());
@@ -1545,46 +1546,21 @@ public class StudyEngine {
     }
   }
 
+  void requireIndex(UUID id) {
+    if (!tx(() -> owned(study.owner(), id).kind.equals("INDEX"))) throw StudyException.retired();
+  }
+
   public void tick(Instant now) {
     if (!schedulerEnabled) return;
-    // Triggering creates durable work even without a connected laptop. Never claims AI ran.
-    var owners =
-        tx(
-            () ->
-                study.records().findAll().stream()
-                    .filter(
-                        r ->
-                            r.kind.equals("AUTOMATION")
-                                && JSON.readTree(r.payload).path("enabled").asBoolean())
-                    .toList());
-    var z = now.atZone(KST);
-    for (var setting : owners) {
-      JsonNode s = JSON.readTree(setting.payload);
-      String time = s.path("time").asString("20:00");
-      LocalDate sunday = z.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY));
-      Instant due = sunday.atTime(LocalTime.parse(time)).atZone(KST).toInstant();
-      if (!now.isBefore(due) && !setting.createdAt.isAfter(due))
-        tx(
-            () -> {
-              workspace(setting.ownerId);
-              return enqueue(
-                  setting.ownerId,
-                  "PLAN",
-                  "scheduled/" + sunday.plusDays(1),
-                  JSON.createObjectNode()
-                      .put("date", sunday.plusDays(1).toString())
-                      .put("week", sunday.plusDays(1).toString()));
-            });
-    }
     var candidates =
         tx(
             () ->
                 jobs.findByKindInAndStateInOrderByCreatedAtAsc(
-                    Set.of("PLAN", "INDEX", "RENDER"),
+                    Set.of("INDEX"),
                     Set.of("QUEUED", "RUNNING", "PARTIAL"),
                     PageRequest.of(0, 20)));
     for (var j : candidates) {
-      var claimed = claim(j.ownerId, j.id, null, Set.of("PLAN", "INDEX", "RENDER"));
+      var claimed = claim(j.ownerId, j.id, null, Set.of("INDEX"));
       if (claimed != null) {
         execute(claimed);
         break;

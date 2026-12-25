@@ -89,7 +89,7 @@ export const apiClient = {
   scopedBlob,
   scopedRead: <T>(owner: string, path: string, signal: AbortSignal) =>
     request<T>(path, { method: "GET", signal, redirect: "error" }, owner, false, false),
-  scoped: <T>(owner: string, path: string, method = "GET", body?: unknown, signal?: AbortSignal) => request<T>(path, { method, signal, body: body === undefined ? undefined : JSON.stringify(body) }, owner),
+  scoped: <T>(owner: string, path: string, method = "GET", body?: unknown, signal?: AbortSignal, redirectOnUnauthorized = true) => request<T>(path, { method, signal, body: body === undefined ? undefined : JSON.stringify(body) }, owner, false, redirectOnUnauthorized),
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: "GET", signal }),
   conditional: <T>(path: string, etag?: string) => request<{data:T|null;etag:string|null}>(path, {method:'GET', headers:etag?{'If-None-Match':etag}:{}}, undefined, true),
   post: <T>(path: string, body: unknown, headers?: Record<string,string>) =>

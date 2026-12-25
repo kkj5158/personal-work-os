@@ -37,7 +37,8 @@ class StudyMigrationPostgresTest {
             if (!p.getFileName().toString().startsWith("V104__")
                 && !p.getFileName().toString().startsWith("V106__")
                 && !p.getFileName().toString().startsWith("V125__")
-                && !p.getFileName().toString().startsWith("V135__"))
+                && !p.getFileName().toString().startsWith("V135__")
+                && !p.getFileName().toString().startsWith("V157__"))
               Files.copy(p, migrations.resolve(p.getFileName()));
         }
         String location = "filesystem:" + migrations.toAbsolutePath().toString().replace('\\', '/');
@@ -71,12 +72,20 @@ class StudyMigrationPostgresTest {
                 .cleanDisabled(true)
                 .load();
         assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(4);
+        try (var r = s.executeQuery(
+            "select count(*) from pg_tables where schemaname='public' and tablename like 'study_%'")) {
+          r.next();
+          assertThat(r.getInt(1)).isEqualTo(15);
+        }
+        String mapMigration = "V157__study_map.sql";
+        Files.copy(Path.of("src/main/resources/db/migration", mapMigration), migrations.resolve(mapMigration));
         var normal =
             Flyway.configure()
                 .dataSource(target, "study_test", "")
                 .locations(location)
                 .cleanDisabled(true)
                 .load();
+        assertThat(normal.migrate().migrationsExecuted).isEqualTo(1);
         normal.validate();
         assertThat(normal.migrate().migrationsExecuted).isZero();
         try (var r =
@@ -89,7 +98,7 @@ class StudyMigrationPostgresTest {
                 "select count(*) from pg_tables where schemaname='public' and tablename like"
                     + " 'study_%'")) {
           r.next();
-          assertThat(r.getInt(1)).isEqualTo(15);
+          assertThat(r.getInt(1)).isEqualTo(21);
         }
         try (var r = s.executeQuery("select body from unrelated_release_sentinel where id=1")) {
           r.next();

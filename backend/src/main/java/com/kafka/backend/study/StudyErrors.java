@@ -13,9 +13,17 @@ import org.springframework.web.bind.annotation.*;
       LearningController.class,
       LearningActivityController.class,
       StudyEngineController.class,
+      com.kafka.backend.study.map.StudyMapController.class,
       StudyWorkerController.class
     })
 class StudyErrors {
+  @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+  ResponseEntity<?> routeStatus(org.springframework.web.server.ResponseStatusException e) {
+    return ResponseEntity.status(e.getStatusCode())
+        .header("Cache-Control", "private, no-store")
+        .body(Map.of("message", Objects.requireNonNullElse(e.getReason(), "스터디맵에 접근할 수 없습니다.")));
+  }
+
   @ExceptionHandler({
     IllegalArgumentException.class,
     org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class

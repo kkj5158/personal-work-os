@@ -1307,7 +1307,7 @@ class StudyEnginePostgresTest extends StudyPostgresTest {
   }
 
   @Test
-  void sundayOfflineDuplicateAndStartupCatchupQueueSevenDaysWithoutClaimingGeneration()
+  void sundayAndStartupPreserveConfiguredScheduleWithoutQueuingRetiredWorkbooks()
       throws Exception {
     indexSource(1, true);
     cmd("automation.configure", parse("{\"enabled\":true,\"time\":\"20:00\"}"));
@@ -1316,12 +1316,9 @@ class StudyEnginePostgresTest extends StudyPostgresTest {
     engine.tick(instant);
     engine.tick(instant.plusSeconds(30));
     long generated = engine.jobs.findAll().stream().filter(j -> j.kind.equals("GENERATE")).count();
-    assertThat(generated).isEqualTo(7);
-    assertThat(
-            engine.jobs.findAll().stream()
-                .filter(j -> j.kind.equals("GENERATE"))
-                .allMatch(j -> j.state.equals("QUEUED")))
-        .isTrue();
+    assertThat(generated).isZero();
+    assertThat(engine.status().path("schedule").path("enabled").asBoolean()).isFalse();
+    assertThat(engine.status().path("schedule").path("workbookRetired").asBoolean()).isTrue();
     assertThat(engine.status().path("workerOnline").asBoolean()).isFalse();
     assertThat(study.snapshot().path("packages")).isEmpty();
   }

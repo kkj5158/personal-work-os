@@ -7,6 +7,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "STUDY_ENGINE_ENABLED", havingValue = "true")
 class StudyEngineScheduler {
   final StudyEngine engine;
   final ExecutorService executor =

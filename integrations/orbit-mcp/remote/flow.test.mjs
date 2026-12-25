@@ -65,6 +65,23 @@ async function setup(liveQueueOrigin){
   if(u.origin!==config.api)throw Error('Unexpected test network');
   const token=options.headers.Authorization.slice(7);
   const body=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString());
+  if(u.pathname.startsWith('/api/study/map/')){
+   const verified=await jwtVerify(options.headers['X-Orbit-Study-Map-Proof'],createLocalJWKSet({keys:[runtime.publicKey]}),{issuer,audience:config.api,algorithms:['ES256']});
+   const {createHash}=await import('node:crypto'),hash=v=>createHash('sha256').update(v).digest('hex');
+   assert.equal(verified.payload.purpose,'orbit-study-map-v1');
+   assert.equal(verified.payload.scope,options.method==='GET'?'orbit:read:study-map':'orbit:propose:study-map');
+   assert.equal(verified.payload.sub,body.sub);
+   assert.equal(verified.payload.request_hash,hash(options.method+'\n'+u.pathname+u.search+'\n'+(options.body??'')));
+   if(options.method==='GET') {
+    reads++;
+    assert.equal(u.pathname,'/api/study/map/context');
+    return new Response(JSON.stringify({mapId:body.sub}));
+   }
+   writes++;
+   assert.equal(u.pathname,'/api/study/map/proposals');
+   assert.equal(JSON.parse(options.body).mapId,body.sub);
+   return new Response(JSON.stringify({id:body.sub,revision:1}));
+  }
   if(u.pathname.startsWith('/api/orbit/work-queue/v1/')){
    const verified=await jwtVerify(options.headers['X-Orbit-Work-Queue-Proof'],createLocalJWKSet({keys:[runtime.publicKey]}),{issuer,audience:config.api,algorithms:['ES256']});
    const {createHash}=await import('node:crypto'),hash=v=>createHash('sha256').update(v).digest('hex');
@@ -126,6 +143,32 @@ async function setup(liveQueueOrigin){
  const mcp=(token,method='tools/list',params={})=>fetch(config.resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
  return {...runtime,config,issuer,register,flow,token,mcp,get reads(){return reads;},get writes(){return writes;},get refreshCount(){return refreshCount;},cleanup:async()=>{await close(server);await close(authServer);store.close();}};
 }
+
+test('study map requires independent scopes and the signed broker can only propose',async()=>{
+ const s=await setup();try{
+  const read={name:'study_get_map_context',arguments:{mapId:A,coach:true}};
+  const propose={name:'study_propose_map_changes',arguments:{mapId:A,operationKey:A,expectedDraftRevision:0,changes:[{id:B,kind:'ADD',baseVersion:0,title:'Synthetic topic'}]}};
+  const obtain=async scope=>{
+   const {body:client,status}=await s.register(undefined,scope);assert.equal(status,201);
+   const flow=await s.flow(client,A,{scope});
+   const t=await s.token(client,flow.callback.searchParams.get('code'),flow.verifier);
+   assert.equal(t.status,200);return t.body.access_token;
+  };
+  const invoke=async(token,operation)=>(await (await s.mcp(token,'tools/call',operation)).json()).result;
+  const old=await obtain('orbit:read orbit:read:study orbit:write:study');
+  assert.equal((await invoke(old,read)).isError,true);
+  assert.equal((await invoke(old,propose)).isError,true);
+  const readOnly=await obtain('orbit:read orbit:read:study-map');
+  assert.ok(!(await invoke(readOnly,read)).isError);
+  assert.equal((await invoke(readOnly,propose)).isError,true);
+  const both=await obtain('orbit:read orbit:read:study-map orbit:propose:study-map');
+  const result=await invoke(both,propose);
+  assert.ok(!result.isError);
+  assert.equal(JSON.parse(result.content[0].text).reviewUrl,'https://kafka-sys.life/study/map?draft='+A);
+  assert.equal((await invoke(both,{name:'study_apply_map_draft',arguments:{draftId:A}})).isError,true);
+  assert.equal(s.writes,1);
+ }finally{await s.cleanup();}
+});
 
 test('separate diary scopes require fresh explicit consent and signed request entitlement',async()=>{
  const s=await setup();try{

@@ -77,22 +77,23 @@ class StudyWorkerSecurityTest {
   }
 
   @Test
-  void validWorkerCanOnlyPullItsBoundOwnerJob() throws Exception {
+  void validWorkerCannotClaimWorkOrReturnLateResultsAfterRetirement() throws Exception {
     var worker = new StudyEngineWorker();
     UUID target = UUID.fromString("00000000-0000-4000-8000-000000000001");
     when(engine.authenticate(anyString())).thenReturn(worker);
-    when(engine.claimWorker(eq(worker), nullable(UUID.class)))
-        .thenReturn(StudyValidation.JSON.createObjectNode().put("state", "IDLE"));
     mvc.perform(
             post("/api/study-worker/claim")
                 .header("Authorization", StudyWorkerSecurity.PREFIX + "x".repeat(43)))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.state").value("IDLE"));
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("WORKBOOK_RETIRED"));
     mvc.perform(post("/api/study-worker/claim").param("jobId", target.toString())
             .header("Authorization", StudyWorkerSecurity.PREFIX + "x".repeat(43)))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.state").value("IDLE"));
-    verify(engine).claimWorker(worker, null);
-    verify(engine).claimWorker(worker, target);
+        .andExpect(status().isGone());
+    mvc.perform(post("/api/study-worker/jobs/{id}/complete", target)
+            .header("Authorization", StudyWorkerSecurity.PREFIX + "x".repeat(43))
+            .contentType("application/json").content("{}"))
+        .andExpect(status().isGone());
+    verify(engine, times(3)).authenticate(anyString());
+    verifyNoMoreInteractions(engine);
   }
 }
