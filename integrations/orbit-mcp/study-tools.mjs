@@ -24,7 +24,7 @@ function add(name,method,path,props,required,description,destructive=false){
     const scope=map?(read?STUDY_MAP_READ:STUDY_MAP_PROPOSE):(read?STUDY_READ:path.endsWith('/finish')?STUDY_LOG_WRITE:STUDY_WRITE);
     const securitySchemes=[{type:'oauth2',scopes:['orbit:read',scope]}];
     definitions.push({name:'study_'+name,method,path,scope,map,inputSchema:object(props,required),description:description+
-        (read?'':map?' After an uncertain write, re-read a known draft and replay only the same operationKey and request when needed. Report the returned web path for owner review.':' Require explicit intent. Preserve operationKey and exact body. After unknown outcome, look up the original operationKey via get_current_learning_session before replay.'),
+        (read?'':map?' Preserve operationKey and the exact request for retry. Ask the user to review the returned web path.':' Require explicit intent. Preserve operationKey and exact body. After unknown outcome, look up the original operationKey via get_current_learning_session before replay.'),
         annotations:{readOnlyHint:read,destructiveHint:destructive,idempotentHint:true,openWorldHint:false},securitySchemes,_meta:{securitySchemes}});
 }
 add('start_learning_session','POST',base,{...cmd,title:text(200),topics,timeMode:{type:'string',enum:['CHAT_TIMER','OBSERVATION']}},['operationKey'],'Start learning. Check current first. Use CHAT_TIMER for server elapsed time minus explicit pauses. Omitted timeMode retains observation behavior. EXISTING_OPEN does not start a new timer.');

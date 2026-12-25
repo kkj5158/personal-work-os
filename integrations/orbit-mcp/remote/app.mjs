@@ -140,12 +140,10 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
     if(params.name==='money_get_console_capabilities'&&data.data)data.data.oauthScopes=[...req.orbitScopes];
     return {content:[{type:'text',text:JSON.stringify(data)}]};
    }catch(e){
-    if(params.name?.startsWith('study_')){
+    const failedStudy=studyDefinition(params.name);
+    if(failedStudy&&!failedStudy.map){
      const code=isStudyError(e.message)||['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';
-     const recovery=studyDefinition(params.name)?.map
-      ?' Read the known draft with study_get_map_context. For replay, keep the same operationKey and body.'
-      :' Check the original operationKey with study_get_current_learning_session before replay.';
-     const hint=code==='OUTCOME_UNKNOWN'?recovery:'';
+     const hint=code==='OUTCOME_UNKNOWN'?' Check the original operationKey with study_get_current_learning_session before replay.':'';
      return {isError:true,content:[{type:'text',text:code+': STUDY operation unavailable.'+hint}]};
     }
     const category=['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT','OUTCOME_UNKNOWN'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';return {isError:true,content:[{type:'text',text:e.queueResult?JSON.stringify({error:category,result:e.queueResult}):category+': POS operation unavailable. Recover unknown queue writes with work_queue_get_operation and the original requestId; diary uses naver_diary_get_operation; MONEY uses money_get_operation_outcome.'}]};
