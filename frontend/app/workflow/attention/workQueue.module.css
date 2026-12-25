@@ -5,9 +5,10 @@
   --edge: #e1e7f0;
   --blue: #365fee;
   color: var(--ink);
-  background: #fff;
+  background: #f8f9fc;
   min-height: 76vh;
-  padding: 24px clamp(13px, 2.1vw, 38px);
+  padding: 24px clamp(13px, 2.1vw, 32px);
+  min-width: 0;
 }
 .root h1 { font-size: 27px; letter-spacing: -.045em; font-weight: 740; }
 .root h2 { font-size: 18px; letter-spacing: -.025em; font-weight: 690; }
@@ -33,6 +34,10 @@
   gap: 9px;
 }
 .header { justify-content: space-between; margin-bottom: 12px; }
+.connection { display: flex; align-items: center; gap: 6px; }
+.connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #ad6c22; }
+.connection[data-online="true"]::before { background: #2b7c5b; }
+.badge { margin-inline-start: 6px; padding: 1px 6px; border-radius: 12px; background: #e9eefb; font-variant-numeric: tabular-nums; }
 .header p, .meta, .detailHeader p { color: var(--muted); font-size: 13px; }
 .toolbar { flex-wrap: wrap; border-bottom: 1px solid var(--edge); min-height: 52px; }
 .toolbar nav { display: flex; gap: 8px; }
@@ -42,24 +47,26 @@
 .board {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(218px, 1fr);
+  grid-auto-columns: minmax(198px, 1fr);
   gap: 11px;
   min-height: 58vh;
   overflow-x: auto;
   padding: 5px 1px 16px;
   scroll-snap-type: x proximity;
 }
-.lane, .tile { --tone: #365fee; --tint: #f1f4fc; }
-.lane[data-status="QUESTION"], .tile[data-status="QUESTION"] { --tone: #91650e; --tint: #fbf6e8; }
-.lane[data-status="APPROVAL"], .tile[data-status="APPROVAL"] { --tone: #6d43a9; --tint: #f6f0fc; }
-.lane[data-status="ERROR"], .tile[data-status="ERROR"] { --tone: #ac3d4d; --tint: #fcf1f2; }
-.lane[data-status="REVIEW"], .tile[data-status="REVIEW"] { --tone: #24755f; --tint: #edf7f4; }
-.lane[data-status="WAITING"], .tile[data-status="WAITING"] { --tone: #4c5c76; --tint: #f4f6f9; }
-.lane { background: var(--tint); border-radius: 12px; padding: 8px; scroll-snap-align: start; }
+.lane, .tile, .detailHeader { --tone: #365fee; --tint: #f1f4fc; }
+.root [data-status="QUESTION"] { --tone: #91650e; --tint: #fbf6e8; }
+.root [data-status="APPROVAL"] { --tone: #6d43a9; --tint: #f6f0fc; }
+.root [data-status="ERROR"] { --tone: #ac3d4d; --tint: #fcf1f2; }
+.root [data-status="REVIEW"] { --tone: #24755f; --tint: #edf7f4; }
+.root [data-status="WAITING"], .root [data-status="HOLD"] { --tone: #4c5c76; --tint: #f4f6f9; }
+.lane { background: var(--tint); border: 1px solid color-mix(in srgb, var(--tone) 12%, transparent); border-radius: 12px; padding: 8px; scroll-snap-align: start; }
 .lane h2 { display: flex; align-items: center; gap: 7px; padding-bottom: 9px; font-size: 13px; color: #465874; }
 .lane h2 button { background: color-mix(in srgb, var(--tone) 10%, white); color: var(--tone); font-weight: 680; }
 .tile { background: white; border: 1px solid var(--edge); border-radius: 10px; padding: 10px 11px 7px; margin-bottom: 8px; box-shadow: 0 1px 3px #2030490a; }
 .tile[data-selected="true"] { border-color: #8ca4fc; box-shadow: 0 0 0 2px #496cf020; }
+.cardFooter { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.statusChip { color: var(--tone); background: var(--tint); border-radius: 5px; padding: 3px 6px; font-size: 12px; }
 .meta { justify-content: space-between; font-size: 11px; flex-wrap: wrap; }
 .pin { color: var(--blue); }
 .root .cardTitle { padding: 4px 0; color: var(--ink); font-weight: 730; font-size: 15px; width: 100%; overflow-wrap: anywhere; }
@@ -86,6 +93,7 @@
   box-shadow: -8px 0 32px #15274524;
   overflow-y: auto;
 }
+.detailHeader { padding: 11px 0; border-bottom: 1px solid var(--edge); }
 .detailHeader h2 { font-size: 25px; overflow-wrap: anywhere; margin: 3px 0 8px; }
 .detailHeader .meta { justify-content: flex-start; }
 .root .danger { color: #a22d42; }
@@ -109,4 +117,8 @@
   .board { grid-auto-columns: minmax(218px, 81vw); }
   .toolbar > input { margin-left: 0; }
   .detail { width: 100%; padding: 14px; }
+  .root { padding-inline: 12px; }
+  .toolbar > input { flex: 1 0 100%; margin-bottom: 8px; }
+  .root button, .root select { min-height: 36px; }
+  .detail textarea, .form input, .form select { width: 100%; }
 }

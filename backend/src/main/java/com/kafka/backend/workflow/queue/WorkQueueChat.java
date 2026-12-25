@@ -28,7 +28,7 @@ public class WorkQueueChat {
         requireDelegation=environment.acceptsProfiles(Profiles.of("prod","hosted-dev"));
     }
 
-    public boolean enabled() { return config.enabled; }
+    public boolean enabled() { return config.enabled && !config.hostedDev; }
 
     public Map<String,Object> observe(Map<String,Object> args) {
         var input=json.valueToTree(args);
@@ -48,6 +48,7 @@ public class WorkQueueChat {
     }
 
     private UUID owner() {
+        if (!enabled()) throw new AttentionException(404,"AI_CAPTURE_DISABLED");
         var auth=SecurityContextHolder.getContext().getAuthentication();
         if (requireDelegation && (!(auth instanceof JwtAuthenticationToken jwt)
                 || !jwt.getTokenAttributes().containsKey("client_id")))

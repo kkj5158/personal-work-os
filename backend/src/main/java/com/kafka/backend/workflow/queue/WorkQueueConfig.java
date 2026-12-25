@@ -10,6 +10,8 @@ import com.kafka.backend.workflow.attention.AttentionException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.*;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
@@ -27,6 +29,7 @@ public class WorkQueueConfig {
     static final String HOOK=WEB+"/codex";
     public final boolean enabled;
     public final boolean legacyPaused;
+    final boolean hostedDev;
     private final UUID owner;
     private final String workerToken;
     private final String hookToken;
@@ -35,13 +38,20 @@ public class WorkQueueConfig {
             @Value("${app.work-queue.legacy-paused:false}") boolean legacyPaused,
             @Value("${app.work-queue.owner:}") String owner,
             @Value("${app.work-queue.worker-token:}") String workerToken,
-            @Value("${app.work-queue.hook-token:}") String hookToken) {
+            @Value("${app.work-queue.hook-token:}") String hookToken,
+            @Value("${app.work-queue.hosted-dev:false}") boolean hostedDev,
+            Environment environment) {
+        if (hostedDev && !environment.acceptsProfiles(Profiles.of("hosted-dev & !prod")))
+            throw new IllegalArgumentException("Hosted work queue requires the hosted-dev profile");
         this.enabled=enabled;
-        this.legacyPaused=enabled || legacyPaused;
+        this.hostedDev=hostedDev;
+        this.legacyPaused=(enabled && !hostedDev) || legacyPaused;
         this.owner=owner.isBlank()?null:WorkQueueIntake.uuid(owner);
         this.workerToken=workerToken;
         this.hookToken=hookToken;
-        if (enabled && (this.owner==null || workerToken.length()<32 || hookToken.length()<32 || workerToken.equals(hookToken)))
+        if (enabled && workerToken.length()<32)
+            throw new IllegalArgumentException("Work queue requires a worker credential");
+        if (enabled && !hostedDev && (this.owner==null || hookToken.length()<32 || workerToken.equals(hookToken)))
             throw new IllegalArgumentException("Work queue requires an owner and distinct worker/Codex credentials");
     }
 
@@ -49,21 +59,32 @@ public class WorkQueueConfig {
 
     UUID authorizeOwner(UUID caller) {
         requireEnabled();
-        if (!caller.equals(owner)) throw rejected(403,"OWNER_REQUIRED");
+        if (!hostedDev && !caller.equals(owner)) throw rejected(403,"OWNER_REQUIRED");
         return caller;
     }
 
     UUID ownerFor(String token,boolean worker) {
+        requireTransport(token,worker);
+        return owner;
+    }
+
+    UUID workerOwner(String ownerHeader) {
+        if (!hostedDev) return owner;
+        if (ownerHeader==null) throw rejected(400,"OWNER_REQUIRED");
+        return WorkQueueIntake.uuid(ownerHeader);
+    }
+
+    void requireTransport(String token,boolean worker) {
         requireEnabled();
+        if (hostedDev && !worker) throw rejected(404,"AI_CAPTURE_DISABLED");
         String expected=worker?workerToken:hookToken;
         if (token==null || !MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
                 token.getBytes(StandardCharsets.UTF_8))) throw rejected(401,"CREDENTIAL_REQUIRED");
-        return owner;
     }
 
     private static boolean transport(HttpServletRequest request) {
         String p=request.getRequestURI().substring(request.getContextPath().length());
-        return p.equals(BRIDGE+"/poll") || p.equals(BRIDGE+"/ack") || p.equals(BRIDGE+"/answer") || p.equals(BRIDGE+"/registrations")
+        return p.equals(BRIDGE+"/owners") || p.equals(BRIDGE+"/poll") || p.equals(BRIDGE+"/ack") || p.equals(BRIDGE+"/answer") || p.equals(BRIDGE+"/registrations")
                 || p.equals(HOOK+"/events") || p.equals(HOOK+"/receipt");
     }
 
@@ -79,7 +100,7 @@ public class WorkQueueConfig {
                             throws ServletException,IOException {
                         boolean worker=request.getRequestURI().startsWith(request.getContextPath()+BRIDGE+"/");
                         try {
-                            ownerFor(request.getHeader(worker?"X-Work-Queue-Worker":"X-Work-Queue-Codex"),worker);
+                            requireTransport(request.getHeader(worker?"X-Work-Queue-Worker":"X-Work-Queue-Codex"),worker);
                         } catch (AttentionException e) {
                             response.setStatus(e.status());
                             response.setContentType("application/json");

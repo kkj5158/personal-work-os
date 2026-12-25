@@ -14,7 +14,7 @@ import css from "./workQueue.module.css";
 function message(error: unknown) {
   if (error instanceof ApiError) {
     if (error.status === 409) return "업무 상태나 버전이 변경됐습니다. 최신 내용을 확인해 주세요.";
-    if (error.status === 503) return "데스크톱 연결을 기다리고 있습니다.";
+    if (error.status === 503) return "업무 원본과 연결되지 않았습니다. 잠시 후 다시 시도해 주세요.";
     if (error.status === 404) return "요청한 업무를 찾을 수 없습니다.";
     if (error.status === 400) return "입력 내용과 업무 ID를 확인해 주세요.";
   }
@@ -38,6 +38,7 @@ export default function WorkQueueBoard() {
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<Write>();
   const [dragging, setDragging] = useState<Card>();
+  const [transition, setTransition] = useState<{ card: Card; value: Status }>();
   const reading = useRef(false);
   const saving = useRef(false);
   const detailRequest = useRef(0);
@@ -63,7 +64,9 @@ export default function WorkQueueBoard() {
       const next = await apiClient.post<Detail>(queuePath + "/relay", { operation: "DETAIL", goalId: goal });
       if (version === detailRequest.current) setDetail(next);
     } catch (failure) {
-      if (version === detailRequest.current) { setDetail(undefined); setError(message(failure)); }
+      if (version !== detailRequest.current) return;
+      if (failure instanceof ApiError && failure.status === 404) setDetail(undefined);
+      setError(message(failure));
     }
   }, []);
 
@@ -72,8 +75,15 @@ export default function WorkQueueBoard() {
       setSelected(new URLSearchParams(location.search).get("goal") ?? "");
       void refresh();
     }, 0);
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
-    return () => { clearTimeout(initial); clearInterval(timer); };
+    const wake = () => { if (!document.hidden) void refresh(); };
+    const timer = window.setInterval(wake, 5000);
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", wake);
+    return () => {
+      clearTimeout(initial); clearInterval(timer);
+      window.removeEventListener("focus", wake);
+      document.removeEventListener("visibilitychange", wake);
+    };
   }, [refresh]);
 
   const online = status?.online === true && cards !== undefined;
@@ -120,12 +130,12 @@ export default function WorkQueueBoard() {
   }
 
   function move(card: Card, value: Status) {
-    if (card.status === value || !online) return;
-    if (value === "DONE" && !window.confirm("결과와 근거를 확인하셨습니까? 완료로 이동합니다.")) return;
-    const intervention = ["QUESTION", "APPROVAL", "ERROR"].includes(value);
-    const fact = intervention ? window.prompt("사용자에게 필요한 조치를 입력해 주세요.") : null;
-    if (intervention && !fact?.trim()) return;
-    void mutate(card, "STATUS", { value, confirmed: value === "DONE", fact });
+    if (card.status === value || !online || busy || retry) return;
+    if (["DONE", "QUESTION", "APPROVAL", "ERROR"].includes(value)) {
+      setTransition({ card, value });
+      return;
+    }
+    void mutate(card, "STATUS", { value });
   }
 
   function filter<K extends keyof typeof filtersInitial>(key: K, value: typeof filtersInitial[K]) {
@@ -147,19 +157,23 @@ export default function WorkQueueBoard() {
   }), sort);
   const lanes = filters.status ? [filters.status as Status] : all ? ordered : ordered.slice(0, 6);
 
+  function reorderPin(card: Card, destination: Card) {
+    const siblings = visible.filter(item => item.pinned && item.status === card.status && item.goalId !== card.goalId);
+    const previous = siblings[siblings.findIndex(item => item.goalId === destination.goalId) - 1];
+    const order = ((previous?.pinOrder ?? destination.pinOrder - 2000) + destination.pinOrder) / 2;
+    void mutate(card, "PIN", { value: true, order });
+  }
+
   const tile = (card: Card) => <article key={card.goalId} className={css.tile}
     data-status={card.status} data-selected={selected === card.goalId}
-    draggable={online && view !== "TRASH"}
+    draggable={online && !busy && !retry && view === "BOARD"}
     onDragStart={event => { setDragging(card); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", card.goalId); }}
     onDragEnd={() => setDragging(undefined)}
     onDragOver={event => { if (dragging?.pinned && card.pinned && dragging.status === card.status) event.preventDefault(); }}
     onDrop={event => {
       if (!dragging?.pinned || !card.pinned || dragging.status !== card.status || dragging.goalId === card.goalId) return;
       event.preventDefault(); event.stopPropagation();
-      const siblings = visible.filter(item => item.pinned && item.status === card.status && item.goalId !== dragging.goalId);
-      const prior = siblings[siblings.findIndex(item => item.goalId === card.goalId) - 1];
-      const order = ((prior?.pinOrder ?? card.pinOrder - 2000) + card.pinOrder) / 2;
-      void mutate(dragging, "PIN", { value: true, order });
+      reorderPin(dragging, card);
       setDragging(undefined);
     }}>
     <div className={css.meta}><span>{projectLabel(projects, card.projectId)}</span>
@@ -169,17 +183,25 @@ export default function WorkQueueBoard() {
     <div className={css.meta}><span>{actors[card.actor]} · {stages[card.stage]}</span>
       <time dateTime={card.updatedAt}>{dateLabel(card.updatedAt)}</time></div>
     <Progress card={card} />
-    <button className={css.copy} aria-label={card.displayId + " 복사"} onClick={() => void copy(card.displayId)}>{card.displayId} ⧉</button>
+    <div className={css.cardFooter}>
+      <button className={css.copy} aria-label={card.displayId + " 복사"} onClick={() => void copy(card.displayId)}>{card.displayId} ⧉</button>
+      {view !== "BOARD" && <span className={css.statusChip}>{statuses[card.status]}</span>}
+    </div>
   </article>;
 
   return <main className={css.root}>
     <header className={css.header}><div><h1>작업 큐</h1>
-      <p>{online ? "데스크톱 연결됨" : status?.online ? "업무 목록 확인 중" : status ? "데스크톱 연결 대기" : "연결 상태 확인 중"}</p></div>
+      <p className={css.connection} data-online={online}>{online ? (status?.hosted ? "TEAM KAFKA 연결됨" : "데스크톱 연결됨")
+        : error ? "업무 목록을 불러오지 못했습니다."
+          : status?.online ? "업무 목록 확인 중"
+            : status ? (status.hosted ? "TEAM KAFKA 연결 대기" : "데스크톱 연결 대기") : "연결 상태 확인 중"}</p></div>
       <button className={css.primary} onClick={() => setDraft("ACTIVE")}>+ 작업 추가</button></header>
     <div className={css.toolbar}>
       <nav aria-label="작업 큐 보기">{[["BOARD", "보드"], ["STACK", "스택"], ["GROUP", "그룹"], ["TRASH", "휴지통"]].map(([key, label]) =>
         <button key={key} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}</nav>
-      <button aria-pressed={filters.attention} onClick={() => filter("attention", !filters.attention)}>확인 필요</button>
+      <button aria-pressed={filters.attention} onClick={() => filter("attention", !filters.attention)}>
+        확인 필요{online && <span className={css.badge}>{cards?.filter(card => card.availability === "ACTIVE" && needsAttention.has(card.status)).length}</span>}
+      </button>
       <label><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} /> 완료·보류 표시</label>
       <input aria-label="작업 검색" placeholder="작업명, ID, 내용 검색" value={filters.search} onChange={event => filter("search", event.target.value)} />
     </div>
@@ -210,7 +232,10 @@ export default function WorkQueueBoard() {
           {receipt.rejected > 0 && <span>반려 {receipt.rejected}건</span>}<time dateTime={receipt.createdAt}>{dateLabel(receipt.createdAt)}</time></div>;
       })}
     </section>}
-    {!online ? <p className={css.notice}>업무 원본을 불러오고 있습니다. 연결이 끊긴 동안 새 업무를 접수할 수 있습니다.</p>
+    {!online ? <div className={css.notice}>
+        <span>연결을 기다리는 동안에도 새 업무를 접수할 수 있습니다.</span>
+        <button type="button" onClick={() => void refresh()}>다시 조회</button>
+      </div>
       : view === "BOARD" ? <section className={css.board} aria-label="보드">
           {lanes.map(key => <section className={css.lane} key={key} data-status={key}
             onDragOver={event => { if (dragging) event.preventDefault(); }}
@@ -229,11 +254,31 @@ export default function WorkQueueBoard() {
         </section>}
     {selected && <aside className={css.detail} aria-label="업무 상세">
       <button onClick={() => { detailRequest.current++; setSelected(""); setDetail(undefined); }}>← 목록</button>
-      {online && detail?.goalId === selected
-        ? <WorkQueueDetail key={detail.goalId} card={detail} cards={cards ?? []} projects={projects}
-            disabled={busy || !!retry} copy={copy} mutate={mutate} move={move} submit={submit} />
-        : <p>{online ? "업무를 불러오는 중입니다." : "데스크톱 연결 대기"}</p>}
+      {detail?.goalId === selected
+        ? <>
+          {!online && <p className={css.notice}>재연결을 기다리는 중입니다. 입력 중인 내용은 유지됩니다.</p>}
+          {error && <div className={css.error} role="alert">{error}
+            {retry && <button disabled={busy || !online} onClick={() => void submit(retry)}>같은 요청 재시도</button>}</div>}
+          <WorkQueueDetail key={detail.goalId} card={detail} cards={cards ?? []} projects={projects}
+            disabled={!online || busy || !!retry} copy={copy} mutate={mutate} move={move} submit={submit} />
+        </>
+        : <p>{online ? "업무를 불러오는 중입니다." : "업무 원본 연결 대기"}</p>}
     </aside>}
+    {transition && <div className={css.overlay}><form className={css.dialog}
+      role="dialog" aria-modal="true" aria-labelledby="queue-transition-title"
+      onKeyDown={event => { if (event.key === "Escape") setTransition(undefined); }} onSubmit={event => {
+        event.preventDefault();
+        const { card, value } = transition;
+        const fact = new FormData(event.currentTarget).get("fact");
+        setTransition(undefined);
+        void mutate(card, "STATUS", { value, confirmed: value === "DONE", fact });
+      }}>
+      <h2 id="queue-transition-title">{statuses[transition.value]}로 이동</h2>
+      {transition.value === "DONE" ? <p>결과와 검증 근거를 확인하셨습니까?</p>
+        : <label>필요한 조치<textarea name="fact" maxLength={4000} required autoFocus /></label>}
+      <div className={css.actions}><button type="button" onClick={() => setTransition(undefined)}>취소</button>
+        <button className={css.primary} disabled={busy || !online}>{transition.value === "DONE" ? "확인 후 완료" : "상태 변경"}</button></div>
+    </form></div>}
     {draft && <div className={css.overlay}><form className={css.dialog} aria-label="새 작업" onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);

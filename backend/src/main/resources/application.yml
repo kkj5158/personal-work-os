@@ -22,6 +22,7 @@ app:
   absence-backfill-window-days: 90
   work-queue:
     enabled: ${WQ_PHASE1_ENABLED:false}
+    hosted-dev: ${WQ_HOSTED_DEV:false}
     environment: ${WQ_ENVIRONMENT:dev}
     owner: ${WQ_POS_OWNER:}
     worker-token: ${WQ_WORKER_TOKEN:}

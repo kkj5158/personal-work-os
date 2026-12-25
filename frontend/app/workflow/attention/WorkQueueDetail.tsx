@@ -41,7 +41,9 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
   submit: (command: Write) => Promise<boolean>;
 }) {
   const [tab, setTab] = useState<typeof tabs[number]>("개요");
-  const [edit, setEdit] = useState(false);
+  const [editRevision, setEditRevision] = useState<number>();
+  const [memoDraft, setMemoDraft] = useState<{ text: string; revision: number }>();
+  const [itemEdit, setItemEdit] = useState<string>();
   const [selection, setSelection] = useState<string[]>([]);
   const trashed = card.availability === "TRASH";
   const items = Object.entries(card.checklist ?? {});
@@ -53,10 +55,10 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
     action("CHECK", { changes: [{ id, name: item.name, state, proof: item.proof }] });
 
   return <>
-    <header className={css.detailHeader}>
+    <header className={css.detailHeader} data-status={card.status}>
       <div className={css.meta}><span>{projectLabel(projects, card.projectId)}</span>
-        <button className={css.copy} onClick={() => void copy(card.displayId)}>{card.displayId} ⧉</button></div>
-      <h2>{card.title}</h2><p>{statuses[card.status]} · {stages[card.stage]} · {actors[card.actor]}</p>
+        <button className={css.copy} aria-label={card.displayId + " 복사"} onClick={() => void copy(card.displayId)}>{card.displayId} ⧉</button></div>
+      <h2>{card.title}</h2><p><strong className={css.statusChip}>{statuses[card.status]}</strong> {stages[card.stage]} · {actors[card.actor]}</p>
       <Progress card={card} />
       {interventions.map(entry => <div className={css.error} key={entry.key}>{statuses[entry.kind]} · {entry.fact}
         {!trashed && <button disabled={disabled} onClick={() => action("STATUS", {
@@ -65,7 +67,9 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
       {!trashed ? <div className={css.actions}>
         <select aria-label="상태 변경" value={card.status} disabled={disabled} onChange={event => move(card, event.target.value as Status)}>
           <Options values={statuses} /></select>
-        <button disabled={disabled} onClick={() => setEdit(!edit)}>{edit ? "편집 닫기" : "편집"}</button>
+        <button disabled={disabled} onClick={() => setEditRevision(editRevision === undefined ? card.revision : undefined)}>
+          {editRevision === undefined ? "편집" : "편집 닫기"}
+        </button>
         <button disabled={disabled} onClick={() => action("PIN", { value: !card.pinned, order: Date.now() })}>{card.pinned ? "고정 해제" : "고정"}</button>
         {card.status === "REVIEW" && <button className={css.primary} disabled={disabled} onClick={() => move(card, "DONE")}>결과 확인 후 완료</button>}
       </div> : <div className={css.actions}>
@@ -75,17 +79,22 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
         }}>영구 삭제</button>
       </div>}
     </header>
-    {edit && !trashed && <form className={css.form} onSubmit={async event => {
+    {editRevision !== undefined && !trashed && <form className={css.form} onSubmit={async event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
-      if (await mutate(card, "EDIT", { title: data.get("title"), projectId: data.get("project") || null,
-        description: data.get("description"), stage: data.get("stage") })) setEdit(false);
+      if (await mutate({ ...card, revision: editRevision }, "EDIT", { title: data.get("title"),
+        projectId: data.get("project") || null, description: data.get("description"), stage: data.get("stage") }))
+        setEditRevision(undefined);
     }}>
       <label>작업명<input defaultValue={card.title} name="title" maxLength={160} required /></label>
       <label>프로젝트<ProjectSelect projects={projects} value={card.projectId} /></label>
       <label>설명<textarea name="description" defaultValue={card.description ?? ""} maxLength={4000} /></label>
       <label>단계<select name="stage" defaultValue={card.stage}><Options values={stages} /></select></label>
-      <button disabled={disabled}>업무 저장</button>
+      {editRevision !== card.revision && <div className={css.notice}>
+        <span>편집 중 업무가 변경됐습니다. 현재 입력을 유지할 수 있습니다.</span>
+        <button type="button" disabled={disabled} onClick={() => setEditRevision(card.revision)}>최신 버전으로 저장 준비</button>
+      </div>}
+      <button disabled={disabled || editRevision !== card.revision}>업무 저장</button>
     </form>}
     <nav className={css.tabs} aria-label="상세 탭">{tabs.map(name =>
       <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</nav>
@@ -98,20 +107,27 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
           {items.map(([id, item]) => {
             const excluded = ["EXCLUDED", "CANCELLED"].includes(item.state);
             return <div className={css.checkItem} key={id}>
-              <label><input type="checkbox" aria-label={item.name + " 완료"} disabled={disabled || trashed} checked={item.state === "DONE"}
+              <label><input type="checkbox" aria-label={item.name + " 완료"} disabled={disabled || trashed || excluded} checked={item.state === "DONE"}
                 onChange={() => check(id, item, item.state === "DONE" ? "OPEN" : "DONE")} /> {item.name}</label>
               {item.proof && <p>{item.proof}{item.checkedBy === "REPORTED" && " · AI 보고"}</p>}
               {excluded && <p>산정 제외</p>}
               {!trashed && <div className={css.actions}>
                 <button disabled={disabled} onClick={() => check(id, item, excluded ? "OPEN" : "EXCLUDED")}>{excluded ? "복원" : "제외"}</button>
-                <button disabled={disabled} onClick={() => {
-                  const name = window.prompt("항목명", item.name);
-                  if (name?.trim()) check(id, { ...item, name }, item.state);
-                }}>수정</button>
+                <button disabled={disabled} onClick={() => setItemEdit(itemEdit === id ? undefined : id)}>수정</button>
                 <button disabled={disabled} onClick={() => check(id, item, "DELETE")}>삭제</button>
                 <label><input type="checkbox" checked={selection.includes(id)} onChange={event =>
                   setSelection(current => event.target.checked ? [...current, id] : current.filter(key => key !== id))} /> 분리할 항목</label>
               </div>}
+              {!trashed && itemEdit === id && <form className={css.form} onSubmit={async event => {
+                event.preventDefault();
+                const data = new FormData(event.currentTarget);
+                if (await mutate(card, "CHECK", { changes: [{ id, name: data.get("name"),
+                  proof: data.get("proof"), state: item.state }] })) setItemEdit(undefined);
+              }}>
+                <label>항목명<input name="name" defaultValue={item.name} maxLength={160} required /></label>
+                <label>완료 근거<textarea name="proof" defaultValue={item.proof} maxLength={800} /></label>
+                <button disabled={disabled}>항목 저장</button>
+              </form>}
             </div>;
           })}
           {!trashed && <form className={css.inline} onSubmit={async event => {
@@ -178,10 +194,22 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
           <button disabled={disabled}>연결 추가</button>
         </form>}
       </section>}
-      {tab === "메모" && <form className={css.form} onSubmit={event => {
-        event.preventDefault(); action("MEMO", { memo: new FormData(event.currentTarget).get("memo") });
-      }}><label>개인 메모<textarea disabled={trashed} name="memo" defaultValue={card.memo ?? ""} maxLength={12000} rows={8} /></label>
-        {!trashed && <button disabled={disabled}>메모 저장</button>}</form>}
+      {tab === "메모" && <form className={css.form} onSubmit={async event => {
+        event.preventDefault();
+        if (memoDraft && await mutate({ ...card, revision: memoDraft.revision }, "MEMO", { memo: memoDraft.text }))
+          setMemoDraft(undefined);
+      }}>
+        <label>개인 메모<textarea disabled={trashed} name="memo" value={memoDraft?.text ?? card.memo ?? ""}
+          onChange={event => setMemoDraft({ text: event.target.value, revision: memoDraft?.revision ?? card.revision })}
+          maxLength={12000} rows={8} /></label>
+        {memoDraft && memoDraft.revision !== card.revision && <div className={css.notice}>
+          <span>메모 편집 중 업무가 변경됐습니다. 현재 입력을 유지할 수 있습니다.</span>
+          <button type="button" disabled={disabled} onClick={() => setMemoDraft({ ...memoDraft, revision: card.revision })}>
+            최신 버전으로 저장 준비
+          </button>
+        </div>}
+        {!trashed && <button disabled={disabled || !memoDraft || memoDraft.revision !== card.revision}>메모 저장</button>}
+      </form>}
     </div>
   </>;
 }
