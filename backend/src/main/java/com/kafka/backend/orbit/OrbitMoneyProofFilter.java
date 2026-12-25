@@ -18,15 +18,25 @@ import com.kafka.backend.study.map.StudyMapRoutes;
  * The broker rechecks its live OAuth grant before signing; model-supplied scope headers confer nothing.
  */
 public final class OrbitMoneyProofFilter extends OncePerRequestFilter {
- private final JwtDecoder decoder;private final String issuer,audience;
+ private final JwtDecoder decoder;private final String issuer,audience;private final String queueAudience;
  public OrbitMoneyProofFilter(String issuer,String audience){
-  this.issuer=issuer;this.audience=audience;
+  this(issuer,audience,"");
+ }
+ public OrbitMoneyProofFilter(String issuer,String audience,String queueAudience){
+  this.issuer=issuer;this.audience=audience;this.queueAudience=queueAudience.isBlank()?audience:httpsOrigin(queueAudience);
   if(issuer.isBlank()||audience.isBlank()){decoder=null;return;}
   if(!Set.of("https://orbit-pos-mcp-dev-development.up.railway.app","https://orbit-pos-mcp-prod-production.up.railway.app").contains(issuer)||!Set.of("https://workflow-api-development-development.up.railway.app","https://personal-work-os-prod-production.up.railway.app").contains(audience)||issuer.contains("-dev-")!=audience.contains("-development-"))throw new IllegalArgumentException("ORBIT environment identity mismatch");
   var d=NimbusJwtDecoder.withJwkSetUri(issuer+"/jwks").jwsAlgorithm(SignatureAlgorithm.ES256).build();
   d.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuer));decoder=d;
  }
- public OrbitMoneyProofFilter(JwtDecoder decoder,String issuer,String audience){this.decoder=decoder;this.issuer=issuer;this.audience=audience;}
+ public OrbitMoneyProofFilter(JwtDecoder decoder,String issuer,String audience){this.decoder=decoder;this.issuer=issuer;this.audience=audience;this.queueAudience=audience;}
+ private static String httpsOrigin(String value){
+  var uri=java.net.URI.create(value);
+  if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||
+    uri.getQuery()!=null||uri.getFragment()!=null||!uri.getPath().isEmpty())
+   throw new IllegalArgumentException("Exact HTTPS queue origin required");
+  return value;
+ }
  public static String digest(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
  public boolean valid(JwtAuthenticationToken user,String method,String path,String query,String body,String proof){
   if(decoder==null||proof==null||proof.length()>8192)return false;
@@ -36,7 +46,7 @@ public final class OrbitMoneyProofFilter extends OncePerRequestFilter {
   boolean queue=path.startsWith(com.kafka.backend.workflow.attention.AttentionManagementRoutes.PREFIX);
   boolean read="GET".equals(method)||diary&&path.endsWith("/duplicate-check");
   try{var p=decoder.decode(proof);var now=Instant.now();String scope=studyMap?(read?StudyMapRoutes.READ:StudyMapRoutes.PROPOSE):study?(read?"orbit:read:study":"orbit:write:study"):queue?(read?"orbit:read":"orbit:write:work-queue"):diary?(read?"orbit:read:diary":"orbit:write:diary"):(read?"orbit:read":"orbit:write:money");
-   return issuer.equals(p.getIssuer().toString())&&p.getAudience().equals(List.of(audience))&&user.getName().equals(p.getSubject())
+   return issuer.equals(p.getIssuer().toString())&&p.getAudience().equals(List.of(queue?queueAudience:audience))&&user.getName().equals(p.getSubject())
     &&Objects.equals(user.getTokenAttributes().get("client_id"),p.getClaimAsString("upstream_client"))
     &&(studyMap?"orbit-study-map-v1":study?"orbit-study-v1":queue?"orbit-work-queue-v1":diary?"orbit-diary-v1":"orbit-money-v1").equals(p.getClaimAsString("purpose"))&&scope.equals(p.getClaimAsString("scope"))
     &&p.getIssuedAt()!=null&&p.getExpiresAt()!=null&&p.getIssuedAt().isAfter(now.minusSeconds(35))&&!p.getIssuedAt().isAfter(now.plusSeconds(2))&&p.getExpiresAt().isAfter(now)&&p.getExpiresAt().isBefore(p.getIssuedAt().plusSeconds(36))

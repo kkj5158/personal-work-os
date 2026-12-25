@@ -1,6 +1,7 @@
 import {check} from './money-tools.mjs';
 export const QUEUE_READ='orbit:read',QUEUE_WRITE='orbit:write:work-queue';
 const str=maxLength=>({type:'string',maxLength}),uuid={type:'string',pattern:'^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$',maxLength:36};
+const goal={type:'string',pattern:'^(?:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}|WQ-[A-Z0-9-]+-[0-9]{6,})$',maxLength:64};
 const choice=(...values)=>({type:'string',enum:values,maxLength:40}),integer=(min,max)=>({type:'integer',minimum:min,maximum:max});
 const nullable=s=>({anyOf:[s,{type:'null'}]}),obj=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const date={type:'string',pattern:'^\\d{4}-\\d{2}-\\d{2}$',maxLength:10};
@@ -12,11 +13,11 @@ add('work_queue_list','list','GET',obj({...filters,limit:integer(1,100),cursor:s
 add('work_queue_get_summary','summary','GET',obj(filters),'Read owner queue counts, filters, observedAt and Asia/Seoul timezone. Completion is human acknowledgement, not producer response intent.');
 add('work_queue_get_item','item','GET',obj({id:uuid},['id']),'Read exactly one owner item, provenance, lifecycle, item/memo revisions, restoration state and the managed report when available. Evidence labels preserve verification provenance.');
 add('work_queue_observe','observe','POST',obj({
- ...request,goalId:uuid,conversationId:str(100),handoffMode:choice('PROMPT','ZIP'),title:str(100),projectId:uuid,
- phase:choice('START','PROGRESS','WAIT','REVIEW','FAILED','BLOCKED','VERIFY','RESULT','RESUMED'),
- fact:str(1000),changes:{type:'array',maxItems:24,items:obj({name:str(160),state:choice('OPEN','DONE','FAILED','EXCLUDED','CANCELLED'),proof:str(400)},['name','state'])}
+ ...request,goalId:goal,explicitRegistration:{type:'boolean'},conversationId:str(100),handoffMode:choice('PROMPT','ZIP'),title:str(100),projectId:uuid,
+ phase:choice('START','PROGRESS','WAIT','REVIEW','FAILED','BLOCKED','VERIFY','RESULT','RESUMED','LINK','QUESTION','APPROVAL','RECOVERING'),
+ fact:str(1000),stage:choice('PLAN','RESEARCH','DESIGN','IMPLEMENT','BUILD','VERIFY','DEPLOY'),intervention:str(80),report:obj({request:str(1000),work:str(1000),result:str(1000),evidence:str(1000),remaining:str(1000)}),changes:{type:'array',maxItems:24,items:obj({name:str(160),state:choice('OPEN','DONE','FAILED','EXCLUDED','CANCELLED'),proof:str(400)},['name','state'])}
 },['requestId','phase','title','fact']),
- 'For opted-in deliverable work, report START only for a new goal before working. Use the returned goalId for subsequent observed stages. For an implementation handoff of existing work, use PROGRESS with that goalId and handoffMode PROMPT or ZIP. If no goalId is available for existing work, provide the requested draft without creating a replacement goal. For a new goal that also needs a handoff, use START without handoffMode first. Omit conversationId unless the host has supplied an exact ChatGPT source URL. Never guess or ask the user for an identifier. Send only a short sanitized task fact with no transcripts, secrets or personal details. DONE requires specific proof and remains agent-reported. Deliver implementationPrompt verbatim or attach the returned IMPLEMENTATION.zip. When generating a larger ZIP include WQ-GOAL.txt with the returned handoff line at its root. Never fabricate IDs. Never call for chat, lookup, queue-management or reporting itself.');
+ 'Call START only after the user explicitly asks to register this work in the queue. Set explicitRegistration=true for that request only. Use LINK and explicitRegistration=true if the user names an existing goal. Subsequent updates use the same ID and a new requestId. PENDING and STORED mean receipt exists and desktop processing remains. Call work_queue_get_operation with the same requestId after an unknown response. APPLIED confirms the reported event was processed. Never create a replacement for a missing target. Use the returned goalId for subsequent observed stages. For an implementation handoff of existing work, use PROGRESS with that goalId and handoffMode PROMPT or ZIP. If no goalId is available for existing work, provide the requested draft without creating a replacement goal. For a new goal that also needs a handoff, use START without handoffMode first. Omit conversationId unless the host has supplied an exact ChatGPT source URL. Never guess or ask the user for an identifier. Send only a short sanitized task fact with no transcripts, secrets or personal details. DONE requires specific proof and remains agent-reported. Deliver implementationPrompt verbatim or attach the returned IMPLEMENTATION.zip. When generating a larger ZIP include WQ-GOAL.txt with the returned handoff line at its root. Never fabricate IDs. Never call for chat, lookup, queue-management or reporting itself.');
 add('work_queue_create_item','create','POST',obj({...request,title:str(100),memo:nullable(str(4000)),projectId:nullable(uuid),sourceUrl:nullable(str(2048))},['requestId','title']),'Create one retry-safe manual card. Source URL is HTTPS metadata only and is never fetched.');
 add('work_queue_edit_item','edit','POST',obj({...request,id:uuid,fields:{type:'array',items:choice('title','memo'),minItems:1,maxItems:2},title:str(100),memo:nullable(str(4000)),expectedRevision:integer(0,Number.MAX_SAFE_INTEGER),expectedMemoRevision:integer(0,Number.MAX_SAFE_INTEGER)},['requestId','id','fields','expectedRevision']),'Edit only explicitly masked title/memo fields. Omitted stays unchanged; explicit memo:null clears. Memo edits additionally require expectedMemoRevision. Stale versions conflict.');
 add('work_queue_move_item','move','POST',obj({...request,...item,group:choice('ACTIVE','DEFERRED','COMPLETED','REOPEN')},['requestId',...Object.keys(item),'group']),'Move one item atomically. REOPEN restores the prior open group of a completed item. Preserve createdAt/source identity.');
@@ -37,8 +38,8 @@ export function validateQueue(name,args){
    throw Error('HANDOFF_GOAL_REQUIRED');
  return d;
 }
-export async function callQueue(name,args,{origin,token,proof,fetcher=fetch}={}){
- const d=validateQueue(name,args);if(!['https://workflow-api-development-development.up.railway.app','https://personal-work-os-prod-production.up.railway.app'].includes(origin)||!token)throw Error('FORBIDDEN');
+export async function callQueue(name,args,{origin,configuredQueueOrigin,token,proof,fetcher=fetch}={}){
+ const d=validateQueue(name,args);if(!token||!origin||(!['https://workflow-api-development-development.up.railway.app','https://personal-work-os-prod-production.up.railway.app'].includes(origin)&&origin!==configuredQueueOrigin))throw Error('FORBIDDEN');
  const url=new URL('/api/orbit/work-queue/v1/'+d.route,origin),body=d.method==='POST'?JSON.stringify(args):'';
  if(d.method==='GET')for(const[k,v]of Object.entries(args))url.searchParams.set(k,String(v));
  const entitlement=await proof({method:d.method,path:url.pathname+url.search,body});

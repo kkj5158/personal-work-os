@@ -388,7 +388,11 @@ public class AttentionService {
         if(db.update("update attention_browser_scopes set revoked_at=coalesce(revoked_at,current_timestamp) where id=? and user_id=?",scopeId,owner())!=1)
             throw error(404,"UNKNOWN_SCOPE");
     }
+    @org.springframework.beans.factory.annotation.Value("#{${app.work-queue.enabled:false} || ${app.work-queue.legacy-paused:false}}")
+    private boolean workQueuePhaseOne;
+
     public Map<String,Object> browserGoal(AttentionGoals.BrowserReport report) {
+        if (workQueuePhaseOne) throw new AttentionException(409,"LEGACY_QUEUE_DISABLED");
         var device=principal();
         if(device==null || device.producer() || report==null || report.scopeId()==null)
             throw error(403,"BROWSER_DEVICE_REQUIRED");

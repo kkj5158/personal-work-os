@@ -11,12 +11,27 @@ import {collectBoard,readBoard,boardPolling,onBoardHint,expandBoard,type BoardCa
 import GoalBoard from './GoalBoard';
 import {GROUPS,itemGroup,codexThreadUrl} from './cardModel';
 import './attention.css';
+import WorkQueueBoard from './WorkQueueBoard';
+import {apiClient} from '@/lib/api/client';
 import './goals.css';
 const emptyDraft={action:'',projectId:'',projectLabel:'',workTaskId:'',url:''};
 const emptyLanes:never[]=[];
 function profile(_id:string,phase:string,actualDuration:number,_base:number,start:number,commit:number){if(location.hostname==='127.0.0.1')performance.measure('attention:render',{start,end:commit,detail:{phase,actualDuration}});}
 function paint(){requestAnimationFrame(()=>requestAnimationFrame(()=>{performance.mark('attention:group-paint');const inputs=performance.getEntriesByName('attention:group-input');if(inputs.length)performance.measure('attention:group-visible',{start:inputs.at(-1)!.startTime,end:performance.now()});}));}
 export default function AttentionPage(){
+ const [mode,setMode]=useState<"current"|"legacy"|"error"|"paused">();
+ useEffect(()=>{
+  const controller=new AbortController();
+  void apiClient.get<{enabled:boolean;legacyPaused?:boolean}>("/api/workflow/work-queue/mode",controller.signal)
+   .then(value=>setMode(value.enabled?"current":value.legacyPaused?"paused":"legacy"))
+   .catch(()=>{if(!controller.signal.aborted)setMode("error");});
+  return ()=>controller.abort();
+ },[]);
+ if(mode==="current")return <WorkQueueBoard/>;
+ if(mode==="legacy")return <LegacyAttentionPage/>;
+ return <p role="status">{mode==="error"?"작업큐에 연결하지 못했습니다.":mode==="paused"?"작업큐 접수를 일시 중지했습니다.":"작업큐 연결 중…"}</p>;
+}
+function LegacyAttentionPage(){
  const workflow=useWorkflow();
  const [feed,setFeed]=useState<AttentionFeed|null>(null),[mode,setMode]=useState<'GROUP'|'STACK'>('STACK'),[query,setQuery]=useState(''),[search,setSearch]=useState(''),[kind,setKind]=useState(''),[intent,setIntent]=useState(''),[incomplete,setIncomplete]=useState(false);
  const [error,setError]=useState(''),[offline,setOffline]=useState(false),[busy,setBusy]=useState(false),[settings,setSettings]=useState(false),[capture,setCapture]=useState(false),[draft,setDraft]=useState(emptyDraft),[edit,setEdit]=useState<AttentionItem|null>(null),[incoming,setIncoming]=useState<AttentionFeed|null>(null),[held,setHeld]=useState(0),[dragging,setDragging]=useState(false),[undo,setUndo]=useState<AttentionItem|null>(null),[retry,setRetry]=useState<{item:AttentionItem;group:AttentionGroup;body:object;conflict:boolean}|null>(null),[history,setHistory]=useState<AttentionItem[]|null>(null),[historyCursor,setHistoryCursor]=useState<string|null>(null),[recovery,setRecovery]=useState<AttentionItem|null>(null),[recoveryUrl,setRecoveryUrl]=useState('');

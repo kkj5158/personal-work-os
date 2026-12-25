@@ -20,3 +20,11 @@ app:
   # long-dormant account never triggers an unbounded historical scan.
   absence-backfill-cron: "0 0 1 * * *"
   absence-backfill-window-days: 90
+  work-queue:
+    enabled: ${WQ_PHASE1_ENABLED:false}
+    environment: ${WQ_ENVIRONMENT:dev}
+    owner: ${WQ_POS_OWNER:}
+    worker-token: ${WQ_WORKER_TOKEN:}
+    hook-token: ${WQ_CODEX_TOKEN:}
+    orbit-audience: ${WQ_ORBIT_AUDIENCE:}
+    legacy-paused: ${WQ_LEGACY_PAUSED:false}

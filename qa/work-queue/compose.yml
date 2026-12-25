@@ -1,0 +1,48 @@
+
+name: pos-team-work-queue-lab
+services:
+  pos-db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: wq_pos
+      POSTGRES_USER: wq_lab
+      POSTGRES_PASSWORD: work-queue-lab-only
+    ports:
+      - "127.0.0.1:55481:5432"
+    volumes:
+      - pos-data:/var/lib/postgresql
+      - ./pos-bootstrap.sql:/docker-entrypoint-initdb.d/01-pos-bootstrap.sql:ro
+  team-db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: wq_team
+      POSTGRES_USER: wq_lab
+      POSTGRES_PASSWORD: work-queue-lab-only
+    ports:
+      - "127.0.0.1:55482:5432"
+    volumes:
+      - team-data:/var/lib/postgresql
+  kafka:
+    image: apache/kafka:4.1.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:19092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    ports:
+      - "127.0.0.1:19092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+volumes:
+  pos-data:
+  team-data:
+  kafka-data:

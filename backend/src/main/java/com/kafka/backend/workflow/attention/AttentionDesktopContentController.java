@@ -45,8 +45,12 @@ public class AttentionDesktopContentController {
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
+    @org.springframework.beans.factory.annotation.Value("#{${app.work-queue.enabled:false} || ${app.work-queue.legacy-paused:false}}")
+    private boolean legacyIntakePaused;
+
     @PostMapping(value="/reports",consumes=MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<DesktopReceipt> report(HttpServletRequest request) throws IOException {
+        if (legacyIntakePaused) throw new AttentionException(409,"LEGACY_QUEUE_DISABLED");
         requireSecure(request);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(content.submitDesktop(AttentionContentController.readBounded(request)));

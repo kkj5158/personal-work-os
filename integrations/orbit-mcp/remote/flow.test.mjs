@@ -31,7 +31,7 @@ function jar(user,authOrigin){
   cookies.set(origin,saved);return r;
  };
 }
-async function setup(liveQueueOrigin){
+async function setup(liveQueueOrigin,queuePhaseOne=false){
  const pair=await generateKeyPair('ES256'),publicJwk={...await exportJWK(pair.publicKey),kid:'pos-qa',alg:'ES256'};
  const codes=new Map(),refreshes=new Map();let refreshCount=0;
  const authServer=createServer(async(req,res)=>{
@@ -57,12 +57,12 @@ async function setup(liveQueueOrigin){
   send(404,{error:'not_found'});
  });
  const authOrigin=await listen(authServer),server=createServer(),issuer=await listen(server);
- const config={issuer,resource:issuer+'/mcp',allowLoopback:true,storeFile:':memory:',masterKey:randomBytes(32),auth:authOrigin,authIssuer:authOrigin,upstreamClient:'upstream-client',publishableKey:'synthetic-public',api:'https://personal-work-os-prod-production.up.railway.app'};
+ const config={queuePhaseOne,queueOrigin:queuePhaseOne?'https://pos.fixture.test':undefined,issuer,resource:issuer+'/mcp',allowLoopback:true,storeFile:':memory:',masterKey:randomBytes(32),auth:authOrigin,authIssuer:authOrigin,upstreamClient:'upstream-client',publishableKey:'synthetic-public',api:'https://personal-work-os-prod-production.up.railway.app'};
  const store=new Store(':memory:',config.masterKey),upstream=new Upstream(config,store,{jwks:createLocalJWKSet({keys:[publicJwk]})});
  let reads=0,writes=0;
  const fetcher=async(url,options)=>{
   const u=new URL(url);
-  if(u.origin!==config.api)throw Error('Unexpected test network');
+  if(u.origin!==config.api&&u.origin!==config.queueOrigin)throw Error('Unexpected test network');
   const token=options.headers.Authorization.slice(7);
   const body=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString());
   if(u.pathname.startsWith('/api/study/map/')){
@@ -83,10 +83,15 @@ async function setup(liveQueueOrigin){
    return new Response(JSON.stringify({id:body.sub,revision:1}));
   }
   if(u.pathname.startsWith('/api/orbit/work-queue/v1/')){
-   const verified=await jwtVerify(options.headers['X-Orbit-Work-Queue-Proof'],createLocalJWKSet({keys:[runtime.publicKey]}),{issuer,audience:config.api,algorithms:['ES256']});
+   const verified=await jwtVerify(options.headers['X-Orbit-Work-Queue-Proof'],createLocalJWKSet({keys:[runtime.publicKey]}),{issuer,audience:config.queueOrigin??config.api,algorithms:['ES256']});
    const {createHash}=await import('node:crypto'),hash=v=>createHash('sha256').update(v).digest('hex');
    assert.equal(verified.payload.purpose,'orbit-work-queue-v1');assert.equal(verified.payload.sub,body.sub);assert.equal(verified.payload.scope,options.method==='GET'?'orbit:read':'orbit:write:work-queue');
    assert.equal(verified.payload.upstream_hash,hash(token));assert.equal(verified.payload.request_hash,hash(options.method+'\n'+u.pathname+u.search+'\n'+(options.body??'')));
+   if(queuePhaseOne && options.method==='POST'){
+    const input=JSON.parse(options.body);
+    assert.equal(input.explicitRegistration,true);
+    assert.equal(input.conversationId,undefined);
+   }
    if(liveQueueOrigin){
     assert.equal(options.method,'GET');
     return fetch(liveQueueOrigin+u.pathname+u.search,{redirect:'error'});
@@ -415,4 +420,28 @@ test('WORK QUEUE V4 SDK projects the real isolated Spring/PostgreSQL card', {
    console.log(JSON.stringify({mcpItem:detail,listPreview:cards[0].content}));
   } finally{await client.close();}
  } finally{await s.cleanup();}
+});
+test('work queue phase one exposes only explicit registration and receipt on the configured origin',async()=>{
+ const s=await setup(undefined,true);
+ try {
+  const scope='orbit:read orbit:write:work-queue';
+  const {body:client}=await s.register(undefined,scope);
+  const flow=await s.flow(client,A,{scope});
+  const session=await s.token(client,flow.callback.searchParams.get('code'),flow.verifier);
+  const sdk=new Client({name:'Work queue phase one QA',version:'1'});
+  try {
+   await sdk.connect(new StreamableHTTPClientTransport(new URL(s.config.resource),{requestInit:{headers:{Authorization:'Bearer '+session.body.access_token}}}));
+   const list=await sdk.listTools();
+   assert.deepEqual(list.tools.filter(tool=>tool.name.startsWith('work_queue_')).map(tool=>tool.name).sort(),
+     ['work_queue_get_operation','work_queue_observe']);
+   const before=s.writes,input={requestId:B,phase:'START',title:'Synthetic',fact:'Fixture report'};
+   const denied=await sdk.callTool({name:'work_queue_observe',arguments:input});
+   assert.equal(denied.isError,true);
+   assert.equal(s.writes,before);
+   const accepted=await sdk.callTool({name:'work_queue_observe',arguments:{...input,explicitRegistration:true},
+     _meta:{'openai/session':'temporary-host-session'}});
+   assert.equal(accepted.isError,undefined);
+   assert.equal(s.writes,before+1);
+  } finally { await sdk.close(); }
+ } finally { await s.cleanup(); }
 });

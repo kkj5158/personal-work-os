@@ -1,0 +1,13 @@
+
+{
+  "description": "POS 작업큐 1차 Codex 수집",
+  "hooks": {
+    "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "@COLLECTOR@", "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "@COLLECTOR@", "timeout": 10}]}],
+    "PreToolUse": [{"matcher": ".*request_user_input(_async)?$", "hooks": [{"type": "command", "command": "@COLLECTOR@", "timeout": 10}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "@COLLECTOR@", "timeout": 10}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "@COLLECTOR@", "timeout": 10}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "@COLLECTOR@", "timeout": 10}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "@COLLECTOR@", "timeout": 10}]}]
+  }
+}

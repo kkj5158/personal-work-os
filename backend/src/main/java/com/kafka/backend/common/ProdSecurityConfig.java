@@ -64,7 +64,8 @@ public class ProdSecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http, OrbitDelegatedAccessPolicy delegated,
             @Value("${app.orbit.money-issuer:}") String moneyIssuer,
-            @Value("${app.orbit.money-audience:}") String moneyAudience) throws Exception {
+            @Value("${app.orbit.money-audience:}") String moneyAudience,
+            @Value("${app.work-queue.orbit-audience:}") String queueAudience) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
@@ -76,7 +77,7 @@ public class ProdSecurityConfig {
                         .anyRequest().denyAll()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt.decoder(jwtDecoder())))
-                .addFilterAfter(new com.kafka.backend.orbit.OrbitMoneyProofFilter(moneyIssuer,moneyAudience),
+                .addFilterAfter(new com.kafka.backend.orbit.OrbitMoneyProofFilter(moneyIssuer,moneyAudience,queueAudience),
                         org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class);
         return http.build();
     }

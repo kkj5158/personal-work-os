@@ -117,13 +117,19 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
  }
  app.post(['/mcp',mapPath],authenticate,express.json({limit:'64kb',strict:true}),async(req,res)=>{
   const mapOnly=req.orbitResource===mapResource;
+  const visibleTools=config.queuePhaseOne?allTools.filter(tool=>!queueDefinition(tool.name)||['work_queue_observe','work_queue_get_operation'].includes(tool.name)):allTools;
   const server=new Server({name:'orbit-pos-context-v1',version:'1.0.0'},{capabilities:{tools:{}}});
-  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(mapOnly?mapTools:allTools).map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
+  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(mapOnly?mapTools:visibleTools).map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    try{
     const study=studyDefinition(params.name),queue=queueDefinition(params.name),diary=diaryDefinition(params.name),money=definition(params.name),permission=study??queue??diary??money,args={...params.arguments};
     if(mapOnly&&!study?.map)throw Error('FORBIDDEN');
-    if(params.name==='work_queue_observe' && !args.conversationId){
+    if (config.queuePhaseOne && queue && !visibleTools.some(tool=>tool.name===params.name)) throw Error('FORBIDDEN');
+    if(params.name==='work_queue_observe' && config.queuePhaseOne) {
+     delete args.conversationId;
+     if (['START','LINK'].includes(args.phase) && args.explicitRegistration!==true) throw Error('EXPLICIT_REGISTRATION_REQUIRED');
+   }
+   if(params.name==='work_queue_observe' && !config.queuePhaseOne && !args.conversationId){
      // This identifier is anonymized. It is neither an authority nor a deep link.
      const session=params._meta?.['openai/session'];
      if(typeof session==='string' && session.length>0 && session.length<=512){
@@ -142,13 +148,14 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
      const grant=await provider.Grant.find(req.orbitClaims.orbit_grant);
      if(!grant||grant.accountId!==req.orbitUser||grant.clientId!==req.orbitClaims.client_id||!grant.getResourceScope(req.orbitResource).split(' ').includes(permission.scope))throw Error('FORBIDDEN');
      const hash=v=>createHash('sha256').update(v).digest('hex');
-     return new SignJWT({purpose:study?.map?'orbit-study-map-v1':study?'orbit-study-v1':queue?'orbit-work-queue-v1':diary?'orbit-diary-v1':'orbit-money-v1',scope:permission.scope,upstream_client:config.upstreamClient,upstream_hash:hash(token),request_hash:hash(method+'\n'+path+'\n'+body),orbit_grant:req.orbitClaims.orbit_grant,client_id:req.orbitClaims.client_id}).setProtectedHeader({alg:'ES256',kid:jwk.kid,typ:'JWT'}).setIssuer(config.issuer).setAudience(config.api).setSubject(req.orbitUser).setIssuedAt().setExpirationTime('30s').setJti(opaque()).sign(signingKey);
+     const audience=queue && config.queueOrigin ? config.queueOrigin : config.api;
+     return new SignJWT({purpose:study?.map?'orbit-study-map-v1':study?'orbit-study-v1':queue?'orbit-work-queue-v1':diary?'orbit-diary-v1':'orbit-money-v1',scope:permission.scope,upstream_client:config.upstreamClient,upstream_hash:hash(token),request_hash:hash(method+'\n'+path+'\n'+body),orbit_grant:req.orbitClaims.orbit_grant,client_id:req.orbitClaims.client_id}).setProtectedHeader({alg:'ES256',kid:jwk.kid,typ:'JWT'}).setIssuer(config.issuer).setAudience(audience).setSubject(req.orbitUser).setIssuedAt().setExpirationTime('30s').setJti(opaque()).sign(signingKey);
     };
     if(handoffMode) {
       if (!args.fact?.trim() || /WQ-GOAL/i.test(args.fact)) throw Error('VALIDATION');
       delete args.handoffMode;
     }
-    const data=study?await callStudy(params.name,args,{origin:config.api,token,proof,fetcher}):queue?await callQueue(params.name,args,{origin:config.api,token,proof,fetcher}):diary?await callDiary(params.name,args,{origin:config.api,token,proof,fetcher}):money?await callMoney(params.name,args,{origin:config.api,token,proof,fetcher}):await call(params.name,args,{origin:config.api,token,fetcher});
+    const data=study?await callStudy(params.name,args,{origin:config.api,token,proof,fetcher}):queue?await callQueue(params.name,args,{origin:config.queueOrigin??config.api,configuredQueueOrigin:config.queueOrigin,token,proof,fetcher}):diary?await callDiary(params.name,args,{origin:config.api,token,proof,fetcher}):money?await callMoney(params.name,args,{origin:config.api,token,proof,fetcher}):await call(params.name,args,{origin:config.api,token,fetcher});
     if(handoffMode){
      const {prompt,resource}=implementationHandoff(data.data,handoffMode,args.fact);
      data.data.implementationPrompt=prompt;
