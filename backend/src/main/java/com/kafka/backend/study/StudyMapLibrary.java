@@ -52,9 +52,9 @@ public class StudyMapLibrary {
             .orElseThrow(StudyException::missing);
     }
 
-    public void requireSession(UUID id) {
+    public void requireCompletedSession(UUID id) {
         boolean found = Boolean.TRUE.equals(jdbc.queryForObject(
-            "SELECT EXISTS (SELECT 1 FROM study_learning_session WHERE owner_id=? AND id=? AND NOT deleted)",
+            "SELECT EXISTS (SELECT 1 FROM study_learning_session WHERE owner_id=? AND id=? AND status='COMPLETED' AND NOT deleted)",
             Boolean.class, study.owner(), id));
         if (!found) throw StudyException.missing();
     }

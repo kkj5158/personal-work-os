@@ -21,7 +21,8 @@ class LearningActivity {
     public JsonNode challenge(UUID id,JsonNode input){
         fields(input,"deviceHash");String device=string(input,"deviceHash",64);require(device.matches("[0-9a-f]{64}"));
         var owner=commands.owner();records.lock(owner);
-        if(records.session(owner,id).ended()!=null)throw conflict();
+        var session=records.session(owner,id);
+        if(session.ended()!=null || session.chatTimer())throw conflict();
         String code=UUID.randomUUID().toString();long expires=now()+300;
         records.db.update("""
             insert into study_learning_binding(owner_id,session_id,pending_device_hash,challenge_hash,challenge_until)

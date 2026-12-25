@@ -872,6 +872,18 @@ public class LogService {
           i);
   }
 
+  /**
+   * Publish plain study text using the current owner configuration under the workspace lock.
+   * The surrounding learning transaction also owns this write.
+   */
+  @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public Optional<UUID> createStudyPost(String text, Instant createdAt) {
+    UUID owner = owner();
+    return locked(owner, () -> Optional.ofNullable(entryProfiles(owner).selections().get("STUDY"))
+        .map(profile -> (UUID) createPost(profile, Map.of("id", UUID.randomUUID().toString(),
+            "text", text, "createdAt", createdAt.toString())).get("id")));
+  }
+
   public Map<String, Object> createPost(UUID p, Map<String, Object> b) {
     UUID o = owner(), id = uuid(b.get("id"));
     return locked(

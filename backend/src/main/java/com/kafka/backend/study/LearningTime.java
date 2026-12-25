@@ -6,6 +6,7 @@ import java.util.*;
 /** All persisted intervals are half-open epoch seconds. Missing observations stay unobserved. */
 final class LearningTime {
     static final ZoneId KST = ZoneId.of("Asia/Seoul");
+    static final long MAX_TIMER_SECONDS = 8 * 3600;
     record Span(long start, long end, String state) {}
     record Totals(long elapsedSeconds, long measuredSeconds, long idleSeconds, long awaySeconds,
                   long manualPausedSeconds, long unobservedSeconds, String measurementCoverage,
@@ -15,6 +16,14 @@ final class LearningTime {
     static long midnight(LocalDate day) { return day.atStartOfDay(KST).toEpochSecond(); }
 
     static Totals project(long start, long end, List<Span> observations, List<Span> pauses) {
+        return project(start,end,observations,pauses,"UNOBSERVED");
+    }
+
+    static Map<LocalDate,Long> timerDays(long start,long end,List<Span> pauses) {
+        return project(start,end,List.of(),pauses,"STUDYING").measuredDays();
+    }
+
+    private static Totals project(long start,long end,List<Span> observations,List<Span> pauses,String defaultState) {
         var changes = new TreeMap<Long,Map<String,Integer>>();
         changes.put(start,new HashMap<>());
         changes.put(end,new HashMap<>());
@@ -32,7 +41,7 @@ final class LearningTime {
         long previous = start;
         for (var point : changes.entrySet()) {
             long until = point.getKey();
-            String state = "UNOBSERVED";
+            String state = defaultState;
             for (String candidate : List.of("MANUAL_PAUSED","AWAY","IDLE","STUDYING")) {
                 if (active.getOrDefault(candidate,0)>0) { state=candidate; break; }
             }

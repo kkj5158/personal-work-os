@@ -33,7 +33,14 @@ export function LearningChart({history,selected,select}:{history:History;selecte
 }
 function Pairing({record,port}:{record:LearningRecord;port:LearningPort}){
   const [device,setDevice]=useState(""),[code,setCode]=useState(""),[err,setErr]=useState("");
-  return <div><h3>열린 대화 · {record.status==="PAUSED"?"수동 일시정지":"진행 중"}</h3><p>측정 연결 {record.bindingState} · 현재 감지 {duration(record.provisional?.measuredSeconds??0)} · 미관측 {duration(record.provisional?.unobservedSeconds??0)}</p>
+  const status=record.status==="PAUSED"?"수동 일시정지":"진행 중";
+  if(record.timeMode==="CHAT_TIMER")return <div>
+    <h3>열린 대화 · {status}</h3>
+    <p>{record.chatTimer?.stale?"타이머 시작 후 8시간이 지났습니다. 실제 학습 구간을 확인해 주세요.":record.chatTimer?.effectiveSeconds!==undefined
+      ?"대화 타이머 · "+duration(record.chatTimer.effectiveSeconds):"대화 타이머"}</p>
+    <p>ChatGPT에서 일시정지, 재개, 완료 또는 취소를 요청할 수 있습니다.</p>
+  </div>;
+  return <div><h3>열린 대화 · {status}</h3><p>측정 연결 {record.bindingState} · 현재 감지 {duration(record.provisional?.measuredSeconds??0)} · 미관측 {duration(record.provisional?.unobservedSeconds??0)}</p>
     <p>ChatGPT에서 일시정지, 재개, 완료 또는 취소를 요청할 수 있습니다.</p>
     <details><summary>이 대화에 Chrome 연결</summary><p>학습할 대화의 POS 확장에서 기기 코드를 받은 뒤 여기에 붙여넣으세요.</p>
     <label>기기 코드<input value={device} maxLength={64} onChange={e=>{setDevice(e.target.value.trim());setCode("");}}/></label>
@@ -95,8 +102,9 @@ function Entry({item,port,date,refresh}:{item:RecordHeader;port:LearningPort;dat
     <summary>{item.title} · 이날 {duration(item.sliceSeconds)}{item.deleted?" · 삭제됨":""}</summary>
     {err&&<p role="alert">{err} <button onClick={()=>void load()}>다시 읽기</button></p>}
     {record?<><p>{kst(record.effectiveStart)} – {record.effectiveEnd&&kst(record.effectiveEnd)} · 전체 유효 {duration(record.effectiveSeconds)}</p>
-      <p>{record.source==="MANUAL"?"수동 입력":record.provenance==="USER_EDITED"?"사용자 수정":"대화 요약"} · {record.summary.summaryCoverage==="PARTIAL_CONTEXT"?"일부 맥락":"확인 가능한 맥락"}</p>
-      {record.source!=="MANUAL"&&record.original&&<p>원본 감지 {duration(record.original.measuredSeconds??0)} · 유휴 {duration(record.original.idleSeconds??0)} · 자리 비움 {duration(record.original.awaySeconds??0)} · 수동 정지 {duration(record.original.manualPausedSeconds??0)} · 미관측 {duration(record.original.unobservedSeconds??0)}</p>}
+      <p>{record.source==="MANUAL"?"수동 입력":record.timeMode==="CHAT_TIMER"?"대화 타이머":record.provenance==="USER_EDITED"?"사용자 수정":"대화 요약"} · {record.summary.summaryCoverage==="PARTIAL_CONTEXT"?"일부 맥락":"확인 가능한 맥락"}</p>
+      {record.timeMode==="CHAT_TIMER"&&record.original&&<p>시작 후 경과 {duration(record.original.elapsedSeconds??0)} · 수동 정지 {duration(record.original.manualPausedSeconds??0)}</p>}
+      {record.timeMode!=="CHAT_TIMER"&&record.source!=="MANUAL"&&record.original&&<p>원본 감지 {duration(record.original.measuredSeconds??0)} · 유휴 {duration(record.original.idleSeconds??0)} · 자리 비움 {duration(record.original.awaySeconds??0)} · 수동 정지 {duration(record.original.manualPausedSeconds??0)} · 미관측 {duration(record.original.unobservedSeconds??0)}</p>}
       <p>{record.summary.summary}</p>{groups.map(([key,label])=>record.summary[key]?.length>0&&<div key={key}><b>{label}</b><ul>{record.summary[key].map((v,i)=><li key={i}>{v}</li>)}</ul></div>)}
       {record.summary.nextStudyPoint&&<p>다음 학습 · {record.summary.nextStudyPoint}</p>}
       {action?<Editor {...{action,port,record,date}} close={()=>setAction(null)} done={()=>{setAction(null);refresh();}}/>:

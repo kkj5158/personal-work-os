@@ -19,7 +19,7 @@ class LearningController {
     JsonNode start(@RequestBody JsonNode body,Principal p){return write.execute("start",null,body,delegated(p));}
     @PostMapping("/learning-sessions/manual")
     JsonNode manual(@RequestBody JsonNode body,Principal p){return write.execute("manual",null,body,delegated(p));}
-    @PostMapping("/learning-sessions/{id}/{action:pause|resume|complete|cancel|checkpoints|restore}")
+    @PostMapping("/learning-sessions/{id}/{action:pause|resume|complete|finish|cancel|checkpoints|restore}")
     JsonNode action(@PathVariable UUID id,@PathVariable String action,@RequestBody JsonNode body,Principal p){
         return write.execute(action,id,body,delegated(p));
     }

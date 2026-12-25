@@ -4,11 +4,12 @@ export type Summary = {title:string; summary:string; topics:string[]; keyTakeawa
   userInsights:string[]; openQuestions:string[]; nextStudyPoint?:string; summaryCoverage:"AVAILABLE_CONTEXT"|"PARTIAL_CONTEXT"};
 export type Allocation = {date:string;effectiveSeconds:number};
 export type RecordHeader = {sessionId:string;status:string;source:string;revision:number;deleted:boolean;title:string;
-  startedAt:string;endedAt:string|null;effectiveStart:string;effectiveEnd:string|null;provenance:string;sliceSeconds:number;topics?:string[]};
+  startedAt:string;endedAt:string|null;effectiveStart:string;effectiveEnd:string|null;provenance:string;sliceSeconds:number;topics?:string[];timeMode?:"CHAT_TIMER"|"OBSERVATION"|"MANUAL"};
 type Measurement = {measuredSeconds?:number;idleSeconds?:number;awaySeconds?:number;manualPausedSeconds?:number;
   unobservedSeconds?:number;elapsedSeconds?:number;measurementCoverage:string};
 export type LearningRecord = RecordHeader & {summary:Summary;effectiveSeconds:number;allocations:Allocation[];
-  original?:Measurement & {summary:Summary;receiptId:string};provisional?:Measurement;bindingState?:string};
+  original?:Measurement & {summary:Summary;receiptId:string};provisional?:Measurement;bindingState?:string;
+  chatTimer?:{stale:boolean;effectiveSeconds?:number}};
 export type Stats = {daily:(Allocation & {sessionCount:number})[];totalSeconds:number;studyDays:number;averageSeconds:number;distinctSessionCount:number};
 export const emptySummary=():Summary=>({title:"",summary:"",topics:[],keyTakeaways:[],userInsights:[],openQuestions:[],summaryCoverage:"PARTIAL_CONTEXT"});
 export function learningPort(owner:string){
