@@ -8,7 +8,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {ListToolsRequestSchema,CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {tools,call,validate} from '../server.mjs';
 import {moneyTools,definition,validateMoney,callMoney,MONEY_READ,MONEY_WRITE} from '../money-tools.mjs';
-import {studyTools,studyDefinition,validateStudy,callStudy,STUDY_READ,STUDY_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
+import {studyTools,studyDefinition,validateStudy,callStudy,isStudyError,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
 import {diaryTools,diaryDefinition,validateDiary,callDiary,DIARY_READ,DIARY_WRITE} from '../diary-tools.mjs';
 import {queueTools,queueDefinition,validateQueue,callQueue,QUEUE_WRITE} from '../work-queue-tools.mjs';
 import {Store} from './store.mjs';
@@ -23,7 +23,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
  if(!jwk){const {privateKey}=await generateKeyPair('ES256',{extractable:true});jwk={...await exportJWK(privateKey),kid:opaque(),use:'sig',alg:'ES256'};store.put('Key','signing',jwk);}
  const publicKey={...jwk};delete publicKey.d;const verifier=createLocalJWKSet({keys:[publicKey]});
  const signingKey=await importJWK(jwk,'ES256');
- const allTools=[...tools,...moneyTools,...diaryTools,...queueTools,...studyTools],scopes=new Set([MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
+ const allTools=[...tools,...moneyTools,...diaryTools,...queueTools,...studyTools],scopes=new Set([MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
  const mapTools=studyTools.filter(tool=>studyDefinition(tool.name)?.map);
  const mapPath='/mcp/study-map',mapResource=config.issuer+mapPath;
  const mapScopes=new Set([MONEY_READ,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
@@ -167,6 +167,14 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
    }catch(e){
     if(e.message==='HANDOFF_GOAL_REQUIRED')
      return {isError:true,content:[{type:'text',text:'HANDOFF_GOAL_REQUIRED: No card was changed. Use PROGRESS with the existing goalId. If no verified goalId is available, provide the draft without opening a replacement goal.'}]};
+    if(params.name?.startsWith('study_')){
+     const code=isStudyError(e.message)||['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';
+     const recovery=studyDefinition(params.name)?.map
+      ?' Read the known draft with study_get_map_context. For replay, keep the same operationKey and body.'
+      :' Check the original operationKey with study_get_current_learning_session before replay.';
+     const hint=code==='OUTCOME_UNKNOWN'?recovery:'';
+     return {isError:true,content:[{type:'text',text:code+': STUDY operation unavailable.'+hint}]};
+    }
     const category=['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT','OUTCOME_UNKNOWN'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';return {isError:true,content:[{type:'text',text:e.queueResult?JSON.stringify({error:category,result:e.queueResult}):category+': POS operation unavailable. Recover unknown queue writes with work_queue_get_operation and the original requestId; diary uses naver_diary_get_operation; MONEY uses money_get_operation_outcome.'}]};
    }
   });
@@ -186,12 +194,12 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
    const indicators=[d.params.resource].flat().filter(Boolean);
    const mapOnly=indicators.length===1&&indicators[0]===mapResource;
    const requested=new Set(String(d.params.scope??'').split(' ').filter(scope=>!mapOnly||mapScopes.has(scope)));
-   const csrf=opaque(),write=requested.has(MONEY_WRITE),diaryRead=requested.has(DIARY_READ),diaryWrite=requested.has(DIARY_WRITE),queueWrite=requested.has(QUEUE_WRITE),studyRead=requested.has(STUDY_READ),studyWrite=requested.has(STUDY_WRITE),mapRead=requested.has(STUDY_MAP_READ),mapPropose=requested.has(STUDY_MAP_PROPOSE);
+   const csrf=opaque(),write=requested.has(MONEY_WRITE),diaryRead=requested.has(DIARY_READ),diaryWrite=requested.has(DIARY_WRITE),queueWrite=requested.has(QUEUE_WRITE),studyRead=requested.has(STUDY_READ),studyWrite=requested.has(STUDY_WRITE),studyLogWrite=requested.has(STUDY_LOG_WRITE),mapRead=requested.has(STUDY_MAP_READ),mapPropose=requested.has(STUDY_MAP_PROPOSE);
    store.put('Csrf',d.uid,{csrf,requested:[...requested],subject:d.session.accountId,clientId:client.clientId},600);
    // no-referrer can make Chromium navigation POSTs carry Origin:null. Keep
    // strict Origin/CSRF checks and expose referrers only within this origin.
    res.set('Referrer-Policy','same-origin');
-   res.type('html').send(html(diaryRead||diaryWrite?'ORBIT 개인 일기 권한 별도 승인':queueWrite?'ORBIT WORK QUEUE 관리 권한 승인':write?'ORBIT MONEY 쓰기 권한 별도 승인':mapRead||mapPropose?'ORBIT 스터디맵 권한 승인':'ORBIT POS 읽기 연결 승인','<p>연결 앱: '+escape(client.clientName||'이름 없는 앱')+'</p><p>반환 주소: '+escape(d.params.redirect_uri)+'</p>'+(nativeLoopbackRedirect(d.params.redirect_uri)?'<p>이 기기에서 실행 중인 로컬 앱(예: Claude Code)으로 반환됩니다. 직접 시작한 연결이 아니면 거절하세요.</p>':'')+'<p>클라이언트: '+escape(client.clientId)+'</p><p>orbit:read — 기존 개인 맥락과 MONEY 읽기.</p>'+(write?'<p>orbit:write:money — MONEY의 명시적 수정 및 승인한 금융 변경.</p>':'<p>MONEY 쓰기 권한 없음.</p>')+(diaryRead?'<p>orbit:read:diary — 비공개 일기 원문 전체·메타데이터·가져오기 이력 읽기. 민감한 개인 내용이 연결 앱으로 전달됩니다.</p>':'')+(diaryWrite?'<p>orbit:write:diary — 직접 제공한 일기 생성·수정·보관·복원, 백업 미리보기 및 정확한 manifest 승인 후 가져오기. 네이버 수집·공개·영구 삭제 권한은 없습니다. 실제 일기 가져오기는 별도 승인이 필요합니다.</p>':'')+(studyRead?'<p>대화 학습 기록·요약·체크포인트 읽기</p>':'')+(studyWrite?'<p>대화 학습 시작·완료·수정·삭제 및 복원</p>':'')+(mapRead?'<p>orbit:read:study-map — 지정한 지도 노드·자료·초안·활성 학습 프롬프트 읽기.</p>':'')+(mapPropose?'<p>orbit:propose:study-map — 지정한 학습 맥락을 초안으로 제안하고 갱신합니다. 적용은 스터디맵 웹에서 확인합니다.</p>':'')+(queueWrite?'<p>orbit:write:work-queue — 작업 큐 항목 생성·명시적 수정·그룹 이동·완료/복원·되돌릴 수 있는 숨김·정확한 미리보기 일괄 처리와 지정 연결 해제/검증된 키 복구. 영구 삭제·원본 작업 변경·키 발급 권한은 없습니다.</p>':'')+'<p>요청된 권한만 허용합니다. 기존 연결에 새 일기 권한이 자동 추가되지 않습니다.</p><form method="post" action="/interaction/confirm"><input type="hidden" name="csrf" value="'+escape(csrf)+'"><button name="decision" value="allow">요청한 권한으로 연결 허용</button> <button name="decision" value="deny">거절</button></form>'));
+   res.type('html').send(html(diaryRead||diaryWrite?'ORBIT 개인 일기 권한 별도 승인':queueWrite?'ORBIT WORK QUEUE 관리 권한 승인':write?'ORBIT MONEY 쓰기 권한 별도 승인':mapRead||mapPropose?'ORBIT 스터디맵 권한 승인':studyLogWrite?'ORBIT STUDY LOG 쓰기 권한 승인':'ORBIT POS 읽기 연결 승인','<p>연결 앱: '+escape(client.clientName||'이름 없는 앱')+'</p><p>반환 주소: '+escape(d.params.redirect_uri)+'</p>'+(nativeLoopbackRedirect(d.params.redirect_uri)?'<p>이 기기에서 실행 중인 로컬 앱(예: Claude Code)으로 반환됩니다. 직접 시작한 연결이 아니면 거절하세요.</p>':'')+'<p>클라이언트: '+escape(client.clientId)+'</p><p>orbit:read — 기존 개인 맥락과 MONEY 읽기.</p>'+(write?'<p>orbit:write:money — MONEY의 명시적 수정 및 승인한 금융 변경.</p>':'<p>MONEY 쓰기 권한 없음.</p>')+(diaryRead?'<p>orbit:read:diary — 비공개 일기 원문 전체·메타데이터·가져오기 이력 읽기. 민감한 개인 내용이 연결 앱으로 전달됩니다.</p>':'')+(diaryWrite?'<p>orbit:write:diary — 직접 제공한 일기 생성·수정·보관·복원, 백업 미리보기 및 정확한 manifest 승인 후 가져오기. 네이버 수집·공개·영구 삭제 권한은 없습니다. 실제 일기 가져오기는 별도 승인이 필요합니다.</p>':'')+(studyRead?'<p>대화 학습 기록·요약·체크포인트 읽기</p>':'')+(studyWrite?'<p>대화 학습 시작·완료·수정·삭제 및 복원</p>':'')+(studyLogWrite?'<p>orbit:write:study-log — 명시적인 요청에 한해 대화 학습 종료와 지정된 STUDY 프로필의 LOG 게시를 함께 저장합니다.</p>':'')+(mapRead?'<p>orbit:read:study-map — 지정한 지도 노드·자료·초안·활성 학습 프롬프트 읽기.</p>':'')+(mapPropose?'<p>orbit:propose:study-map — 지정한 학습 맥락을 초안으로 제안하고 갱신합니다. 적용은 스터디맵 웹에서 확인합니다.</p>':'')+(queueWrite?'<p>orbit:write:work-queue — 작업 큐 항목 생성·명시적 수정·그룹 이동·완료/복원·되돌릴 수 있는 숨김·정확한 미리보기 일괄 처리와 지정 연결 해제/검증된 키 복구. 영구 삭제·원본 작업 변경·키 발급 권한은 없습니다.</p>':'')+'<p>요청된 권한만 허용합니다. 기존 연결에 새 쓰기 권한이 자동 추가되지 않습니다.</p><form method="post" action="/interaction/confirm"><input type="hidden" name="csrf" value="'+escape(csrf)+'"><button name="decision" value="allow">요청한 권한으로 연결 허용</button> <button name="decision" value="deny">거절</button></form>'));
   }catch(e){next(e);}
  });
  app.get('/interaction/upstream',async(req,res,next)=>{
