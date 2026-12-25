@@ -64,11 +64,9 @@ class StudyMapService {
             ArrayNode references = out.putArray("references");
             for (JsonNode ref : target.path("referenceIds")) references.add(document.path("references").path(ref.asText()));
         }
-        if (coach) {
-            JsonNode versions = document.path("coach");
-            if (!versions.isEmpty()) out.set("coach", versions.get(versions.size() - 1));
-            else out.put("coachPrompt", library.coachPrompt());
-        }
+        JsonNode versions = document.path("coach");
+        if (!versions.isEmpty()) out.set("coach", versions.get(versions.size() - 1));
+        else out.put("coachPrompt", library.coachPrompt());
         if (draftId != null) out.set("draft", draft(draftId, true));
         return out;
     }
@@ -292,7 +290,7 @@ class StudyMapService {
         String key = id(input, resource ? "referenceId" : "sessionId");
         boolean linked = input.path("linked").asBoolean();
         if (resource && !document.path("references").has(key)) throw missing();
-        if (!resource && linked) library.requireCompletedSession(UUID.fromString(key));
+        if (!resource && linked) library.requireSession(UUID.fromString(key));
         String field = resource ? "referenceIds" : "sessionIds";
         ArrayNode ids = JSON.createArrayNode();
         for (JsonNode item : node.path(field)) if (!item.asText().equals(key)) ids.add(item);
