@@ -85,15 +85,23 @@
 .detail {
   position: fixed;
   inset: 0 0 0 auto;
-  z-index: 55;
+  z-index: 1050;
   width: min(620px, 54vw);
-  padding: 17px 24px 30px;
+  padding: 0 24px 30px;
   background: #fff;
   border-left: 1px solid var(--edge);
   box-shadow: -8px 0 32px #15274524;
   overflow-y: auto;
 }
-.detailHeader { padding: 11px 0; border-bottom: 1px solid var(--edge); }
+.root .back { display: block; margin: 8px 0 0; }
+.detailHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: white;
+  padding: 10px 0 11px;
+  border-bottom: 1px solid var(--edge);
+}
 .detailHeader h2 { font-size: 25px; overflow-wrap: anywhere; margin: 3px 0 8px; }
 .detailHeader .meta { justify-content: flex-start; }
 .root .danger { color: #a22d42; }
@@ -111,12 +119,12 @@
 .history { display: grid; gap: 8px; margin: 0; padding-left: 18px; font-size: 13px; }
 .history time { margin-left: 7px; color: var(--muted); }
 .history a { color: #294ecf; overflow-wrap: anywhere; }
-.overlay { position: fixed; inset: 0; z-index: 60; background: #18284149; display: grid; place-items: center; padding: 12px; }
+.overlay { position: fixed; inset: 0; z-index: 1100; background: #18284149; display: grid; place-items: center; padding: 12px; }
 .dialog { background: white; border: 1px solid var(--edge); border-radius: 12px; padding: 18px; width: min(450px, 100%); }
 @media (max-width: 760px) {
   .board { grid-auto-columns: minmax(218px, 81vw); }
   .toolbar > input { margin-left: 0; }
-  .detail { width: 100%; padding: 14px; }
+  .detail { width: 100%; padding: 0 14px 18px; }
   .root { padding-inline: 12px; }
   .toolbar > input { flex: 1 0 100%; margin-bottom: 8px; }
   .root button, .root select { min-height: 36px; }
