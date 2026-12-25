@@ -23,6 +23,9 @@ app:
   work-queue:
     enabled: ${WQ_PHASE1_ENABLED:false}
     hosted-dev: ${WQ_HOSTED_DEV:false}
+    hosted-prod: ${WQ_HOSTED_PROD:false}
+    chatgpt-capture: ${WQ_CHATGPT_CAPTURE_ENABLED:false}
+    codex-capture: ${WQ_CODEX_CAPTURE_ENABLED:false}
     environment: ${WQ_ENVIRONMENT:dev}
     owner: ${WQ_POS_OWNER:}
     worker-token: ${WQ_WORKER_TOKEN:}

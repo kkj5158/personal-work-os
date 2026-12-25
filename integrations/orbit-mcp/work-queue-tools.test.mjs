@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {queueTools,validateQueue,callQueue} from './work-queue-tools.mjs';
+import {queueTools,phase1QueueTools,validateQueue,callQueue} from './work-queue-tools.mjs';
 const id='00000000-0000-0000-0000-000000000001';
 test('bounded queue schemas distinguish reads, reversible writes, secrets and field masks',()=>{
  assert.equal(queueTools.length,14);assert.equal(new Set(queueTools.map(t=>t.name)).size,14);
@@ -18,4 +18,17 @@ test('queue calls bind exact fixed origin, query and JSON body to the signed ent
 test('conflicts retain actionable canonical codes and do not become a success or automatic retry',async()=>{
  let requests=0;
  await assert.rejects(callQueue('work_queue_execute_bulk_change',{requestId:id,previewId:id,fingerprint:'0'.repeat(64),confirmed:true},{origin:'https://personal-work-os-prod-production.up.railway.app',token:'memory',proof:async()=>'proof',fetcher:async()=>{requests++;return new Response('{"code":"BULK_REVISION_CONFLICT"}',{status:409,headers:{'Content-Type':'application/json'}});}}),e=>e.message==='CONFLICT'&&e.queueResult.code==='BULK_REVISION_CONFLICT');assert.equal(requests,1);
+});
+
+test('phase one is a separate opt-in catalog and binds an explicit report',async()=>{
+ assert.deepEqual(phase1QueueTools.map(tool=>tool.name),['work_queue_phase1_observe','work_queue_phase1_receipt']);
+ assert(!queueTools.some(tool=>tool.name.includes('phase1')));
+ const args={requestId:id,phase:'LINK',goalId:'WQ-DEV-000001',explicitRegistration:true,sourceKey:'fixture'};
+ assert.throws(()=>validateQueue('work_queue_phase1_observe',{...args,ownerId:id}));
+ const result=await callQueue('work_queue_phase1_observe',args,{
+  origin:'https://workflow-api-development-development.up.railway.app',token:'fixture',proof:async({method,path,body})=>{
+   assert.equal(method,'POST');assert.equal(path,'/api/orbit/work-queue/v1/phase1/observe');assert.deepEqual(JSON.parse(body),args);return 'proof';
+  },fetcher:async()=>new Response('{"data":{"status":"PENDING"}}',{headers:{'Content-Type':'application/json'}})
+ });
+ assert.equal(result.data.status,'PENDING');
 });

@@ -8,7 +8,7 @@ export function configFromEnv(env=process.env){
  const url=new URL(env.ORBIT_ISSUER);
  if(url.protocol!=='https:'||url.origin!==env.ORBIT_ISSUER)throw Error('ORBIT_HTTPS_ORIGIN_REQUIRED');
  if(env.POS_USER_ACCESS_TOKEN||env.RAILWAY_TOKEN||env.DATABASE_URL||env.DEBUG)throw Error('ORBIT_FORBIDDEN_RUNTIME_SECRET');
- return {...target,issuer:url.origin,resource:url.origin+'/mcp',authIssuer:env.POS_AUTH_ISSUER,upstreamClient:env.ORBIT_UPSTREAM_CLIENT_ID,publishableKey:env.POS_AUTH_PUBLISHABLE_KEY,masterKey:Buffer.from(env.ORBIT_MASTER_KEY,'hex'),storeFile:(env.ORBIT_DATA_DIR||'/data')+'/oauth.sqlite',port:Number(env.PORT||3000),allowLoopback:false};
+ return {...target,issuer:url.origin,resource:url.origin+'/mcp',authIssuer:env.POS_AUTH_ISSUER,upstreamClient:env.ORBIT_UPSTREAM_CLIENT_ID,publishableKey:env.POS_AUTH_PUBLISHABLE_KEY,masterKey:Buffer.from(env.ORBIT_MASTER_KEY,'hex'),storeFile:(env.ORBIT_DATA_DIR||'/data')+'/oauth.sqlite',port:Number(env.PORT||3000),allowLoopback:false,workQueuePhase1:env.ORBIT_WQ_PHASE1_ENABLED==='true'};
 }
 // Claude web/desktop/mobile connectors: Anthropic's single documented hosted callback.
 export const CLAUDE_HOSTED_CALLBACK='https://claude.ai/api/mcp/auth_callback';

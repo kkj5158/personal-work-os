@@ -29,12 +29,12 @@ public class WorkQueueController {
     }
 
     @GetMapping("/mode")
-    public Map<String,Boolean> mode() { return Map.of("enabled",config.enabled,"legacyPaused",config.legacyPaused); }
+    public Map<String,Boolean> mode() { return Map.of("enabled",config.enabled && config.visibleTo(users.getCurrentUserId()),"legacyPaused",config.legacyPaused); }
 
     @GetMapping("/status")
     public Map<String,Object> status() {
         UUID owner=owner();
-        return Map.of("online",relay.online(owner),"receipts",intake.pending(owner),"hosted",config.hostedDev);
+        return Map.of("online",relay.online(owner),"receipts",intake.pending(owner),"hosted",config.hosted());
     }
 
     @PostMapping("/events")
@@ -70,11 +70,12 @@ public class WorkQueueController {
     public Map<String,Object> owners(@RequestHeader(value="X-Work-Queue-Worker",required=false) String token,
             @RequestBody JsonNode input) {
         config.requireTransport(token,true);
-        if (!config.hostedDev) throw rejected(404,"HOSTED_WORKER_DISABLED");
+        if (!config.hosted()) throw rejected(404,"HOSTED_WORKER_DISABLED");
         requireEnvironment(input);
         relay.hostedHeartbeat();
         var owners=relay.waitingOwners();
         owners.addAll(intake.waitingOwners());
+        owners.removeIf(owner -> !config.visibleTo(owner));
         return Map.of("version",1,"environment",intake.environment(),"owners",owners);
     }
 

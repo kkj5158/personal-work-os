@@ -37,12 +37,12 @@ public class WorkQueueRelay {
     }
 
     public boolean online(UUID owner) {
-        Instant last=config.hostedDev?hostedHeartbeat:heartbeats.getOrDefault(owner,Instant.EPOCH);
+        Instant last=config.hosted()?hostedHeartbeat:heartbeats.getOrDefault(owner,Instant.EPOCH);
         return last.plusSeconds(18).isAfter(Instant.now());
     }
 
     public List<Map<String,Object>> poll(UUID owner) {
-        if (!config.hostedDev) heartbeats.put(owner,Instant.now());
+        if (!config.hosted()) heartbeats.put(owner,Instant.now());
         return requests.entrySet().stream().filter(e -> e.getValue().owner().equals(owner)
                   && !e.getValue().result().isDone()).limit(16)
                 .map(e -> Map.<String,Object>of("id",e.getKey(),"body",e.getValue().body())).toList();
@@ -62,7 +62,7 @@ public class WorkQueueRelay {
     public long timeoutMillis() { return Duration.ofSeconds(12).toMillis(); }
 
     public CompletableFuture<JsonNode> request(UUID owner,JsonNode body) {
-        if (!online(owner)) throw rejected(503,config.hostedDev?"WORKER_OFFLINE":"DESKTOP_OFFLINE");
+        if (!online(owner)) throw rejected(503,config.hosted()?"WORKER_OFFLINE":"DESKTOP_OFFLINE");
         if (!slots.tryAcquire()) throw rejected(503,"RELAY_BUSY");
         UUID id=UUID.randomUUID();
         var request=new Request(owner,body,new CompletableFuture<>());

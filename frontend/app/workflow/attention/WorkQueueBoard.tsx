@@ -195,7 +195,7 @@ export default function WorkQueueBoard() {
         : error ? "업무 목록을 불러오지 못했습니다."
           : status?.online ? "업무 목록 확인 중"
             : status ? (status.hosted ? "TEAM KAFKA 연결 대기" : "데스크톱 연결 대기") : "연결 상태 확인 중"}</p></div>
-      <button className={css.primary} onClick={() => setDraft("ACTIVE")}>+ 작업 추가</button></header>
+      <div className={css.actions}><a href="/workflow/attention?legacy=1">기존 큐 보기</a><button className={css.primary} onClick={() => setDraft("ACTIVE")}>+ 작업 추가</button></div></header>
     <div className={css.toolbar}>
       <nav aria-label="작업 큐 보기">{[["BOARD", "보드"], ["STACK", "스택"], ["GROUP", "그룹"], ["TRASH", "휴지통"]].map(([key, label]) =>
         <button key={key} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}</nav>

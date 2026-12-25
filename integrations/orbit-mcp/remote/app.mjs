@@ -9,7 +9,7 @@ import {tools,call,validate} from '../server.mjs';
 import {moneyTools,definition,validateMoney,callMoney,MONEY_READ,MONEY_WRITE} from '../money-tools.mjs';
 import {studyTools,studyDefinition,validateStudy,callStudy,STUDY_READ,STUDY_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
 import {diaryTools,diaryDefinition,validateDiary,callDiary,DIARY_READ,DIARY_WRITE} from '../diary-tools.mjs';
-import {queueTools,queueDefinition,validateQueue,callQueue,QUEUE_WRITE} from '../work-queue-tools.mjs';
+import {queueTools,phase1QueueTools,queueDefinition,validateQueue,callQueue,QUEUE_WRITE,isPhase1QueueTool} from '../work-queue-tools.mjs';
 import {Store} from './store.mjs';
 import {Upstream,uuid,opaque,equal} from './upstream.mjs';
 import {redirectAllowed,nativeLoopbackRedirect} from './config.mjs';
@@ -22,7 +22,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
  if(!jwk){const {privateKey}=await generateKeyPair('ES256',{extractable:true});jwk={...await exportJWK(privateKey),kid:opaque(),use:'sig',alg:'ES256'};store.put('Key','signing',jwk);}
  const publicKey={...jwk};delete publicKey.d;const verifier=createLocalJWKSet({keys:[publicKey]});
  const signingKey=await importJWK(jwk,'ES256');
- const allTools=[...tools,...moneyTools,...diaryTools,...queueTools,...studyTools],scopes=new Set([MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
+ const allTools=[...tools,...moneyTools,...diaryTools,...queueTools,...(config.workQueuePhase1?phase1QueueTools:[]),...studyTools],scopes=new Set([MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
  const mapTools=studyTools.filter(tool=>studyDefinition(tool.name)?.map);
  const mapPath='/mcp/study-map',mapResource=config.issuer+mapPath;
  const mapScopes=new Set([MONEY_READ,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
@@ -120,6 +120,8 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(mapOnly?mapTools:allTools).map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    try{
+    if(isPhase1QueueTool(params.name)&&!config.workQueuePhase1)
+      return {isError:true,content:[{type:'text',text:'WORK_QUEUE_PHASE1_DISABLED'}]};
     const study=studyDefinition(params.name),queue=queueDefinition(params.name),diary=diaryDefinition(params.name),money=definition(params.name),permission=study??queue??diary??money,args=params.arguments??{};
     if(mapOnly&&!study?.map)throw Error('FORBIDDEN');
     if(study)validateStudy(params.name,args);else if(queue)validateQueue(params.name,args);else if(diary)validateDiary(params.name,args);else if(money)validateMoney(params.name,args);else validate(params.name,args);
