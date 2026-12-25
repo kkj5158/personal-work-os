@@ -58,21 +58,22 @@ class StudyEngineController {
 
   @PostMapping("/plan")
   public List<?> plan(@RequestBody JsonNode input) {
-    return engine.plan(input);
+    throw StudyException.retired();
   }
 
   @PostMapping("/jobs/{id}/approve")
   public JsonNode approve(@PathVariable UUID id) {
-    return engine.approve(id);
+    throw StudyException.retired();
   }
 
   @PostMapping("/jobs/{id}/reissue")
   public JsonNode reissue(@PathVariable UUID id, @RequestBody JsonNode input) {
-    return engine.reissue(id, input);
+    throw StudyException.retired();
   }
 
   @PostMapping("/jobs/{id}/retry")
   public JsonNode retry(@PathVariable UUID id) {
+    engine.requireIndex(id);
     return engine.retry(id);
   }
 
@@ -83,19 +84,19 @@ class StudyEngineController {
 
   @PostMapping("/jobs/{id}/run")
   public Map<String, Boolean> run(@PathVariable UUID id) {
+    engine.requireIndex(id);
     engine.run(id);
     return Map.of("checked", true);
   }
 
   @PostMapping("/feedback/{id}/analyze")
   public JsonNode analyze(@PathVariable String id) {
-    return engine.analyze(id);
+    throw StudyException.retired();
   }
 
   @PostMapping("/workers")
   public JsonNode worker(@RequestBody JsonNode input) {
-    fields(input, "label");
-    return engine.mintWorker(text(input, "label", 120));
+    throw StudyException.retired();
   }
 
   @PostMapping("/workers/{id}/revoke")

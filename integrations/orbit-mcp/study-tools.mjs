@@ -1,6 +1,7 @@
 import {check} from './money-tools.mjs';
 
 export const STUDY_READ='orbit:read:study', STUDY_WRITE='orbit:write:study';
+export const STUDY_MAP_READ='orbit:read:study-map', STUDY_MAP_PROPOSE='orbit:propose:study-map';
 const text=maxLength=>({type:'string',maxLength});
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum});
 const object=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
@@ -18,10 +19,11 @@ const cmd={operationKey:uuid}, target={sessionId:uuid,...cmd,expectedRevision:in
 const reason=text(500), base='learning-sessions', item=base+'/:id';
 const definitions=[];
 function add(name,method,path,props,required,description,destructive=false){
-    const read=method==='GET', scope=read?STUDY_READ:STUDY_WRITE;
+    const read=method==='GET', map=path.startsWith('map/');
+    const scope=map?(read?STUDY_MAP_READ:STUDY_MAP_PROPOSE):(read?STUDY_READ:STUDY_WRITE);
     const securitySchemes=[{type:'oauth2',scopes:['orbit:read',scope]}];
-    definitions.push({name:'study_'+name,method,path,scope,inputSchema:object(props,required),description:description+
-        (read?'':' Require explicit intent. Preserve operationKey and exact body. After unknown outcome, look up the original operationKey via get_current_learning_session before replay.'),
+    definitions.push({name:'study_'+name,method,path,scope,map,inputSchema:object(props,required),description:description+
+        (read?'':map?' Preserve operationKey and the exact request for retry. Ask the user to review the returned web path.':' Require explicit intent. Preserve operationKey and exact body. After unknown outcome, look up the original operationKey via get_current_learning_session before replay.'),
         annotations:{readOnlyHint:read,destructiveHint:destructive,idempotentHint:true,openWorldHint:false},securitySchemes,_meta:{securitySchemes}});
 }
 add('start_learning_session','POST',base,{...cmd,title:text(200),topics},['operationKey'],'Start workbook-independent learning or recover the existing open session. For automatic time bind the intended chat through Study History and the Chrome popup.');
@@ -43,11 +45,22 @@ add('create_manual_session','POST',base+'/manual',{...cmd,...span,reason,summary
 add('delete_learning_session','DELETE',item,{...target,reason},[...Object.keys(target),'reason'],'Soft-delete one exact completed record on explicit instruction.',true);
 transition('restore_learning_session','restore',{reason},['reason'],'Restore one explicitly identified deleted record after overlap checks.');
 
+const change=object({id:uuid,kind:{type:'string',enum:['ADD','UPDATE','MOVE','ARCHIVE','KEEP']},
+    baseVersion:integer(0,2147483646),title:text(200),body:text(18000),summary:text(1000),parentId:{anyOf:[uuid,{type:'null'}]}},
+    ['id','kind','baseVersion']);
+add('get_map_context','GET','map/context',{mapId:uuid,nodeId:uuid,draftId:uuid,coach:{type:'boolean'}},['mapId'],
+    'Read an explicitly selected map node or draft by ID, or request coach:true to read only the active coaching prompt. Read only in the study context selected by the user.');
+add('propose_map_changes','POST','map/proposals',
+    {mapId:uuid,draftId:uuid,operationKey:uuid,expectedDraftRevision:integer(0,2147483646),changes:array(change,40,1)},
+    ['mapId','operationKey','expectedDraftRevision','changes'],
+    'Create or revise a web review draft using only the learning content the user explicitly selected. Use stable UUIDs for new nodes and the current draft revision for continuation. This tool creates proposals only. The owner confirms a specific revision in the web app.');
 export const studyDefinition=name=>definitions.find(d=>d.name===name);
-export const studyTools=definitions.map(({method,path,scope,...tool})=>tool);
+export const studyTools=definitions.map(({method,path,scope,map,...tool})=>tool);
 export function validateStudy(name,args){
     const d=studyDefinition(name);if(!d)throw Error('VALIDATION');
     check(d.inputSchema,args);
+    if(name==='study_get_map_context'&&!args.nodeId&&!args.draftId&&args.coach!==true)throw Error('VALIDATION');
+    if(name==='study_propose_map_changes'&&(!args.draftId)!==(args.expectedDraftRevision===0))throw Error('VALIDATION');
     if(Buffer.byteLength(JSON.stringify(args))>32768)throw Error('VALIDATION');
     return d;
 }
@@ -61,11 +74,19 @@ export async function callStudy(name,args,{origin,token,proof,fetcher=fetch}){
     const body=d.method==='GET'?'':JSON.stringify(values);
     if(!body&&!lookup)for(const [k,v] of Object.entries(values))url.searchParams.set(k,String(v));
     const signed=await proof({method:d.method,path:url.pathname+url.search,body});
-    const response=await fetcher(url,{method:d.method,headers:{Authorization:'Bearer '+token,'X-Orbit-Study-Proof':signed,
+    const response=await fetcher(url,{method:d.method,headers:{Authorization:'Bearer '+token,[d.map?'X-Orbit-Study-Map-Proof':'X-Orbit-Study-Proof']:signed,
         Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},...(body?{body}:{}),
         redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
     const chunks=[];let size=0;
     for await(const chunk of response.body){size+=chunk.length;if(size>524288)throw Error('OUTCOME_UNKNOWN');chunks.push(chunk);}
     if(!response.ok)throw Error([401,403].includes(response.status)?'FORBIDDEN':response.status===409?'CONFLICT':response.status===429?'RATE_LIMIT':response.status>=500?'OUTCOME_UNKNOWN':'VALIDATION');
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if(d.map){
+        const review=name==='study_propose_map_changes'?data:data.draft;
+        if(review&&typeof review.id==='string'&&new RegExp(uuid.pattern).test(review.id)){
+            const web=origin.startsWith('https://workflow-api-development-')?'https://workflow-web-development-development.up.railway.app':'https://kafka-sys.life';
+            review.reviewUrl=web+'/study/map?draft='+review.id;
+        }
+    }
+    return data;
 }

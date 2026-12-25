@@ -22,22 +22,18 @@ class StudyWorkerController {
 
   @PostMapping("/claim")
   public JsonNode claim(Authentication auth) {
-    return engine.claimWorker(worker(auth));
+    throw StudyException.retired();
   }
 
   @PostMapping("/jobs/{id}/heartbeat")
   public Map<String, Boolean> heartbeat(
       Authentication auth, @PathVariable UUID id, @RequestBody JsonNode input) {
-    fields(input, "leaseToken");
-    engine.heartbeat(worker(auth), id, UUID.fromString(text(input, "leaseToken", 36)));
-    return Map.of("renewed", true);
+    throw StudyException.retired();
   }
 
   @PostMapping("/jobs/{id}/complete")
   public JsonNode complete(
       Authentication auth, @PathVariable UUID id, @RequestBody JsonNode input) {
-    fields(input, "leaseToken", "output");
-    return engine.complete(
-        worker(auth), id, UUID.fromString(text(input, "leaseToken", 36)), input.path("output"));
+    throw StudyException.retired();
   }
 }

@@ -23,6 +23,12 @@ public class StudyController {
     return service.snapshot();
   }
 
+  @GetMapping("/identity")
+  public ResponseEntity<Map<String, String>> identity() {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .body(Map.of("ownerId", service.owner().toString()));
+  }
+
   @GetMapping("/capabilities")
   public Map<String, Object> capabilities() {
     return files.capabilities();
@@ -30,6 +36,10 @@ public class StudyController {
 
   @PostMapping("/commands")
   public JsonNode command(@RequestBody JsonNode request) {
+    String action = StudyValidation.text(request, "action", 40);
+    if (Set.of("workbook.import", "draft.save", "draft.discard", "attempt.submit",
+        "automation.configure", "feedback.add", "policy.propose", "policy.decide", "policy.rollback").contains(action))
+      throw StudyException.retired();
     return service.command(request);
   }
 
@@ -42,7 +52,7 @@ public class StudyController {
   @PostMapping("/workbooks/{id}/{version}/publish")
   public JsonNode publish(
       @PathVariable String id, @PathVariable int version, @RequestBody JsonNode request) {
-    return files.publish(id, version, request);
+    throw StudyException.retired();
   }
 
   @GetMapping("/assets")

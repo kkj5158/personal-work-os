@@ -238,10 +238,11 @@ export function GlobalTabsProvider({ children }: { children: ReactNode }) {
   };
   const reorder = ({ active, over }: DragEndEvent) => { if (over) commit(reorderTabs(current.current, String(active.id), String(over.id))); };
   const context = useMemo(() => ({ navigate, registerGuard, setTitle }), [navigate, registerGuard, setTitle]);
-  const visible = pathname !== "/login";
+  const studyMap = pathname === "/study/map";
+  const visible = pathname !== "/login" && !studyMap;
   const space = routeNavigation(pathname)?.spaceId;
   const activeTitle = state.tabs.find(tab => tab.tabId === state.activeTabId)?.title;
-  useEffect(() => { document.title = personalOsTitle(pathname === "/login" ? "로그인" : activeTitle); }, [pathname, activeTitle]);
+  useEffect(() => { document.title = personalOsTitle(studyMap ? "스터디맵" : pathname === "/login" ? "로그인" : activeTitle); }, [pathname, activeTitle, studyMap]);
   return <Context.Provider value={context}>
     <Suspense fallback={null}><RouteObserver onRoute={onRoute}/></Suspense>
     <div className={`orbit-app ${visible ? "has-space-navigation has-global-tabs" : ""} ${visible && space === "work" ? "pos-work-space" : "pos-focused-space"}`}>
