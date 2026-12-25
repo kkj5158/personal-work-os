@@ -91,6 +91,7 @@ async function setup(liveQueueOrigin,queuePhaseOne=false){
     const input=JSON.parse(options.body);
     assert.equal(input.explicitRegistration,true);
     assert.equal(input.conversationId,undefined);
+    assert.equal(input.sourceKey,'chatgpt_'+hash('temporary-host-session'));
    }
    if(liveQueueOrigin){
     assert.equal(options.method,'GET');

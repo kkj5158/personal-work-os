@@ -13,7 +13,7 @@ add('work_queue_list','list','GET',obj({...filters,limit:integer(1,100),cursor:s
 add('work_queue_get_summary','summary','GET',obj(filters),'Read owner queue counts, filters, observedAt and Asia/Seoul timezone. Completion is human acknowledgement, not producer response intent.');
 add('work_queue_get_item','item','GET',obj({id:uuid},['id']),'Read exactly one owner item, provenance, lifecycle, item/memo revisions, restoration state and the managed report when available. Evidence labels preserve verification provenance.');
 add('work_queue_observe','observe','POST',obj({
- ...request,goalId:goal,explicitRegistration:{type:'boolean'},conversationId:str(100),handoffMode:choice('PROMPT','ZIP'),title:str(100),projectId:uuid,
+ ...request,goalId:goal,explicitRegistration:{type:'boolean'},conversationId:str(100),sourceKey:str(150),handoffMode:choice('PROMPT','ZIP'),title:str(100),projectId:uuid,
  phase:choice('START','PROGRESS','WAIT','REVIEW','FAILED','BLOCKED','VERIFY','RESULT','RESUMED','LINK','QUESTION','APPROVAL','RECOVERING'),
  fact:str(1000),stage:choice('PLAN','RESEARCH','DESIGN','IMPLEMENT','BUILD','VERIFY','DEPLOY'),intervention:str(80),report:obj({request:str(1000),work:str(1000),result:str(1000),evidence:str(1000),remaining:str(1000)}),changes:{type:'array',maxItems:24,items:obj({name:str(160),state:choice('OPEN','DONE','FAILED','EXCLUDED','CANCELLED'),proof:str(400)},['name','state'])}
 },['requestId','phase','title','fact']),

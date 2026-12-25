@@ -127,6 +127,10 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
     if (config.queuePhaseOne && queue && !visibleTools.some(tool=>tool.name===params.name)) throw Error('FORBIDDEN');
     if(params.name==='work_queue_observe' && config.queuePhaseOne) {
      delete args.conversationId;
+     delete args.sourceKey;
+     const session=params._meta?.['openai/session'];
+     if(typeof session==='string' && session.length>0 && session.length<=512)
+       args.sourceKey='chatgpt_'+createHash('sha256').update(session).digest('hex');
      if (['START','LINK'].includes(args.phase) && args.explicitRegistration!==true) throw Error('EXPLICIT_REGISTRATION_REQUIRED');
    }
    if(params.name==='work_queue_observe' && !config.queuePhaseOne && !args.conversationId){
