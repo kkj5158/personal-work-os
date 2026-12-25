@@ -30,6 +30,9 @@ public class WorkQueueConfig {
     public final boolean enabled;
     public final boolean legacyPaused;
     final boolean hostedDev;
+    final boolean hostedProd;
+    final boolean chatgptCapture;
+    final boolean codexCapture;
     private final UUID owner;
     private final String workerToken;
     private final String hookToken;
@@ -40,26 +43,43 @@ public class WorkQueueConfig {
             @Value("${app.work-queue.worker-token:}") String workerToken,
             @Value("${app.work-queue.hook-token:}") String hookToken,
             @Value("${app.work-queue.hosted-dev:false}") boolean hostedDev,
+            @Value("${app.work-queue.hosted-prod:false}") boolean hostedProd,
+            @Value("${app.work-queue.chatgpt-capture:false}") boolean chatgptCapture,
+            @Value("${app.work-queue.codex-capture:false}") boolean codexCapture,
+            @Value("${app.work-queue.environment:dev}") String queueEnvironment,
             Environment environment) {
         if (hostedDev && !environment.acceptsProfiles(Profiles.of("hosted-dev & !prod")))
             throw new IllegalArgumentException("Hosted work queue requires the hosted-dev profile");
+        if (hostedProd && (hostedDev || !queueEnvironment.equals("prod")
+                || !environment.acceptsProfiles(Profiles.of("prod & !hosted-dev"))))
+            throw new IllegalArgumentException("Railway production work queue requires the isolated prod scope");
         this.enabled=enabled;
         this.hostedDev=hostedDev;
-        this.legacyPaused=(enabled && !hostedDev) || legacyPaused;
+        this.hostedProd=hostedProd;
+        boolean standalone=!hosted();
+        this.chatgptCapture=enabled && (chatgptCapture || standalone);
+        this.codexCapture=enabled && (codexCapture || standalone);
+        this.legacyPaused=(enabled && standalone) || legacyPaused;
         this.owner=owner.isBlank()?null:WorkQueueIntake.uuid(owner);
         this.workerToken=workerToken;
         this.hookToken=hookToken;
         if (enabled && workerToken.length()<32)
             throw new IllegalArgumentException("Work queue requires a worker credential");
-        if (enabled && !hostedDev && (this.owner==null || hookToken.length()<32 || workerToken.equals(hookToken)))
-            throw new IllegalArgumentException("Work queue requires an owner and distinct worker/Codex credentials");
+        if (enabled && (!hostedDev || this.codexCapture) && this.owner==null)
+            throw new IllegalArgumentException("Work queue requires an owner for this scope");
+        if (this.codexCapture && (hookToken.length()<32 || workerToken.equals(hookToken)))
+            throw new IllegalArgumentException("Work queue requires distinct worker/Codex credentials");
     }
 
     void requireEnabled() { if (!enabled) throw rejected(404,"WORK_QUEUE_DISABLED"); }
 
+    boolean hosted() { return hostedDev || hostedProd; }
+
+    boolean visibleTo(UUID caller) { return enabled && (hostedDev || caller.equals(owner)); }
+
     UUID authorizeOwner(UUID caller) {
         requireEnabled();
-        if (!hostedDev && !caller.equals(owner)) throw rejected(403,"OWNER_REQUIRED");
+        if (!visibleTo(caller)) throw rejected(403,"OWNER_REQUIRED");
         return caller;
     }
 
@@ -69,14 +89,14 @@ public class WorkQueueConfig {
     }
 
     UUID workerOwner(String ownerHeader) {
-        if (!hostedDev) return owner;
+        if (!hosted()) return owner;
         if (ownerHeader==null) throw rejected(400,"OWNER_REQUIRED");
-        return WorkQueueIntake.uuid(ownerHeader);
+        return authorizeOwner(WorkQueueIntake.uuid(ownerHeader));
     }
 
     void requireTransport(String token,boolean worker) {
         requireEnabled();
-        if (hostedDev && !worker) throw rejected(404,"AI_CAPTURE_DISABLED");
+        if (!worker && !codexCapture) throw rejected(404,"AI_CAPTURE_DISABLED");
         String expected=worker?workerToken:hookToken;
         if (token==null || !MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
                 token.getBytes(StandardCharsets.UTF_8))) throw rejected(401,"CREDENTIAL_REQUIRED");

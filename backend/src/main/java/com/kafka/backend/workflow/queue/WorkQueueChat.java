@@ -28,7 +28,7 @@ public class WorkQueueChat {
         requireDelegation=environment.acceptsProfiles(Profiles.of("prod","hosted-dev"));
     }
 
-    public boolean enabled() { return config.enabled && !config.hostedDev; }
+    public boolean enabled() { return config.chatgptCapture; }
 
     public Map<String,Object> observe(Map<String,Object> args) {
         var input=json.valueToTree(args);
