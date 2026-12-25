@@ -1,6 +1,7 @@
 import {check} from './money-tools.mjs';
 
 export const STUDY_READ='orbit:read:study', STUDY_WRITE='orbit:write:study';
+export const STUDY_LOG_WRITE='orbit:write:study-log';
 export const STUDY_MAP_READ='orbit:read:study-map', STUDY_MAP_PROPOSE='orbit:propose:study-map';
 const text=maxLength=>({type:'string',maxLength});
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum});
@@ -20,13 +21,13 @@ const reason=text(500), base='learning-sessions', item=base+'/:id';
 const definitions=[];
 function add(name,method,path,props,required,description,destructive=false){
     const read=method==='GET', map=path.startsWith('map/');
-    const scope=map?(read?STUDY_MAP_READ:STUDY_MAP_PROPOSE):(read?STUDY_READ:STUDY_WRITE);
+    const scope=map?(read?STUDY_MAP_READ:STUDY_MAP_PROPOSE):(read?STUDY_READ:path.endsWith('/finish')?STUDY_LOG_WRITE:STUDY_WRITE);
     const securitySchemes=[{type:'oauth2',scopes:['orbit:read',scope]}];
     definitions.push({name:'study_'+name,method,path,scope,map,inputSchema:object(props,required),description:description+
-        (read?'':map?' Preserve operationKey and the exact request for retry. Ask the user to review the returned web path.':' Require explicit intent. Preserve operationKey and exact body. After unknown outcome, look up the original operationKey via get_current_learning_session before replay.'),
+        (read?'':map?' After an uncertain write, re-read a known draft and replay only the same operationKey and request when needed. Report the returned web path for owner review.':' Require explicit intent. Preserve operationKey and exact body. After unknown outcome, look up the original operationKey via get_current_learning_session before replay.'),
         annotations:{readOnlyHint:read,destructiveHint:destructive,idempotentHint:true,openWorldHint:false},securitySchemes,_meta:{securitySchemes}});
 }
-add('start_learning_session','POST',base,{...cmd,title:text(200),topics},['operationKey'],'Start workbook-independent learning or recover the existing open session. For automatic time bind the intended chat through Study History and the Chrome popup.');
+add('start_learning_session','POST',base,{...cmd,title:text(200),topics,timeMode:{type:'string',enum:['CHAT_TIMER','OBSERVATION']}},['operationKey'],'Start learning. Check current first. Use CHAT_TIMER for server elapsed time minus explicit pauses. Omitted timeMode retains observation behavior. EXISTING_OPEN does not start a new timer.');
 add('get_current_learning_session','GET',base+'/current',{operationKey:uuid},[],'Get current session, checkpoint and provisional evidence. Supply operationKey to retrieve its durable receipt after an uncertain write.');
 function transition(name,suffix,extra={},required=[],description='',destructive=false){
     add(name,'POST',item+'/'+suffix,{...target,...extra},[...Object.keys(target),...required],description,destructive);
@@ -34,9 +35,11 @@ function transition(name,suffix,extra={},required=[],description='',destructive=
 transition('pause_learning_session','pause',{},[],'Manually pause collection accounting.');
 transition('resume_learning_session','resume',{},[],'Resume eligible collection after a manual pause.');
 transition('complete_learning_session','complete',{summary},['summary'],'Summarize visible dialogue and saved checkpoint. Attribute only actual user insights, mark partial context. Report success and coverage only from the frozen receipt.');
+transition('finish_learning','finish',{summary,logText:{...text(8000),minLength:1}},['summary','logText'],
+    'On explicit request, atomically complete one learning session and publish one plain text post in the owner-configured STUDY LOG. Requires separate STUDY LOG consent. Review both IDs and effective time in the receipt.');
 transition('cancel_learning_session','cancel',{reason},['reason'],'Cancel one open session on explicit request.',true);
 transition('save_learning_checkpoint','checkpoints',{summary,lastQuestion:text(2000)},['summary'],'Save a partial summary at a meaningful transition or on request.');
-add('get_learning_context','GET','learning-context',{recentLimit:integer(0,10),topic:text(200)},[],'Read latest checkpoint and bounded recent summaries in a new chat. Unsaved dialogue is unavailable. Explicitly rebind the new chat.');
+add('get_learning_context','GET','learning-context',{recentLimit:integer(0,10),topic:text(200)},[],'Read latest checkpoint and bounded recent summaries in a new chat. Unsaved dialogue is unavailable. Confirm which open session to continue in this chat.');
 add('list_learning_sessions','GET',base,{from:date,to:date,cursor:text(80),limit:integer(1,50),includeDeleted:{type:'boolean'}},['from','to'],'Page effective records intersecting a half-open KST date range up to 93 days.');
 add('get_learning_session','GET',item,{sessionId:uuid},['sessionId'],'Read one exact session with original and effective time, summary, coverage and revisions.');
 add('get_learning_statistics','GET','statistics',{month:text(7),from:date,to:date},[],'Read daily and aggregate completed effective time. Supply a month or half-open KST range.');
@@ -59,11 +62,18 @@ export const studyTools=definitions.map(({method,path,scope,map,...tool})=>tool)
 export function validateStudy(name,args){
     const d=studyDefinition(name);if(!d)throw Error('VALIDATION');
     check(d.inputSchema,args);
+    if(name==='study_finish_learning'&&!args.logText.trim())throw Error('VALIDATION');
     if(name==='study_get_map_context'&&!args.nodeId&&!args.draftId&&args.coach!==true)throw Error('VALIDATION');
     if(name==='study_propose_map_changes'&&(!args.draftId)!==(args.expectedDraftRevision===0))throw Error('VALIDATION');
     if(Buffer.byteLength(JSON.stringify(args))>32768)throw Error('VALIDATION');
     return d;
 }
+const safeStatus = new Map([
+    ['REVISION_CONFLICT',409],['OVERLAP',409],['CHAT_TIMER_STALE',409],['NO_EFFECTIVE_TIME',409],
+    ['STUDY_LOG_PROFILE_REQUIRED',409],['NOT_FOUND',404],['INVALID_STUDY_DATA',400],['PAYLOAD_LIMIT',413]
+]);
+export const isStudyError=code=>safeStatus.has(code);
+
 export async function callStudy(name,args,{origin,token,proof,fetcher=fetch}){
     const d=validateStudy(name,args);
     if(!token||!['https://workflow-api-development-development.up.railway.app','https://personal-work-os-prod-production.up.railway.app'].includes(origin))throw Error('FORBIDDEN');
@@ -79,8 +89,14 @@ export async function callStudy(name,args,{origin,token,proof,fetcher=fetch}){
         redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
     const chunks=[];let size=0;
     for await(const chunk of response.body){size+=chunk.length;if(size>524288)throw Error('OUTCOME_UNKNOWN');chunks.push(chunk);}
-    if(!response.ok)throw Error([401,403].includes(response.status)?'FORBIDDEN':response.status===409?'CONFLICT':response.status===429?'RATE_LIMIT':response.status>=500?'OUTCOME_UNKNOWN':'VALIDATION');
-    const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const raw=Buffer.concat(chunks).toString('utf8');
+    if(!response.ok){
+        let code;
+        try { code=JSON.parse(raw)?.code; } catch {}
+        if(!d.map && safeStatus.get(code)===response.status)throw Error(code);
+        throw Error([401,403].includes(response.status)?'FORBIDDEN':response.status===409?'CONFLICT':response.status===429?'RATE_LIMIT':response.status>=500?'OUTCOME_UNKNOWN':'VALIDATION');
+    }
+    const data=JSON.parse(raw);
     if(d.map){
         const review=name==='study_propose_map_changes'?data:data.draft;
         if(review&&typeof review.id==='string'&&new RegExp(uuid.pattern).test(review.id)){

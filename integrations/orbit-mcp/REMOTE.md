@@ -135,3 +135,34 @@ Primary guidance checked2026-11-13:
 https://developers.openai.com/plugins/build/auth
 https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization
 https://supabase.com/docs/guides/auth/oauth-server/getting-started
+
+## Browser-free learning and STUDY LOG
+
+Read `study_get_current_learning_session` before starting. Set `timeMode: "CHAT_TIMER"`
+on `study_start_learning_session` to select server elapsed time minus explicit pauses.
+Omitting the field retains the observation workflow. `startDisposition` distinguishes
+`CREATED` and `EXISTING_OPEN`. Retries return the frozen original disposition and ID.
+Verify the current ID, time mode, topic, start time and revision before mutating an open
+session. An existing open session can require a separate user decision.
+
+A timer ends at server time, deducts the union of pauses (including an open pause), and
+splits effective seconds at Asia/Seoul midnight. Timer seconds use the existing effective
+ledger and stay separate from observed measurements. Timer spans over eight elapsed hours
+or with zero effective seconds are rejected. For a stale timer, confirm the actual times
+with the user before making a separately authorized cancellation and manual entry. Use
+the existing revision-checked correction command for a completed entry.
+
+`study_finish_learning` requires that the connection explicitly grant
+`orbit:write:study-log` on the main `/mcp` resource. Existing read, learning write
+and study-map grants retain their current privileges. Request this scope via normal ORBIT
+OAuth consent, alongside the learning read/write scopes needed for the full workflow.
+The one allowed write publishes text only to the owner's current, live STUDY entry profile.
+If it is missing, the whole operation rolls back. Profile changes and publication serialize
+under the LOG workspace lock. The receipt returns `logPostId`, `timeMode`,
+`effectiveSeconds`, KST `allocations` and `nextStudyPoint`. Study detail carries the
+same LOG identifier. `study_complete_learning_session` still writes to the ledger only.
+
+Resolve a transport failure with `study_get_current_learning_session({operationKey})`.
+On `NOT_FOUND`, retry with the same operation key and unchanged request. On conflict,
+read current state and retain the original request for recovery. Scope denial or a missing
+STUDY profile requires fixing configuration or consent before retrying.

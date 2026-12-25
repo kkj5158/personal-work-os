@@ -65,6 +65,18 @@ async function setup(liveQueueOrigin,queuePhaseOne=false){
   if(u.origin!==config.api&&u.origin!==config.queueOrigin)throw Error('Unexpected test network');
   const token=options.headers.Authorization.slice(7);
   const body=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString());
+  if(u.pathname.endsWith('/finish')){
+   const verified=await jwtVerify(options.headers['X-Orbit-Study-Proof'],createLocalJWKSet({keys:[runtime.publicKey]}),{issuer,audience:config.api,algorithms:['ES256']});
+   const {createHash}=await import('node:crypto');
+   assert.equal(verified.payload.purpose,'orbit-study-v1');
+   assert.equal(verified.payload.scope,'orbit:write:study-log');
+   assert.equal(verified.payload.sub,body.sub);
+   assert.equal(verified.payload.request_hash,createHash('sha256').update(options.method+'\n'+u.pathname+'\n'+options.body).digest('hex'));
+   assert.equal(u.pathname,'/api/study/learning-sessions/'+A+'/finish');
+   assert.equal(JSON.parse(options.body).logText,'Synthetic LOG');
+   writes++;
+   return Response.json({sessionId:A,logPostId:B,status:'COMPLETED',effectiveSeconds:180});
+  }
   if(u.pathname.startsWith('/api/study/map/')){
    const verified=await jwtVerify(options.headers['X-Orbit-Study-Map-Proof'],createLocalJWKSet({keys:[runtime.publicKey]}),{issuer,audience:config.api,algorithms:['ES256']});
    const {createHash}=await import('node:crypto'),hash=v=>createHash('sha256').update(v).digest('hex');
@@ -149,6 +161,37 @@ async function setup(liveQueueOrigin,queuePhaseOne=false){
  const mcp=(token,method='tools/list',params={},resource=config.resource)=>fetch(resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
  return {...runtime,config,issuer,register,flow,token,mcp,get reads(){return reads;},get writes(){return writes;},get refreshCount(){return refreshCount;},cleanup:async()=>{await close(server);await close(authServer);store.close();}};
 }
+
+test('integrated finish is listed but requires independent consent and calls the API once',async()=>{
+ const s=await setup();
+ try{
+  const scope='orbit:read orbit:read:study orbit:write:study orbit:write:study-log';
+  const {body:client}=await s.register(undefined,scope);
+  const finish={name:'study_finish_learning',arguments:{sessionId:A,operationKey:B,expectedRevision:1,
+   summary:{title:'Synthetic',summary:'',topics:[],keyTakeaways:[],userInsights:[],openQuestions:[],
+    summaryCoverage:'PARTIAL_CONTEXT'},logText:'Synthetic LOG'}};
+  const access=async scope=>{
+   const flow=await s.flow(client,A,{scope});
+   const {status,body}=await s.token(client,flow.callback.searchParams.get('code'),flow.verifier);
+   assert.equal(status,200);
+   return body.access_token;
+  };
+  const read=await access('orbit:read orbit:read:study');
+  const list=(await (await s.mcp(read)).json()).result.tools;
+  assert.ok(list.some(t=>t.name===finish.name&&t.securitySchemes[0].scopes.includes('orbit:write:study-log')));
+  const call=async(token,params=finish)=>(await (await s.mcp(token,'tools/call',params)).json()).result;
+  assert.match((await call(read)).content[0].text,/STUDY consent required: orbit:write:study-log/);
+  const old=await access('orbit:read orbit:read:study orbit:write:study');
+  assert.equal((await call(old)).isError,true);
+  const granted=await access(scope);
+  assert.equal((await call(granted,{...finish,arguments:{...finish.arguments,profileId:A}})).isError,true);
+  assert.equal(s.writes,0);
+  const result=await call(granted);
+  assert.equal(result.isError,undefined);
+  assert.equal(JSON.parse(result.content[0].text).logPostId,B);
+  assert.equal(s.writes,1);
+ }finally{await s.cleanup();}
+});
 
 test('study map requires independent scopes and the signed broker can only propose',async()=>{
  const s=await setup();try{
