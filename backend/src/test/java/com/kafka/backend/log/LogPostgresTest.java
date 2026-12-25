@@ -1082,7 +1082,7 @@ class LogPostgresTest {
   void migrationIsAdditiveAtomicAndFlywayValidated() throws Exception {
     String other = "log_upgrade_" + UUID.randomUUID().toString().replace("-", "");
     db.execute("create schema " + other);
-    String url = System.getenv("LOG_TEST_DB") + "?currentSchema=" + other + ",public";
+    String url = source.getUrl() + "?currentSchema=" + other + ",public";
     Path dir = Files.createTempDirectory("log-v107-");
     String sql = Files.readString(Path.of("src/main/resources/db/migration/V108__log_v4.sql"));
     Files.writeString(dir.resolve("V108__log_v4.sql"), sql);
