@@ -60,10 +60,6 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
         <button className={css.copy} aria-label={card.displayId + " 복사"} onClick={() => void copy(card.displayId)}>{card.displayId} ⧉</button></div>
       <h2>{card.title}</h2><p><strong className={css.statusChip}>{statuses[card.status]}</strong> {stages[card.stage]} · {actors[card.actor]}</p>
       <Progress card={card} />
-      {interventions.map(entry => <div className={css.error} key={entry.key}>{statuses[entry.kind]} · {entry.fact}
-        {!trashed && <button disabled={disabled} onClick={() => action("STATUS", {
-          value: "ACTIVE", resolveIntervention: true, intervention: entry.key,
-        })}>개입 해결</button>}</div>)}
       {!trashed ? <div className={css.actions}>
         <select aria-label="상태 변경" value={card.status} disabled={disabled} onChange={event => move(card, event.target.value as Status)}>
           <Options values={statuses} /></select>
@@ -79,6 +75,10 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
         }}>영구 삭제</button>
       </div>}
     </header>
+      {interventions.map(entry => <div className={css.error} key={entry.key}>{statuses[entry.kind]} · {entry.fact}
+        {!trashed && <button disabled={disabled} onClick={() => action("STATUS", {
+          value: "ACTIVE", resolveIntervention: true, intervention: entry.key,
+        })}>개입 해결</button>}</div>)}
     {editRevision !== undefined && !trashed && <form className={css.form} onSubmit={async event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -133,8 +133,9 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
           {!trashed && <form className={css.inline} onSubmit={async event => {
             event.preventDefault();
             const form = event.currentTarget;
-            const data = new FormData(form);
-            if (await mutate(card, "CHECK", { changes: [{ name: data.get("name"), state: "OPEN" }] })) form.reset();
+            const name = new FormData(form).get("name");
+            if (await mutate(card, "CHECK", { changes: [{ name, state: "OPEN" }] })
+              && new FormData(form).get("name") === name) form.reset();
           }}><input name="name" aria-label="새 체크리스트 항목" maxLength={160} placeholder="새 항목" required />
             <button disabled={disabled}>추가</button></form>}
         </section>
@@ -187,7 +188,11 @@ export function WorkQueueDetail({ card, cards, projects, disabled, copy, mutate,
           event.preventDefault();
           const form = event.currentTarget;
           const data = new FormData(form);
-          if (await mutate(card, "LINKS", { links: [...card.links, { label: data.get("label"), url: data.get("url") }] })) form.reset();
+          const link = { label: data.get("label"), url: data.get("url") };
+          if (await mutate(card, "LINKS", { links: [...card.links, link] })) {
+            const draft = new FormData(form);
+            if (draft.get("label") === link.label && draft.get("url") === link.url) form.reset();
+          }
         }}>
           <input name="label" aria-label="자료 이름" placeholder="자료 이름" maxLength={160} required />
           <input name="url" aria-label="자료 URL" placeholder="https://" type="url" maxLength={2048} required />

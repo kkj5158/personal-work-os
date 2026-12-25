@@ -253,7 +253,11 @@ export default function WorkQueueBoard() {
             : visible.map(tile)}
         </section>}
     {selected && <aside className={css.detail} aria-label="업무 상세">
-      <button onClick={() => { detailRequest.current++; setSelected(""); setDetail(undefined); }}>← 목록</button>
+      <button className={css.back} onClick={() => {
+        detailRequest.current++;
+        setSelected("");
+        setDetail(undefined);
+      }}>← 목록</button>
       {detail?.goalId === selected
         ? <>
           {!online && <p className={css.notice}>재연결을 기다리는 중입니다. 입력 중인 내용은 유지됩니다.</p>}

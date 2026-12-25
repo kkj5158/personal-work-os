@@ -148,7 +148,7 @@ public class WorkQueueIntake {
             """,owner,environment);
     }
 
-    @Transactional
+    @Transactional(readOnly=true)
     List<UUID> waitingOwners() {
         return db.query("""
             SELECT owner_id FROM wq_intake_event
@@ -158,6 +158,7 @@ public class WorkQueueIntake {
             """,(rs,n)->rs.getObject(1,UUID.class),environment);
     }
 
+    @Transactional
     public List<Map<String,Object>> pull(UUID owner) {
         return db.query("""
             WITH batch AS (
