@@ -13,6 +13,7 @@ import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -876,8 +877,9 @@ public class LogService {
    * Publish plain study text using the current owner configuration under the workspace lock.
    * The surrounding learning transaction also owns this write.
    */
-  @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
   public Optional<UUID> createStudyPost(String text, Instant createdAt) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive())
+      throw new IllegalStateException("Study LOG requires the active learning transaction.");
     UUID owner = owner();
     return locked(owner, () -> Optional.ofNullable(entryProfiles(owner).selections().get("STUDY"))
         .map(profile -> (UUID) createPost(profile, Map.of("id", UUID.randomUUID().toString(),
