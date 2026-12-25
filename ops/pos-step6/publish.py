@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.request
 
 
 LAB = Path('ops/pos-step6')
@@ -120,7 +121,19 @@ def main():
         (directory / 'Dockerfile').write_text('FROM scratch\nCOPY release.json /release.json\n')
         release = publish(directory, f'release-{suffix}')
         shutil.rmtree(os.environ['DOCKER_CONFIG'])
-    print(f'POS_STEP6_RELEASE_DIGEST={release.split("@", 1)[1]}', flush=True)
+    digest = release.split('@', 1)[1]
+    marker = {'state': 'success', 'context': 'pos-step6-lab/release',
+              'description': f'{attempt} {digest}',
+              'target_url': f'https://github.com/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}'}
+    request = urllib.request.Request(f'https://api.github.com/repos/{REPOSITORY}/statuses/{env["GITHUB_SHA"]}',
+                                     json.dumps(marker).encode(), headers={
+                                         'Authorization': f'Bearer {token}', 'User-Agent': 'pos-step6-lab',
+                                         'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json',
+                                         'X-GitHub-Api-Version': '2022-11-28'})
+    with urllib.request.urlopen(request, timeout=12) as response:
+        if response.status != 201:
+            raise RuntimeError('Failed to record the pushed release digest')
+    print(f'POS_STEP6_RELEASE_DIGEST={digest}', flush=True)
 
 
 if __name__ == '__main__':
