@@ -122,7 +122,9 @@ export default function StudyMap() {
     if (!data || positionBusy.current.has(id)) return;
     positionBusy.current.add(id);
     setError("");
-    void command<Position>(data.ownerId, "position", { id, ...point, collapsed, expectedVersion: data.positions[id]?.version ?? 0, operationKey: crypto.randomUUID() })
+    void command<Position>(data.ownerId, "position", {
+      id, x: point.x, y: point.y, collapsed, expectedVersion: data.positions[id]?.version ?? 0, operationKey: crypto.randomUUID(),
+    })
       .then(saved => setData(value => value && ({ ...value, positions: { ...value.positions, [saved.id]: saved } })))
       .catch(reason => setError(reason.message)).finally(() => positionBusy.current.delete(id));
   }
