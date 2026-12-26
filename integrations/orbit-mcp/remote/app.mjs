@@ -9,7 +9,7 @@ import {tools,call,validate} from '../server.mjs';
 import {moneyTools,definition,validateMoney,callMoney,MONEY_READ,MONEY_WRITE} from '../money-tools.mjs';
 import {studyTools,studyDefinition,validateStudy,callStudy,isStudyError,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
 import {diaryTools,diaryDefinition,validateDiary,callDiary,DIARY_READ,DIARY_WRITE} from '../diary-tools.mjs';
-import {queueTools,queueDefinition,validateQueue,callQueue,QUEUE_WRITE} from '../work-queue-tools.mjs';
+import {queueTools,phase1QueueTools,queueDefinition,validateQueue,callQueue,QUEUE_WRITE,isPhase1QueueTool} from '../work-queue-tools.mjs';
 import {Store} from './store.mjs';
 import {Upstream,uuid,opaque,equal} from './upstream.mjs';
 import {redirectAllowed,nativeLoopbackRedirect} from './config.mjs';
@@ -22,7 +22,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
  if(!jwk){const {privateKey}=await generateKeyPair('ES256',{extractable:true});jwk={...await exportJWK(privateKey),kid:opaque(),use:'sig',alg:'ES256'};store.put('Key','signing',jwk);}
  const publicKey={...jwk};delete publicKey.d;const verifier=createLocalJWKSet({keys:[publicKey]});
  const signingKey=await importJWK(jwk,'ES256');
- const allTools=[...tools,...moneyTools,...diaryTools,...queueTools,...studyTools],scopes=new Set([MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
+ const allTools=[...tools,...moneyTools,...diaryTools,...queueTools,...(config.workQueuePhase1?phase1QueueTools:[]),...studyTools],scopes=new Set([MONEY_READ,MONEY_WRITE,DIARY_READ,DIARY_WRITE,QUEUE_WRITE,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
  const mapTools=studyTools.filter(tool=>studyDefinition(tool.name)?.map);
  const mapPath='/mcp/study-map',mapResource=config.issuer+mapPath;
  const mapScopes=new Set([MONEY_READ,STUDY_MAP_READ,STUDY_MAP_PROPOSE]);
@@ -120,6 +120,8 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(mapOnly?mapTools:allTools).map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    try{
+    if(isPhase1QueueTool(params.name)&&!config.workQueuePhase1)
+      return {isError:true,content:[{type:'text',text:'WORK_QUEUE_PHASE1_DISABLED'}]};
     const study=studyDefinition(params.name),queue=queueDefinition(params.name),diary=diaryDefinition(params.name),money=definition(params.name),permission=study??queue??diary??money,args=params.arguments??{};
     if(mapOnly&&!study?.map)throw Error('FORBIDDEN');
     if(study)validateStudy(params.name,args);else if(queue)validateQueue(params.name,args);else if(diary)validateDiary(params.name,args);else if(money)validateMoney(params.name,args);else validate(params.name,args);
@@ -135,7 +137,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
      const hash=v=>createHash('sha256').update(v).digest('hex');
      return new SignJWT({purpose:study?.map?'orbit-study-map-v1':study?'orbit-study-v1':queue?'orbit-work-queue-v1':diary?'orbit-diary-v1':'orbit-money-v1',scope:permission.scope,upstream_client:config.upstreamClient,upstream_hash:hash(token),request_hash:hash(method+'\n'+path+'\n'+body),orbit_grant:req.orbitClaims.orbit_grant,client_id:req.orbitClaims.client_id}).setProtectedHeader({alg:'ES256',kid:jwk.kid,typ:'JWT'}).setIssuer(config.issuer).setAudience(config.api).setSubject(req.orbitUser).setIssuedAt().setExpirationTime('30s').setJti(opaque()).sign(signingKey);
     };
-    const data=study?await callStudy(params.name,args,{origin:config.api,token,proof,fetcher}):queue?await callQueue(params.name,args,{origin:config.api,token,proof,fetcher}):diary?await callDiary(params.name,args,{origin:config.api,token,proof,fetcher}):money?await callMoney(params.name,args,{origin:config.api,token,proof,fetcher}):await call(params.name,args,{origin:config.api,token,fetcher});
+    const data=study?await callStudy(params.name,args,{origin:config.api,token,proof,fetcher}):queue?await callQueue(params.name,args,{origin:config.api,token,proof,hostSession:params._meta?.['openai/session'],fetcher}):diary?await callDiary(params.name,args,{origin:config.api,token,proof,fetcher}):money?await callMoney(params.name,args,{origin:config.api,token,proof,fetcher}):await call(params.name,args,{origin:config.api,token,fetcher});
     if(params.name==='work_queue_get_summary'&&data.data)data.data.oauthScopes=[...req.orbitScopes];
     if(params.name==='money_get_console_capabilities'&&data.data)data.data.oauthScopes=[...req.orbitScopes];
     return {content:[{type:'text',text:JSON.stringify(data)}]};
@@ -146,7 +148,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
      const hint=code==='OUTCOME_UNKNOWN'?' Check the original operationKey with study_get_current_learning_session before replay.':'';
      return {isError:true,content:[{type:'text',text:code+': STUDY operation unavailable.'+hint}]};
     }
-    const category=['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT','OUTCOME_UNKNOWN'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';return {isError:true,content:[{type:'text',text:e.queueResult?JSON.stringify({error:category,result:e.queueResult}):category+': POS operation unavailable. Recover unknown queue writes with work_queue_get_operation and the original requestId; diary uses naver_diary_get_operation; MONEY uses money_get_operation_outcome.'}]};
+    const category=['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT','OUTCOME_UNKNOWN'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';return {isError:true,content:[{type:'text',text:e.queueResult?JSON.stringify({error:category,result:e.queueResult}):category+': POS operation unavailable. Recover unknown new queue writes with work_queue_phase1_receipt and the original requestId; legacy queue uses work_queue_get_operation; diary uses naver_diary_get_operation; MONEY uses money_get_operation_outcome.'}]};
    }
   });
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});

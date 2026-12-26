@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {check} from './money-tools.mjs';
 export const QUEUE_READ='orbit:read',QUEUE_WRITE='orbit:write:work-queue';
 const str=maxLength=>({type:'string',maxLength}),uuid={type:'string',pattern:'^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$',maxLength:36};
@@ -21,13 +22,30 @@ add('work_queue_get_operation','operation','GET',obj({...request,offset:integer(
 add('work_queue_list_connections','connections','GET',obj({}),'Read owner-safe producer/device registration metadata. Registration validity and lastUsedAt do not prove collector delivery. No secrets or hashes are returned.');
 add('work_queue_restore_connection','restore-connection','POST',obj({...request,id:uuid,expectedName:str(60),possessionProofId:uuid},['requestId','id','expectedName','possessionProofId']),'Restore one eligible non-revoked producer only after the ordinary owner flow cryptographically verified its protected local key. Requires its short-lived possessionProofId. Windows devices require secure PKCE re-pairing. Never restore revoked grants.');
 add('work_queue_revoke_connection','revoke-connection','POST',obj({...request,id:uuid,expectedName:str(60)},['requestId','id','expectedName']),'Revoke one explicitly named owner connection. This grant cannot subsequently be restored; no secret is returned.',{destructive:true});
+const phase1Id=nullable({anyOf:[uuid,{type:'string',pattern:'^WQ-[A-Z0-9-]+-[0-9]{6,}$',maxLength:64}]});
+const phase1Item=obj({id:str(80),name:str(160),state:choice('OPEN','DONE','FAILED','EXCLUDED','CANCELLED'),proof:str(800)},['name','state']);
+const phase1Report=obj({request:str(4000),work:str(4000),result:str(4000),evidence:str(4000),remaining:str(4000)});
+add('work_queue_phase1_observe','phase1/observe','POST',obj({
+ ...request,phase:choice('START','LINK','PROGRESS','WAIT','REVIEW','FAILED','BLOCKED','VERIFY','RESULT','RESUMED','APPROVAL','QUESTION','RECOVERING'),
+ explicitRegistration:{type:'boolean'},goalId:phase1Id,title:str(160),fact:str(4000),
+ projectId:nullable(uuid),stage:choice('PLAN','RESEARCH','DESIGN','IMPLEMENT','BUILD','VERIFY','DEPLOY'),
+ changes:{type:'array',items:phase1Item,maxItems:50},report:phase1Report,intervention:str(80)
+},['requestId','phase']),'Report a concise verified fact for the new work queue. START and LINK require explicit user direction. Use the existing goalId for follow-ups. PENDING or STORED is acceptance only; confirm APPLIED before reporting creation. Never complete a card for the user.');
+add('work_queue_phase1_receipt','phase1/receipt','GET',obj(request,['requestId']),'Check the original request UUID for definitive application of a new work queue event. UNKNOWN does not authorize a new request ID.');
+export const isPhase1QueueTool=name=>name==='work_queue_phase1_observe'||name==='work_queue_phase1_receipt';
 export const queueDefinitions=Object.freeze(definitions);
-export const queueTools=queueDefinitions.map(({name,inputSchema,description,annotations,securitySchemes,_meta})=>({name,inputSchema,description,annotations,securitySchemes,_meta}));
+const publicQueueTool=({name,inputSchema,description,annotations,securitySchemes,_meta})=>({name,inputSchema,description,annotations,securitySchemes,_meta});
+export const queueTools=queueDefinitions.filter(d=>!isPhase1QueueTool(d.name)).map(publicQueueTool);
+export const phase1QueueTools=queueDefinitions.filter(d=>isPhase1QueueTool(d.name)).map(publicQueueTool);
 export const queueDefinition=name=>queueDefinitions.find(d=>d.name===name);
 export function validateQueue(name,args){const d=queueDefinition(name);if(!d)throw Error('VALIDATION');check(d.inputSchema,args);return d;}
-export async function callQueue(name,args,{origin,token,proof,fetcher=fetch}={}){
+export async function callQueue(name,args,{origin,token,proof,hostSession,fetcher=fetch}={}){
  const d=validateQueue(name,args);if(!['https://workflow-api-development-development.up.railway.app','https://personal-work-os-prod-production.up.railway.app'].includes(origin)||!token)throw Error('FORBIDDEN');
- const url=new URL('/api/orbit/work-queue/v1/'+d.route,origin),body=d.method==='POST'?JSON.stringify(args):'';
+ const phase1Observe=name==='work_queue_phase1_observe';
+ if(phase1Observe&&['START','LINK'].includes(args.phase)&&args.explicitRegistration!==true)throw Error('VALIDATION');
+ const stableSession=phase1Observe&&typeof hostSession==='string'&&hostSession.length>0&&hostSession.length<=512;
+ const payload=stableSession?{...args,sourceKey:'chatgpt_'+createHash('sha256').update(hostSession).digest('hex')}:args;
+ const url=new URL('/api/orbit/work-queue/v1/'+d.route,origin),body=d.method==='POST'?JSON.stringify(payload):'';
  if(d.method==='GET')for(const[k,v]of Object.entries(args))url.searchParams.set(k,String(v));
  const entitlement=await proof({method:d.method,path:url.pathname+url.search,body});
  const r=await fetcher(url,{method:d.method,headers:{Authorization:'Bearer '+token,'X-Orbit-Work-Queue-Proof':entitlement,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},...(body?{body}:{}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)});
