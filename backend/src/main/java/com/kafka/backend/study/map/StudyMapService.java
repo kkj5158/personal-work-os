@@ -33,7 +33,9 @@ class StudyMapService {
 
     ObjectNode map() {
         UUID owner = currentUser.getCurrentUserId();
-        return store.read(owner).put("mapId", owner.toString()).put("ownerId", owner.toString())
+        ObjectNode document = store.read(owner);
+        document.set("edges", StudyMapRelations.visible(document));
+        return document.put("mapId", owner.toString()).put("ownerId", owner.toString()).put("relationsEnabled", true)
             .set("drafts", JSON.valueToTree(store.drafts(owner)));
     }
 
@@ -201,6 +203,7 @@ class StudyMapService {
                 String key = entry.getKey();
                 if (entry.getValue().isNull()) {
                     nodes.remove(key);
+                    StudyMapRelations.removeNode(document, key);
                     ((ObjectNode) document.path("positions")).remove(key);
                     store.nodeRevision(owner, key, revision, JSON.nullNode());
                 } else {
@@ -240,6 +243,7 @@ class StudyMapService {
                 case "position" -> position(document, request);
                 case "reference" -> reference(document, request);
                 case "link" -> link(owner, document, request);
+                case "relation" -> StudyMapRelations.write(document, request);
                 case "coach" -> coach(document, request);
                 default -> throw missing();
             };

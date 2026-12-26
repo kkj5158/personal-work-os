@@ -196,6 +196,95 @@ class StudyMapAutomaticPostgresTest {
         assertThat(repository.read(owner).path("revision").asInt()).isZero();
     }
 
+    @Test void relationsKeepOneDirectedEdgePerPairAndPreserveThirtySixNodes() throws Exception {
+        UUID a = node("Synthetic A", "", null), b = node("Synthetic B", "", a), c = node("Synthetic C", "", null);
+        for (int i = 3; i < 36; i++) node("Synthetic " + i, "", null);
+        var before = repository.read(owner);
+        assertThat(before.has("edges")).isFalse();
+        assertThat(maps.map().path("edges").size()).isZero();
+        var ab = relation(a, b);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var receipts = executor.invokeAll(List.<Callable<ObjectNode>>of(
+                () -> writeRelation(ab), () -> writeRelation(ab.deepCopy())));
+            assertThat(receipts.get(0).get()).isEqualTo(receipts.get(1).get());
+        }
+        writeRelation(relation(a, c));
+        writeRelation(relation(b, c));
+        writeRelation(relation(c, a));
+        assertThat(maps.map().path("edges").size()).isEqualTo(4);
+        assertThat(maps.map().path("nodes")).isEqualTo(before.path("nodes"));
+        assertThatThrownBy(() -> writeRelation(relation(a, b))).hasMessageContaining("409");
+        assertThatThrownBy(() -> writeRelation(relation(a, a))).hasMessageContaining("400");
+        assertThatThrownBy(() -> writeRelation(ab.deepCopy().put("label", "Changed request"))).hasMessageContaining("409");
+
+        String edgeId = ab.path("id").asText();
+        var rename = relationEdit(edgeId, "rename", 1).put("label", "Revised relation");
+        assertThat(writeRelation(rename).path("label").asText()).isEqualTo("Revised relation");
+        assertThatThrownBy(() -> writeRelation(relationEdit(edgeId, "remove", 1))).hasMessageContaining("409");
+        assertThat(writeRelation(relationEdit(edgeId, "remove", 2)).path("removed").asBoolean()).isTrue();
+        assertThat(maps.map().path("edges").has(edgeId)).isFalse();
+        assertThat(writeRelation(relationEdit(edgeId, "restore", 3)).path("version").asInt()).isEqualTo(4);
+        var renameNode = command().put("id", b.toString()).put("expectedVersion", 2)
+            .put("title", "Renamed B").put("body", "private body").put("summary", "");
+        tx(() -> maps.write("node", renameNode));
+        assertThat(maps.map().path("edges").path(edgeId).path("targetId").asText()).isEqualTo(b.toString());
+
+        user.set(other);
+        UUID foreign = node("Other owner", "", null);
+        assertThat(maps.map().path("edges").size()).isZero();
+        assertThatThrownBy(() -> writeRelation(relationEdit(edgeId, "remove", 4))).hasMessageContaining("404");
+        user.set(owner);
+        assertThatThrownBy(() -> writeRelation(relation(a, foreign))).hasMessageContaining("404");
+        assertThat(StudyMapRoutes.delegated("POST", "/api/study/map/commands/relation")).isFalse();
+    }
+
+    @Test void relationsHideWhileArchivedAndLoseNoEdgesWhenUndoRestoresAnEndpoint() {
+        UUID a = node("Synthetic root", "", null), b = node("Synthetic endpoint", "", null);
+        var ab = relation(a, b);
+        writeRelation(ab);
+        var archive = command().put("expectedDraftRevision", 0);
+        archive.putArray("changes").addObject().put("id", b.toString()).put("kind", "ARCHIVE").put("baseVersion", 2);
+        var archiveId = UUID.fromString(propose(archive).path("id").asText());
+        var application = apply(archiveId);
+        assertThat(maps.map().path("edges").size()).isZero();
+        assertThatThrownBy(() -> writeRelation(relation(a, b))).hasMessageContaining("404");
+        undoApplication(application);
+        assertThat(maps.map().path("edges").has(ab.path("id").asText())).isTrue();
+
+        var draft = proposal(null);
+        UUID newNode = UUID.fromString(draft.path("changes").get(0).path("id").asText());
+        var newDraftId = UUID.fromString(propose(draft).path("id").asText());
+        assertThatThrownBy(() -> writeRelation(relation(a, newNode))).hasMessageContaining("404");
+        var newApplication = apply(newDraftId);
+        var newEdge = relation(a, newNode);
+        writeRelation(newEdge);
+        undoApplication(newApplication);
+        assertThat(repository.read(owner).path("edges").has(newEdge.path("id").asText())).isFalse();
+        assertThat(maps.map().path("edges").has(ab.path("id").asText())).isTrue();
+    }
+
+    private ObjectNode relation(UUID source, UUID target) {
+        return relationEdit(UUID.randomUUID().toString(), "create", 0)
+            .put("sourceId", source.toString()).put("targetId", target.toString()).put("label", "");
+    }
+
+    private ObjectNode relationEdit(String id, String operation, int version) {
+        return command().put("id", id).put("operation", operation).put("expectedVersion", version);
+    }
+
+    private ObjectNode writeRelation(ObjectNode request) {
+        return tx(() -> maps.write("relation", request));
+    }
+
+    private UUID apply(UUID draftId) {
+        var result = tx(() -> maps.review(draftId, "apply", command().put("expectedDraftRevision", 1).put("confirmed", true)));
+        return UUID.fromString(result.path("applicationId").asText());
+    }
+
+    private void undoApplication(UUID application) {
+        tx(() -> maps.undo(application, command().put("confirmed", true)));
+    }
+
     private UUID session(UUID owner, String status, boolean deleted) {
         UUID id = UUID.randomUUID();
         boolean complete = status.equals("COMPLETED");

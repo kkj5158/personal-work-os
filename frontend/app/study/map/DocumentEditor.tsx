@@ -8,9 +8,10 @@ type Fields = Pick<Node, "title" | "body" | "summary" | "parentId">;
 type Revision = { version: number; createdAt: string; document: Node | null };
 const fields = ({ title, body, summary, parentId }: Node): Fields => ({ title, body, summary, parentId });
 
-export default function DocumentEditor({ node, map, onSaved, onDirty, onClose, openLibrary, fullscreen, setFullscreen }: {
+export default function DocumentEditor({ node, map, onSaved, onDirty, onClose, openLibrary, fullscreen, setFullscreen, relations }: {
   node: Node; map: MapData; onSaved: (node: Node) => void; onDirty: (dirty: boolean) => void;
   onClose: () => void; openLibrary: () => void; fullscreen: boolean; setFullscreen: (value: boolean) => void;
+  relations?: React.ReactNode;
 }) {
   const [value, setValue] = useState<Fields>(fields(node));
   const [baseline, setBaseline] = useState<Fields>(fields(node));
@@ -127,6 +128,7 @@ export default function DocumentEditor({ node, map, onSaved, onDirty, onClose, o
           onSaved(conflict);
         }}>서버 내용 불러오기</button>
       </div>}
+      {relations}
     </div>
     <footer className="sm-panel-footer">
       <span role="status">{status || (dirty ? "저장 대기" : node.version ? "저장됨" : "")}</span>

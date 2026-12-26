@@ -5,6 +5,11 @@ export type Node = {
   parentId: string | null; archived: boolean; referenceIds: string[]; sessionIds?: string[];
 };
 export type Position = { id: string; x: number; y: number; version: number; collapsed: boolean };
+export type Relation = { id: string; sourceId: string; targetId: string; label: string; version: number; removed: boolean };
+export type RelationEdit = { id: string; expectedVersion: number } & (
+  { operation: "create"; sourceId: string; targetId: string; label: string } |
+  { operation: "rename"; label: string } | { operation: "remove" | "restore" }
+);
 export type Reference = { id: string; title: string; memo: string; url?: string; assetId?: string; materialId?: string };
 export type CoachVersion = { version: number; prompt: string; createdAt: string };
 export type Change = Partial<Pick<Node, "title" | "body" | "summary" | "parentId">> & {
@@ -19,6 +24,7 @@ export type MapData = {
   mapId: string; ownerId: string; revision: number; nodes: Record<string, Node>;
   positions: Record<string, Position>; references: Record<string, Reference>;
   coach: CoachVersion[]; drafts: DraftSummary[];
+  relationsEnabled?: boolean; edges?: Record<string, Relation>;
 };
 export type LibraryData = {
   materials: { id: string; title: string; domain: string; scope: string }[];
