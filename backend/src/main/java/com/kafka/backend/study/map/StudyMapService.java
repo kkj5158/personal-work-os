@@ -42,15 +42,23 @@ class StudyMapService {
         ObjectNode result = store.draft(owner, id);
         if (delegated) result.remove("note");
         else result.set("history", JSON.valueToTree(store.revisions(owner, id)));
-        return result.put("href", "/study/map?draft=" + id);
+        return withReviewPath(result);
     }
 
-    ObjectNode context(UUID mapId, UUID nodeId, UUID draftId, boolean coach) {
+    ObjectNode context(UUID mapId, UUID nodeId, UUID draftId, UUID sourceSessionId, boolean coach) {
         UUID owner = currentUser.getCurrentUserId();
-        if (!owner.equals(mapId)) throw missing();
+        checkMap(owner, mapId);
+        if (sourceSessionId != null) {
+            check(nodeId == null && draftId == null && !coach);
+            ObjectNode draft = store.draftForSession(owner, sourceSessionId);
+            ObjectNode out = JSON.createObjectNode().put("found", draft != null);
+            if (draft != null) out.set("draft", withReviewPath(draft));
+            return out;
+        }
         check(nodeId != null || draftId != null || coach);
-        ObjectNode document = store.read(owner);
-        ObjectNode out = JSON.createObjectNode().put("mapId", owner.toString());
+        ObjectNode out = JSON.createObjectNode();
+        if (mapId != null) out.put("mapId", mapId.toString());
+        ObjectNode document = nodeId != null || coach ? store.read(owner) : null;
         if (nodeId != null) {
             JsonNode target = active(nodes(document), nodeId.toString());
             out.set("node", target);
@@ -64,11 +72,26 @@ class StudyMapService {
             ArrayNode references = out.putArray("references");
             for (JsonNode ref : target.path("referenceIds")) references.add(document.path("references").path(ref.asText()));
         }
-        JsonNode versions = document.path("coach");
-        if (!versions.isEmpty()) out.set("coach", versions.get(versions.size() - 1));
-        else out.put("coachPrompt", library.coachPrompt());
+        if (coach) {
+            JsonNode versions = document.path("coach");
+            if (!versions.isEmpty()) out.set("coach", versions.get(versions.size() - 1));
+            else out.put("coachPrompt", library.coachPrompt());
+        }
         if (draftId != null) out.set("draft", draft(draftId, true));
         return out;
+    }
+
+    ObjectNode search(String query, int limit) {
+        String term = StudyMapSearch.query(query, limit);
+        return StudyMapSearch.find(nodes(store.read(currentUser.getCurrentUserId())), term, limit);
+    }
+
+    private static void checkMap(UUID owner, UUID mapId) {
+        if (mapId != null && !owner.equals(mapId)) throw missing();
+    }
+
+    private static ObjectNode withReviewPath(ObjectNode draft) {
+        return draft.put("href", "/study/map?draft=" + draft.path("id").asText());
     }
 
     private static ObjectNode nodeLabel(JsonNode node) {
@@ -78,21 +101,34 @@ class StudyMapService {
 
     @Transactional
     public ObjectNode propose(JsonNode request, boolean delegated) {
-        fields(request, "mapId", "draftId", "operationKey", "expectedDraftRevision", "changes", "replace");
+        fields(request, "mapId", "draftId", "sourceSessionId", "operationKey", "expectedDraftRevision", "changes", "replace");
         UUID owner = currentUser.getCurrentUserId();
-        if (!owner.equals(uuid(request, "mapId"))) throw missing();
+        checkMap(owner, request.has("mapId") ? uuid(request, "mapId") : null);
         check(!delegated || !request.has("replace"));
+        UUID session = request.has("sourceSessionId") ? uuid(request, "sourceSessionId") : null;
         return operation(owner, "propose/" + delegated, request, document -> {
-            UUID id = request.hasNonNull("draftId") ? uuid(request, "draftId") : UUID.randomUUID();
+            UUID requestedDraft = request.hasNonNull("draftId") ? uuid(request, "draftId") : null;
+            UUID id = requestedDraft == null ? UUID.randomUUID() : requestedDraft;
             int expected = version(request, "expectedDraftRevision");
             ObjectNode previous = null;
-            if (request.hasNonNull("draftId")) previous = editable(owner, id, expected);
+            if (requestedDraft != null) previous = editable(owner, id, expected);
             else check(expected == 0);
+            if (session != null) {
+                ObjectNode existing = store.draftForSession(owner, session);
+                if (requestedDraft == null && existing != null) {
+                    return withReviewPath(existing).put("reused", true);
+                }
+                if (requestedDraft != null && (existing == null || !id.toString().equals(existing.path("id").asText()))) {
+                    throw conflict("수업과 초안의 연결을 변경할 수 없습니다.");
+                }
+                if (requestedDraft == null) store.requireCompletedSession(owner, session);
+            }
             JsonNode prior = previous == null ? JSON.createArrayNode() : previous.path("changes");
             ArrayNode changes = StudyMapChanges.revise(prior, request.path("changes"), nodes(document), request.path("replace").asBoolean());
+            if (session != null) StudyMapChanges.apply(nodes(document), changes);
             if (previous == null) {
                 check(!changes.isEmpty());
-                store.newDraft(owner, id);
+                store.newDraft(owner, id, session);
             }
             store.revise(owner, id, expected + 1, delegated ? "ORBIT" : "WEB", changes);
             return draft(id, delegated);
@@ -203,7 +239,7 @@ class StudyMapService {
                 case "node" -> writeNode(nodes, request);
                 case "position" -> position(document, request);
                 case "reference" -> reference(document, request);
-                case "link" -> link(document, request);
+                case "link" -> link(owner, document, request);
                 case "coach" -> coach(document, request);
                 default -> throw missing();
             };
@@ -280,7 +316,7 @@ class StudyMapService {
         return result;
     }
 
-    private ObjectNode link(ObjectNode document, JsonNode input) {
+    private ObjectNode link(UUID owner, ObjectNode document, JsonNode input) {
         fields(input, "operationKey", "id", "referenceId", "sessionId", "linked", "expectedVersion");
         ObjectNode node = active(nodes(document), id(input, "id"));
         int expected = version(input, "expectedVersion");
@@ -290,7 +326,7 @@ class StudyMapService {
         String key = id(input, resource ? "referenceId" : "sessionId");
         boolean linked = input.path("linked").asBoolean();
         if (resource && !document.path("references").has(key)) throw missing();
-        if (!resource && linked) library.requireSession(UUID.fromString(key));
+        if (!resource && linked) store.requireCompletedSession(owner, UUID.fromString(key));
         String field = resource ? "referenceIds" : "sessionIds";
         ArrayNode ids = JSON.createArrayNode();
         for (JsonNode item : node.path(field)) if (!item.asText().equals(key)) ids.add(item);
