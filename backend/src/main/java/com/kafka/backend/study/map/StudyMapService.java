@@ -125,6 +125,7 @@ class StudyMapService {
             }
             JsonNode prior = previous == null ? JSON.createArrayNode() : previous.path("changes");
             ArrayNode changes = StudyMapChanges.revise(prior, request.path("changes"), nodes(document), request.path("replace").asBoolean());
+            if (session != null) StudyMapChanges.apply(nodes(document), changes);
             if (previous == null) {
                 check(!changes.isEmpty());
                 store.newDraft(owner, id, session);

@@ -184,6 +184,18 @@ class StudyMapAutomaticPostgresTest {
             .isEqualTo("APPLIED");
     }
 
+    @Test void sessionDraftsRejectBrokenParentGraphsBeforeSaving() {
+        UUID session = session(owner, "COMPLETED", false);
+        var request = proposal(session);
+        var root = (ObjectNode) request.path("changes").get(0);
+        root.put("parentId", UUID.randomUUID().toString());
+        assertThatThrownBy(() -> propose(request)).isInstanceOf(ResponseStatusException.class).hasMessageContaining("409");
+        root.put("parentId", root.path("id").asText());
+        assertThatThrownBy(() -> propose(request)).isInstanceOf(ResponseStatusException.class).hasMessageContaining("409");
+        assertThat(maps.context(null, null, null, session, false).path("found").asBoolean()).isFalse();
+        assertThat(repository.read(owner).path("revision").asInt()).isZero();
+    }
+
     private UUID session(UUID owner, String status, boolean deleted) {
         UUID id = UUID.randomUUID();
         boolean complete = status.equals("COMPLETED");
