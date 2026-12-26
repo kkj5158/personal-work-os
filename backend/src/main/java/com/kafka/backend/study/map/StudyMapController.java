@@ -51,7 +51,7 @@ public class StudyMapController {
         return privateResponse(service.propose(request, delegated(auth)));
     }
 
-    @PostMapping("/commands/{action:node|position|reference|link|coach}")
+    @PostMapping("/commands/{action:node|position|reference|link|coach|relation}")
     ResponseEntity<JsonNode> write(@PathVariable String action, @RequestBody JsonNode request, Authentication auth) {
         browser(auth);
         return privateResponse(service.write(action, request));

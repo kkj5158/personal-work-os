@@ -73,6 +73,23 @@
 .sm-connections .add { stroke-dasharray: 6 4; }
 .sm-connections .move, .sm-connections .update { stroke: #343434; stroke-width: 2.5; }
 .sm-connections .archive { opacity: .4; }
+.sm-relations-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.sm-relations { border-top: 1px solid var(--sm-line); padding-top: 12px; }
+.sm-relations > * + * { margin-top: 8px; }
+.sm-relations ul { list-style: none; padding: 0; }
+.sm-relations li { display: flex; align-items: center; gap: 6px; }
+.sm-relations li + li { margin-top: 4px; }
+.sm-relations li > :first-child { flex: 1; text-align: left; }
+.sm-relations li small { display: block; color: var(--sm-muted); overflow-wrap: anywhere; }
+.sm-relations [aria-pressed="true"] { background: #e9e9e5; border-color: #51514d; }
+.sm-relation-dialog { position: fixed; inset: 0; margin: auto; width: min(92vw, 460px); border: 1px solid var(--sm-line); background: #fff; padding: 18px; border-radius: 12px; }
+.sm-relation-dialog::backdrop { background: #17171750; }
+.sm-connections .sm-relation-line, .sm-connections .sm-relation-preview { stroke: #527476; stroke-dasharray: 4 3; stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+.sm-connections .sm-relation-preview { stroke-dasharray: none; stroke-width: 2; }
+.sm-connections marker path { fill: #527476; stroke: none; }
+.sm-connections .sm-relation-hit { stroke: transparent; stroke-width: 13; vector-effect: non-scaling-stroke; }
+.sm-relation-lines [role="button"] .sm-relation-hit { pointer-events: stroke; cursor: pointer; }
+.sm-relation-lines g:is(:hover, :focus-visible) .sm-relation-line { stroke: #244f51; stroke-width: 3; }
 .sm-node { position: absolute; width: 174px; height: 58px; pointer-events: auto; }
 .sm-node > button[data-node] {
   width: 100%;
@@ -88,6 +105,10 @@
 }
 .sm-node > button span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .sm-node.selected > button[data-node] { border-color: #191919; background: #e9e9e5; outline: 2px solid #191919; outline-offset: 2px; }
+.sm-node.connect-target > button[data-node] { outline: 3px solid #527476; outline-offset: 2px; }
+.sm-node > .sm-connector, .sm-node > .sm-neighborhood { position: absolute; display: grid; place-items: center; padding: 0; width: 36px; min-height: 36px; border-radius: 50%; touch-action: none; }
+.sm-node > .sm-connector { top: 34px; right: -23px; color: #244f51; cursor: crosshair; }
+.sm-node > .sm-neighborhood { bottom: -39px; right: 12px; }
 .sm-node.add > button[data-node] { border-style: dashed; border-width: 2px; }
 .sm-node.update > button[data-node], .sm-node.move > button[data-node] { border-color: #282828; border-width: 2px; }
 .sm-node.archive > button[data-node] span { color: #71716d; text-decoration: line-through; }
