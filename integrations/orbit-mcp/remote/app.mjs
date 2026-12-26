@@ -7,7 +7,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {ListToolsRequestSchema,CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {tools,call,validate} from '../server.mjs';
 import {moneyTools,definition,validateMoney,callMoney,MONEY_READ,MONEY_WRITE} from '../money-tools.mjs';
-import {studyTools,studyDefinition,validateStudy,callStudy,isStudyError,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
+import {studyTools,studyDefinition,validateStudy,callStudy,isStudyError,studyLearningInstructions,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
 import {diaryTools,diaryDefinition,validateDiary,callDiary,DIARY_READ,DIARY_WRITE} from '../diary-tools.mjs';
 import {queueTools,phase1QueueTools,queueDefinition,validateQueue,callQueue,QUEUE_WRITE,isPhase1QueueTool} from '../work-queue-tools.mjs';
 import {Store} from './store.mjs';
@@ -116,7 +116,8 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
  }
  app.post(['/mcp',mapPath],authenticate,express.json({limit:'64kb',strict:true}),async(req,res)=>{
   const mapOnly=req.orbitResource===mapResource;
-  const server=new Server({name:'orbit-pos-context-v1',version:'1.0.0'},{capabilities:{tools:{}}});
+  const server=new Server({name:'orbit-pos-context-v1',version:'1.0.0'},
+   {capabilities:{tools:{}},...(mapOnly?{}:{instructions:studyLearningInstructions})});
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(mapOnly?mapTools:allTools).map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    try{
@@ -143,9 +144,12 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
     return {content:[{type:'text',text:JSON.stringify(data)}]};
    }catch(e){
     const failedStudy=studyDefinition(params.name);
-    if(failedStudy&&!failedStudy.map){
+    if(failedStudy){
      const code=isStudyError(e.message)||['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';
-     const hint=code==='OUTCOME_UNKNOWN'?' Check the original operationKey with study_get_current_learning_session before replay.':'';
+     const recovery=failedStudy.map
+      ?' Check the draft by sourceSessionId (or known draftId) with study_get_map_context. If a proposal must be replayed, keep the original operationKey and body. Do not repeat learning finish.'
+      :' Check the original operationKey with study_get_current_learning_session before replay.';
+     const hint=code==='OUTCOME_UNKNOWN'?recovery:'';
      return {isError:true,content:[{type:'text',text:code+': STUDY operation unavailable.'+hint}]};
     }
     const category=['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT','OUTCOME_UNKNOWN'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';return {isError:true,content:[{type:'text',text:e.queueResult?JSON.stringify({error:category,result:e.queueResult}):category+': POS operation unavailable. Recover unknown new queue writes with work_queue_phase1_receipt and the original requestId; legacy queue uses work_queue_get_operation; diary uses naver_diary_get_operation; MONEY uses money_get_operation_outcome.'}]};
