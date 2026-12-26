@@ -8,7 +8,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {ListToolsRequestSchema,CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {tools,call,validate} from '../server.mjs';
 import {moneyTools,definition,validateMoney,callMoney,MONEY_READ,MONEY_WRITE} from '../money-tools.mjs';
-import {studyTools,studyDefinition,validateStudy,callStudy,isStudyError,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
+import {studyTools,studyDefinition,validateStudy,callStudy,isStudyError,studyLearningInstructions,STUDY_READ,STUDY_WRITE,STUDY_LOG_WRITE,STUDY_MAP_READ,STUDY_MAP_PROPOSE} from '../study-tools.mjs';
 import {diaryTools,diaryDefinition,validateDiary,callDiary,DIARY_READ,DIARY_WRITE} from '../diary-tools.mjs';
 import {queueTools,queueDefinition,validateQueue,callQueue,QUEUE_WRITE} from '../work-queue-tools.mjs';
 import {Store} from './store.mjs';
@@ -118,7 +118,8 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
  app.post(['/mcp',mapPath],authenticate,express.json({limit:'64kb',strict:true}),async(req,res)=>{
   const mapOnly=req.orbitResource===mapResource;
   const visibleTools=config.queuePhaseOne?allTools.filter(tool=>!queueDefinition(tool.name)||['work_queue_observe','work_queue_get_operation'].includes(tool.name)):allTools;
-  const server=new Server({name:'orbit-pos-context-v1',version:'1.0.0'},{capabilities:{tools:{}}});
+  const server=new Server({name:'orbit-pos-context-v1',version:'1.0.0'},
+   {capabilities:{tools:{}},...(mapOnly?{}:{instructions:studyLearningInstructions})});
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(mapOnly?mapTools:visibleTools).map(tool=>({...tool,securitySchemes:tool.securitySchemes??[{type:'oauth2',scopes:[MONEY_READ]}],_meta:tool._meta??{securitySchemes:[{type:'oauth2',scopes:[MONEY_READ]}]}}))}));
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    try{
@@ -174,7 +175,7 @@ export async function createApp(config,{store,upstream,fetcher=fetch}={}){
     if(params.name?.startsWith('study_')){
      const code=isStudyError(e.message)||['VALIDATION','FORBIDDEN','CONFLICT','RATE_LIMIT'].includes(e.message)?e.message:'OUTCOME_UNKNOWN';
      const recovery=studyDefinition(params.name)?.map
-      ?' Read the known draft with study_get_map_context. For replay, keep the same operationKey and body.'
+      ?' Check the draft by sourceSessionId (or known draftId) with study_get_map_context. If a proposal must be replayed, keep the original operationKey and body. Do not repeat learning finish.'
       :' Check the original operationKey with study_get_current_learning_session before replay.';
      const hint=code==='OUTCOME_UNKNOWN'?recovery:'';
      return {isError:true,content:[{type:'text',text:code+': STUDY operation unavailable.'+hint}]};

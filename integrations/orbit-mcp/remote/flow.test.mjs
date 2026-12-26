@@ -86,6 +86,10 @@ async function setup(liveQueueOrigin,queuePhaseOne=false){
    assert.equal(verified.payload.request_hash,hash(options.method+'\n'+u.pathname+u.search+'\n'+(options.body??'')));
    if(options.method==='GET') {
     reads++;
+    if(u.pathname==='/api/study/map/search'){
+     assert.equal(u.searchParams.get('query'),'Synthetic topic');
+     return Response.json({items:[],exactTitleCount:0,truncated:false});
+    }
     assert.equal(u.pathname,'/api/study/map/context');
     return new Response(JSON.stringify({mapId:body.sub}));
    }
@@ -190,6 +194,15 @@ test('integrated finish is listed but requires independent consent and calls the
   assert.equal(result.isError,undefined);
   assert.equal(JSON.parse(result.content[0].text).logPostId,B);
   assert.equal(s.writes,1);
+  const clientSdk=new Client({name:'Synthetic study workflow QA',version:'1'});
+  try{
+   await clientSdk.connect(new StreamableHTTPClientTransport(new URL(s.config.resource),
+    {requestInit:{headers:{Authorization:'Bearer '+granted}}}));
+   assert.match(clientSdk.getInstructions(),/sourceSessionId/);
+   assert.match(clientSdk.getInstructions(),/Never start or finish again/);
+   assert.ok((await clientSdk.listTools()).tools.some(tool=>tool.name==='study_search_map_nodes'));
+   assert.equal(s.writes,1,'Connection initialization and tool discovery have no write side effects');
+  }finally{await clientSdk.close();}
  }finally{await s.cleanup();}
 });
 
@@ -209,6 +222,9 @@ test('study map requires independent scopes and the signed broker can only propo
   assert.equal((await invoke(old,propose)).isError,true);
   const readOnly=await obtain('orbit:read orbit:read:study-map');
   assert.ok(!(await invoke(readOnly,read)).isError);
+  const search={name:'study_search_map_nodes',arguments:{query:'Synthetic topic'}};
+  assert.equal((await invoke(old,search)).isError,true);
+  assert.deepEqual(JSON.parse((await invoke(readOnly,search)).content[0].text).items,[]);
   assert.equal((await invoke(readOnly,propose)).isError,true);
   const both=await obtain('orbit:read orbit:read:study-map orbit:propose:study-map');
   const result=await invoke(both,propose);
@@ -235,7 +251,7 @@ test('study map resource advertises only map tools and binds consent to its own 
   const token=t.body.access_token;
   assert.equal((await s.mcp(token)).status,401,'An isolated map grant cannot use the main POS MCP route');
   const listed=(await (await s.mcp(token,'tools/list',{},resource)).json()).result.tools;
-  assert.deepEqual(listed.map(t=>t.name),['study_get_map_context','study_propose_map_changes']);
+  assert.deepEqual(listed.map(t=>t.name),['study_get_map_context','study_search_map_nodes','study_propose_map_changes']);
   const invalid=(await (await s.mcp(token,'tools/call',{name:'get_diet_context',arguments:{}},resource)).json()).result;
   assert.equal(invalid.isError,true);
   const context=(await (await s.mcp(token,'tools/call',{name:'study_get_map_context',arguments:{mapId:A,coach:true}},resource)).json()).result;
