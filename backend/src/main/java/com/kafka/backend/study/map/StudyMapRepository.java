@@ -96,8 +96,28 @@ class StudyMapRepository {
             .stream().findFirst().orElseThrow(StudyMapService::missing);
     }
 
-    void newDraft(UUID owner, UUID id) {
-        jdbc.update("INSERT INTO study_map_draft (owner_id,id,revision,state) VALUES (?,?,1,'OPEN')", owner, id);
+    ObjectNode draftForSession(UUID owner, UUID session) {
+        return jdbc.query("""
+            SELECT id, revision, state FROM study_map_draft
+             WHERE owner_id=? AND source_session_id=?
+            """, (rs, n) -> JSON.createObjectNode().put("id", rs.getString("id"))
+                .put("revision", rs.getInt("revision")).put("state", rs.getString("state")), owner, session)
+            .stream().findFirst().orElse(null);
+    }
+
+    void requireCompletedSession(UUID owner, UUID id) {
+        boolean missing = jdbc.queryForList("""
+            SELECT id FROM study_learning_session
+            WHERE owner_id=? AND id=? AND status='COMPLETED' AND NOT deleted
+            FOR SHARE
+            """, UUID.class, owner, id).isEmpty();
+        if (missing) throw StudyMapService.missing();
+    }
+
+    void newDraft(UUID owner, UUID id, UUID session) {
+        jdbc.update("""
+            INSERT INTO study_map_draft (owner_id,id,revision,state,source_session_id) VALUES (?,?,1,'OPEN',?)
+            """, owner, id, session);
     }
 
     void revise(UUID owner, UUID id, int revision, String actor, JsonNode changes) {

@@ -2,7 +2,6 @@ package com.kafka.backend.study;
 
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -11,11 +10,8 @@ import static com.kafka.backend.study.StudyValidation.JSON;
 @Component
 public class StudyMapLibrary {
     private final StudyService study;
-    private final JdbcTemplate jdbc;
-
-    StudyMapLibrary(StudyService study, JdbcTemplate jdbc) {
+    StudyMapLibrary(StudyService study) {
         this.study = study;
-        this.jdbc = jdbc;
     }
 
     public ObjectNode catalog() {
@@ -52,10 +48,4 @@ public class StudyMapLibrary {
             .orElseThrow(StudyException::missing);
     }
 
-    public void requireCompletedSession(UUID id) {
-        boolean found = Boolean.TRUE.equals(jdbc.queryForObject(
-            "SELECT EXISTS (SELECT 1 FROM study_learning_session WHERE owner_id=? AND id=? AND status='COMPLETED' AND NOT deleted)",
-            Boolean.class, study.owner(), id));
-        if (!found) throw StudyException.missing();
-    }
 }

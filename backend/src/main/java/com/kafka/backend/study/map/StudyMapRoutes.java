@@ -8,7 +8,7 @@ public final class StudyMapRoutes {
     private StudyMapRoutes() {}
 
     public static boolean delegated(String method, String path) {
-        return ("GET".equals(method) && (BASE + "/context").equals(path))
+        return ("GET".equals(method) && ((BASE + "/context").equals(path) || (BASE + "/search").equals(path)))
             || ("POST".equals(method) && (BASE + "/proposals").equals(path));
     }
 }

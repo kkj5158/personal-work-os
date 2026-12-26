@@ -1,6 +1,7 @@
 package com.kafka.backend.study.map;
 
 import java.util.UUID;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -35,10 +36,14 @@ public class StudyMapController {
     }
 
     @GetMapping("/context")
-    ResponseEntity<JsonNode> context(@RequestParam UUID mapId, @RequestParam(required = false) UUID nodeId,
-                                    @RequestParam(required = false) UUID draftId,
-                                    @RequestParam(defaultValue = "false") boolean coach) {
-        return privateResponse(service.context(mapId, nodeId, draftId, coach));
+    ResponseEntity<JsonNode> context(@RequestParam(defaultValue = "false") boolean coach, HttpServletRequest request) {
+        return privateResponse(service.context(optionalId(request, "mapId"), optionalId(request, "nodeId"),
+            optionalId(request, "draftId"), optionalId(request, "sourceSessionId"), coach));
+    }
+
+    @GetMapping("/search")
+    ResponseEntity<JsonNode> search(@RequestParam String query, @RequestParam(defaultValue = "8") int limit) {
+        return privateResponse(service.search(query, limit));
     }
 
     @PostMapping("/proposals")
@@ -85,6 +90,13 @@ public class StudyMapController {
 
     private static boolean delegated(Authentication auth) {
         return auth instanceof JwtAuthenticationToken jwt && jwt.getTokenAttributes().containsKey("client_id");
+    }
+
+    private static UUID optionalId(HttpServletRequest request, String field) {
+        String[] values = request.getParameterValues(field);
+        if (values == null) return null;
+        StudyMapService.check(values.length == 1);
+        return StudyMapService.uuid(StudyMapRepository.JSON.createObjectNode().put(field, values[0]), field);
     }
 
     private static void browser(Authentication auth) {
