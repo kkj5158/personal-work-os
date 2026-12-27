@@ -31,7 +31,7 @@ function jar(user,authOrigin){
   cookies.set(origin,saved);return r;
  };
 }
-async function setup(liveQueueOrigin){
+async function setup(liveQueueOrigin,_unused=false,studyFixture){
  const pair=await generateKeyPair('ES256'),publicJwk={...await exportJWK(pair.publicKey),kid:'pos-qa',alg:'ES256'};
  const codes=new Map(),refreshes=new Map();let refreshCount=0;
  const authServer=createServer(async(req,res)=>{
@@ -57,11 +57,14 @@ async function setup(liveQueueOrigin){
   send(404,{error:'not_found'});
  });
  const authOrigin=await listen(authServer),server=createServer(),issuer=await listen(server);
- const config={issuer,resource:issuer+'/mcp',allowLoopback:true,storeFile:':memory:',masterKey:randomBytes(32),auth:authOrigin,authIssuer:authOrigin,upstreamClient:'upstream-client',publishableKey:'synthetic-public',api:'https://personal-work-os-prod-production.up.railway.app'};
+ const config={studyContext:studyFixture?.config,issuer,resource:issuer+'/mcp',allowLoopback:true,storeFile:':memory:',masterKey:randomBytes(32),auth:authOrigin,authIssuer:authOrigin,upstreamClient:'upstream-client',publishableKey:'synthetic-public',api:'https://personal-work-os-prod-production.up.railway.app'};
  const store=new Store(':memory:',config.masterKey),upstream=new Upstream(config,store,{jwks:createLocalJWKSet({keys:[publicJwk]})});
  let reads=0,writes=0;
  const fetcher=async(url,options)=>{
   const u=new URL(url);
+  if(studyFixture&&(u.origin===studyFixture.config.teamOrigin||u.pathname.endsWith('/index-consent'))){
+   return studyFixture.fetch(u,options,{issuer,api:config.api,jwk:runtime.publicKey});
+  }
   if(u.origin!==config.api)throw Error('Unexpected test network');
   const token=options.headers.Authorization.slice(7);
   const body=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString());
@@ -159,6 +162,74 @@ async function setup(liveQueueOrigin){
  const mcp=(token,method='tools/list',params={},resource=config.resource)=>fetch(resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
  return {...runtime,config,issuer,register,flow,token,mcp,get reads(){return reads;},get writes(){return writes;},get refreshCount(){return refreshCount;},cleanup:async()=>{await close(server);await close(authServer);store.close();}};
 }
+
+test('study context and index consent use separate audiences, check owner and live grant',async()=>{
+ const readScope='orbit:read:study-context',consentScope='orbit:write:study-index-consent';
+ const relayToken='q'.repeat(48);
+ const query='합성 기억';
+ const valid={engine:'team-kafka/pgvector',status:'ok',vectorExecuted:true,fallbackUsed:false,requestId:A,
+  hits:[],previous:[{id:B,source:'pos'}],decisions:[],questions:[],proposals:[],experiences:[],
+  originalQuestions:[],nextSteps:[],sources:[B],candidateIds:[B],links:[],backlinks:[]};
+ let searches=0,decisions=0,relayResult=valid,revokedGrant;
+ const s=await setup(undefined,false,{config:{owner:A,relayToken,teamOrigin:'https://team.fixture.test'},
+  fetch:async(u,options,{issuer,api,jwk})=>{
+   assert.equal(options.redirect,'error');
+   if(u.origin==='https://team.fixture.test'){
+    assert.equal(u.pathname,'/api/study-relay/v1/search');
+    assert.equal(options.headers.Authorization,'Bearer '+relayToken);
+    assert.deepEqual(JSON.parse(options.body),{owner:A,query});
+    searches++;
+    if(revokedGrant)await (await s.provider.Grant.find(revokedGrant)).destroy();
+    return Response.json(relayResult);
+   }
+   assert.equal(u.pathname,'/api/study/learning-sessions/'+A+'/index-consent');
+   const proof=await jwtVerify(options.headers['X-Orbit-Study-Proof'],createLocalJWKSet({keys:[jwk]}),{issuer,audience:api});
+   assert.equal(proof.payload.scope,consentScope);
+   assert.equal(proof.payload.purpose,'orbit-study-index-consent-v1');
+   assert.equal(proof.payload.sub,A);
+   const {createHash}=await import('node:crypto');
+   assert.equal(proof.payload.request_hash,createHash('sha256').update('POST\n'+u.pathname+'\n'+options.body).digest('hex'));
+   decisions++;
+   return Response.json({sessionId:A,revision:2,indexConsent:true,consentRevision:1,effectiveSeconds:42});
+  }});
+ try{
+  const read=s.issuer+'/mcp/study-context',write=s.issuer+'/mcp/study-index-consent';
+  async function access(resource,scope){
+   const scopes='orbit:read '+scope;
+   const {body:client}=await s.register(undefined,scopes);
+   const flow=await s.flow(client,A,{resource,scope:scopes});
+   assert.ok(flow.callback?.searchParams.has('code'),flow.body);
+   const token=await s.token(client,flow.callback.searchParams.get('code'),flow.verifier,{resource});
+   assert.equal(token.status,200);
+   return token.body.access_token;
+  }
+  const readToken=await access(read,readScope),writeToken=await access(write,consentScope);
+  const listed=async(token,url)=>(await (await s.mcp(token,'tools/list',{},url)).json()).result.tools.map(t=>t.name);
+  assert.deepEqual(await listed(readToken,read),['study_resume_learning_context']);
+  assert.deepEqual(await listed(writeToken,write),['study_set_index_consent']);
+  assert.equal((await s.mcp(readToken,'tools/list',{},write)).status,401);
+  assert.equal((await s.mcp(readToken,'tools/list',{},s.config.resource)).status,401);
+  const {body:other}=await s.register(undefined,'orbit:read '+readScope);
+  const rejected=await s.flow(other,B,{resource:read,scope:'orbit:read '+readScope});
+  assert.ok(!rejected.callback?.searchParams.has('code'));
+  const search={name:'study_resume_learning_context',arguments:{query}};
+  const attempt=async(token,args,url)=>(await (await s.mcp(token,'tools/call',args,url)).json()).result;
+  assert.equal((await attempt(readToken,{...search,arguments:{query,owner:B}},read)).isError,true);
+  assert.equal(searches,0);
+  assert.deepEqual(JSON.parse((await attempt(readToken,search,read)).content[0].text),valid);
+  const consent={name:'study_set_index_consent',arguments:{sessionId:A,expectedRevision:2,approved:true}};
+  assert.equal((await attempt(readToken,consent,read)).isError,true);
+  assert.equal(decisions,0);
+  assert.equal(JSON.parse((await attempt(writeToken,consent,write)).content[0].text).approved,true);
+  assert.equal(decisions,1);
+  relayResult={...valid,candidateIds:[]};
+  assert.equal(JSON.parse((await attempt(readToken,search,read)).content[0].text).status,'unavailable');
+  relayResult=valid;
+  revokedGrant=JSON.parse(Buffer.from(readToken.split('.')[1],'base64url')).orbit_grant;
+  assert.equal((await attempt(readToken,search,read)).isError,true);
+  assert.equal((await s.mcp(readToken,'tools/list',{},read)).status,401);
+ }finally{await s.cleanup();}
+});
 
 test('integrated finish is listed but requires independent consent and calls the API once',async()=>{
  const s=await setup();
