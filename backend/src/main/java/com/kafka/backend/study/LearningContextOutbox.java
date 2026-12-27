@@ -58,7 +58,7 @@ class LearningContextOutbox {
         return enabled;
     }
 
-    private ObjectNode evidence(JsonNode summary, JsonNode confirmed, JsonNode narrative, JsonNode checkpoint) {
+    static ObjectNode evidence(JsonNode summary, JsonNode confirmed, JsonNode narrative, JsonNode checkpoint) {
         var selected = JSON.createObjectNode().put("title", summary.path("title").asString());
         selected.set("topics", summary.path("topics"));
         var items = selected.putArray("evidence");
@@ -91,7 +91,7 @@ class LearningContextOutbox {
         return selected;
     }
 
-    private ObjectNode append(ArrayNode items, String key, String kind, String text) {
+    private static ObjectNode append(ArrayNode items, String key, String kind, String text) {
         if (text.isBlank()) return null;
         return items.addObject().put("key", key).put("kind", kind).put("text", text);
     }

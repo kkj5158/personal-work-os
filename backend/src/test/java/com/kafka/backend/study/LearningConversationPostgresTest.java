@@ -82,6 +82,46 @@ class LearningConversationPostgresTest {
         for(String k:List.of("topics","keyTakeaways","userInsights","openQuestions"))s.putArray(k);return s;
     }
     ObjectNode finish(int rev){return cmd(rev).set("summary",summary());}
+    @Test void hostedConsentUsesExactOwnerAndRevisionWithoutMutatingLearningRecords() throws Exception {
+        db.execute(Files.readString(Path.of("src/main/resources/db/migration/V161__study_index_consent.sql")));
+        UUID session=start();
+        time.addAndGet(60);
+        var completed=commands.execute("complete",session,finish(1),false);
+        long version=completed.path("revision").asLong();
+        var approval=new StudyIndexConsentController(user::get,new LearningRecords(db),OWNER);
+        var feed=new HostedStudyIndexExport(db,OWNER,OTHER,"e".repeat(48),"m".repeat(48));
+        var extract=new org.springframework.mock.web.MockHttpServletRequest();
+        extract.addHeader("Authorization","Bearer "+"e".repeat(48));
+        extract.addHeader("X-Study-Device",OTHER.toString());
+        var stamp=new org.springframework.mock.web.MockHttpServletRequest();
+        stamp.addHeader("Authorization","Bearer "+"m".repeat(48));
+        stamp.addHeader("X-Study-Device",OTHER.toString());
+        var request=JSON.createObjectNode().put("expectedRevision",version).put("approved",true);
+        assertThat(feed.export(extract,null).getBody().path("events").isEmpty()).isTrue();
+        assertThat(feed.export(stamp,null).getStatusCode().value()).isEqualTo(403);
+        user.set(OTHER);
+        assertThatThrownBy(()->approval.decide(session,request)).isInstanceOf(StudyException.class);
+        user.set(OWNER);
+        var initial=feed.stamp(stamp).getBody();
+        assertThatThrownBy(()->approval.decide(session,request.deepCopy().put("expectedRevision",version+1)))
+            .isInstanceOf(StudyException.class);
+        var yes=approval.decide(session,request).getBody();
+        assertThat(approval.decide(session,request).getBody()).isEqualTo(yes);
+        assertThat(feed.stamp(stamp).getBody()).isNotEqualTo(initial);
+        var exported=feed.export(extract,null).getBody().path("events").get(0);
+        assertThat(exported.path("evidence").size()).isEqualTo(1);
+        assertThat(exported.path("revision").asLong()).isEqualTo(version);
+        assertThat(exported.has("original")).isFalse();
+        var no=approval.decide(session,request.deepCopy().put("approved",false)).getBody();
+        var withdrawn=feed.export(extract,null).getBody().path("events").get(0);
+        assertThat(no.path("consentRevision").asLong()).isEqualTo(2);
+        assertThat(withdrawn.path("deleted").asBoolean()).isTrue();
+        assertThat(withdrawn.has("evidence")).isFalse();
+        assertThat(withdrawn.path("sequence").asLong()).isGreaterThan(exported.path("sequence").asLong());
+        assertThat(read.detail(session).path("revision").asLong()).isEqualTo(version);
+        assertThat(read.detail(session).path("summary")).isEqualTo(completed.path("summary"));
+        assertThatThrownBy(()->approval.decide(session,request)).isInstanceOf(StudyException.class);
+    }
     final String secret="1".repeat(64);
     String challenge(UUID id,String token){return activity.challenge(id,JSON.createObjectNode().put("deviceHash",OrbitMoneyProofFilter.digest(token))).path("challenge").asString();}
     JsonNode bind(String challenge,String token){return activity.bind(token,JSON.createObjectNode().put("challenge",challenge));}
