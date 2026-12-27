@@ -109,9 +109,10 @@ class LearningCommands {
             if(!s.status().equals("COMPLETED") || s.deleted()!=action.equals("restore"))throw conflict();
             string(body,"reason",500);
             if(action.equals("update")){
-                fields(body,"operationKey","expectedRevision","summary","allocations","effectiveStart","effectiveEnd","reason","indexLearningContext","indexCheckpoint","indexDecisions");
+                fields(body,"operationKey","expectedRevision","summary","allocations","effectiveStart","effectiveEnd","reason","indexLearningContext","indexCheckpoint","indexDecisions","indexNarrative");
                 LearningContextOutbox.validateSelection(body);
-                require(body.has("summary")||body.has("allocations"));
+                require(body.has("summary") || body.has("allocations") ||
+                    body.has("indexLearningContext") && contextOutbox != null && contextOutbox.enabled());
                 require(body.has("allocations")||(!body.has("effectiveStart")&&!body.has("effectiveEnd")));
                 if(body.has("summary"))records.db.update("update study_learning_session set summary=?::jsonb,provenance='USER_EDITED' where id=? and owner_id=?",
                     summary(body.path("summary")).toString(),id,owner);
@@ -149,8 +150,8 @@ class LearningCommands {
             }
             case "complete","finish","cancel" -> {
                 boolean finish=action.equals("finish"), complete=!action.equals("cancel");
-                if(finish)fields(body,"operationKey","expectedRevision","summary","logText","indexLearningContext","indexCheckpoint","indexDecisions");
-                else if(complete) fields(body,"operationKey","expectedRevision","summary","indexLearningContext","indexCheckpoint","indexDecisions");
+                if(finish)fields(body,"operationKey","expectedRevision","summary","logText","indexLearningContext","indexCheckpoint","indexDecisions","indexNarrative");
+                else if(complete) fields(body,"operationKey","expectedRevision","summary","indexLearningContext","indexCheckpoint","indexDecisions","indexNarrative");
                 else fields(body,"operationKey","expectedRevision","reason");
                 if(complete) LearningContextOutbox.validateSelection(body);
                 if(!complete)string(body,"reason",500);

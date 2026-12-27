@@ -5,7 +5,7 @@ export const STUDY_LOG_WRITE='orbit:write:study-log';
 export const STUDY_MAP_READ='orbit:read:study-map', STUDY_MAP_PROPOSE='orbit:propose:study-map';
 export const studyLearningInstructions = [
     'For learning resumption, use study_resume_learning_context over the local TEAM vector connection. If the tool is absent or returns no context, report that state. Use study_get_learning_context only for an explicit POS ledger request.',
-    'Include indexLearningContext:true only when the owner approves using the selected session summary for future AI retrieval. Include only explicitly confirmed decisions in indexDecisions.',
+    'Include indexLearningContext:true only when the owner approves the selected record for future AI retrieval. Include only explicitly confirmed decisions in indexDecisions and any recorded, selected reasoning in indexNarrative. Use indexLearningContext:false on an exact approved correction to withdraw the existing consent.',
     'Use ORBIT study tools only for the study action the user requested. Starting, pausing, and reading do not finish a session or create a post or map draft.',
     'For an unqualified study wrap-up (e.g. "오늘 공부 마무리하자") when ledger, STUDY LOG and map intent is clear, confirm the current study session and use study_finish_learning for one atomic ledger-and-LOG save. Follow any narrower request: ledger only or no LOG uses study_complete_learning_session, and no map means no map calls. A requested map can also follow a ledger-only finish.',
     'Before proposing for a session, verify a confirmed completed session. If finish is uncertain, use study_get_current_learning_session with the original finish operationKey. Never start or finish again to recover a map failure.',
@@ -27,7 +27,8 @@ const summary=object({title:text(200),topics,summary:text(8000),keyTakeaways:top
     summaryCoverage:{type:'string',enum:['AVAILABLE_CONTEXT','PARTIAL_CONTEXT']}},
     ['title','topics','summary','keyTakeaways','userInsights','openQuestions','summaryCoverage']);
 const confirmedDecision=object({key:text(80),text:text(1000),supersedes:object({sessionId:uuid,key:text(80)},['sessionId','key'])},['key','text']);
-const indexSelection={indexLearningContext:{type:'boolean'},indexCheckpoint:{type:'boolean'},indexDecisions:array(confirmedDecision,10)};
+const indexNarrative=object({originalQuestion:text(1000),priorUnderstanding:text(1000),userExperience:text(1000),assistantProposal:text(1000)},[]);
+const indexSelection={indexLearningContext:{type:'boolean'},indexCheckpoint:{type:'boolean'},indexDecisions:array(confirmedDecision,10),indexNarrative};
 const allocations=array(object({date,effectiveSeconds:integer(0,86400)},['date','effectiveSeconds']),93,1);
 const span={effectiveStart:text(40),effectiveEnd:text(40),allocations};
 const cmd={operationKey:uuid}, target={sessionId:uuid,...cmd,expectedRevision:integer(1,Number.MAX_SAFE_INTEGER)};
@@ -78,7 +79,7 @@ export const studyTools=definitions.map(({method,path,scope,map,...tool})=>tool)
 export function validateStudy(name,args){
     const d=studyDefinition(name);if(!d)throw Error('VALIDATION');
     check(d.inputSchema,args);
-    if((args.indexDecisions || args.indexCheckpoint === true) && args.indexLearningContext !== true) throw Error('VALIDATION');
+    if((args.indexDecisions || args.indexNarrative || args.indexCheckpoint === true) && args.indexLearningContext !== true) throw Error('VALIDATION');
     if(name==='study_finish_learning'&&!args.logText.trim())throw Error('VALIDATION');
     if(name==='study_get_map_context'){
         const selected=Boolean(args.nodeId||args.draftId||args.coach===true);

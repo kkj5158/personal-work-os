@@ -40,7 +40,8 @@ class LearningContextOutbox {
         if (!explicit && previous.isEmpty()) return;
         boolean approved = explicit || !body.has("indexLearningContext") && !body.has("summary")
                 && previous.getFirst().approved();
-        JsonNode selected = explicit ? evidence(session.summary(), body.path("indexDecisions"), checkpoint)
+        JsonNode selected = explicit ? evidence(session.summary(), body.path("indexDecisions"),
+                body.path("indexNarrative"), checkpoint)
                 : previous.getFirst().document();
         db.update("""
             INSERT INTO study_learning_context_outbox VALUES (?,?,?,?,?::jsonb)
@@ -53,7 +54,11 @@ class LearningContextOutbox {
 
     private record Selection(boolean approved, JsonNode document) {}
 
-    private ObjectNode evidence(JsonNode summary, JsonNode confirmed, JsonNode checkpoint) {
+    boolean enabled() {
+        return enabled;
+    }
+
+    private ObjectNode evidence(JsonNode summary, JsonNode confirmed, JsonNode narrative, JsonNode checkpoint) {
         var selected = JSON.createObjectNode().put("title", summary.path("title").asString());
         selected.set("topics", summary.path("topics"));
         var items = selected.putArray("evidence");
@@ -62,6 +67,15 @@ class LearningContextOutbox {
         for (int i = 0; i < insights.size(); i++) {
             append(items, "insight-" + i, "summary", insights.get(i).asString(""));
         }
+        var takeaways = summary.path("keyTakeaways");
+        for (int i = 0; i < takeaways.size(); i++) {
+            append(items, "takeaway-" + i, "takeaway", takeaways.get(i).asString(""));
+        }
+        append(items, "next", "next", summary.path("nextStudyPoint").asString(""));
+        append(items, "original-question", "original_question", narrative.path("originalQuestion").asString(""));
+        append(items, "prior-understanding", "prior", narrative.path("priorUnderstanding").asString(""));
+        append(items, "user-experience", "experience", narrative.path("userExperience").asString(""));
+        append(items, "assistant-proposal", "proposal", narrative.path("assistantProposal").asString(""));
         var questions = summary.path("openQuestions");
         for (int i = 0; i < questions.size(); i++) {
             append(items, "question-" + i, "open", questions.get(i).asString(""));
@@ -89,6 +103,15 @@ class LearningContextOutbox {
         if (body.has("indexCheckpoint") && (!body.get("indexCheckpoint").isBoolean()
                 || body.get("indexCheckpoint").asBoolean() && !body.path("indexLearningContext").asBoolean(false))) {
             throw StudyException.invalid();
+        }
+        if (body.has("indexNarrative")) {
+            if (!body.path("indexLearningContext").asBoolean(false)) throw StudyException.invalid();
+            var narrative = body.get("indexNarrative");
+            String[] fields = {"originalQuestion", "priorUnderstanding", "userExperience", "assistantProposal"};
+            LearningInput.fields(narrative, fields);
+            for (String field : fields) {
+                if (narrative.has(field)) LearningInput.string(narrative, field, 1000);
+            }
         }
         if (!body.has("indexDecisions")) return;
         var decisions = body.get("indexDecisions");
