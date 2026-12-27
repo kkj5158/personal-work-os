@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.*;
     assignableTypes = {
       StudyController.class,
       LearningController.class,
+      StudyIndexConsentController.class,
       LearningActivityController.class,
       StudyEngineController.class,
       com.kafka.backend.study.map.StudyMapController.class,
