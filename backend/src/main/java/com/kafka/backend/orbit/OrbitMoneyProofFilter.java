@@ -35,10 +35,11 @@ public final class OrbitMoneyProofFilter extends OncePerRequestFilter {
   boolean diary=path.startsWith(com.kafka.backend.naverarchive.ArchiveRoutes.PREFIX+"/");
   boolean queue=path.startsWith(com.kafka.backend.workflow.attention.AttentionManagementRoutes.PREFIX);
   boolean read="GET".equals(method)||diary&&path.endsWith("/duplicate-check");
-  try{var p=decoder.decode(proof);var now=Instant.now();String scope=studyMap?(read?StudyMapRoutes.READ:StudyMapRoutes.PROPOSE):study?(read?"orbit:read:study":com.kafka.backend.study.LearningRoutes.finishesWithLog(method,path)?"orbit:write:study-log":"orbit:write:study"):queue?(read?"orbit:read":"orbit:write:work-queue"):diary?(read?"orbit:read:diary":"orbit:write:diary"):(read?"orbit:read":"orbit:write:money");
+  boolean indexConsent=com.kafka.backend.study.LearningRoutes.decidesIndexConsent(method,path);
+  try{var p=decoder.decode(proof);var now=Instant.now();String scope=studyMap?(read?StudyMapRoutes.READ:StudyMapRoutes.PROPOSE):indexConsent?"orbit:write:study-index-consent":study?(read?"orbit:read:study":com.kafka.backend.study.LearningRoutes.finishesWithLog(method,path)?"orbit:write:study-log":"orbit:write:study"):queue?(read?"orbit:read":"orbit:write:work-queue"):diary?(read?"orbit:read:diary":"orbit:write:diary"):(read?"orbit:read":"orbit:write:money");
    return issuer.equals(p.getIssuer().toString())&&p.getAudience().equals(List.of(audience))&&user.getName().equals(p.getSubject())
     &&Objects.equals(user.getTokenAttributes().get("client_id"),p.getClaimAsString("upstream_client"))
-    &&(studyMap?"orbit-study-map-v1":study?"orbit-study-v1":queue?"orbit-work-queue-v1":diary?"orbit-diary-v1":"orbit-money-v1").equals(p.getClaimAsString("purpose"))&&scope.equals(p.getClaimAsString("scope"))
+    &&(studyMap?"orbit-study-map-v1":indexConsent?"orbit-study-index-consent-v1":study?"orbit-study-v1":queue?"orbit-work-queue-v1":diary?"orbit-diary-v1":"orbit-money-v1").equals(p.getClaimAsString("purpose"))&&scope.equals(p.getClaimAsString("scope"))
     &&p.getIssuedAt()!=null&&p.getExpiresAt()!=null&&p.getIssuedAt().isAfter(now.minusSeconds(35))&&!p.getIssuedAt().isAfter(now.plusSeconds(2))&&p.getExpiresAt().isAfter(now)&&p.getExpiresAt().isBefore(p.getIssuedAt().plusSeconds(36))
     &&digest(user.getToken().getTokenValue()).equals(p.getClaimAsString("upstream_hash"))
     &&digest(method+"\n"+path+(query==null?"":"?"+query)+"\n"+body).equals(p.getClaimAsString("request_hash"))

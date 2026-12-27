@@ -22,7 +22,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-@EnabledIfEnvironmentVariable(named="STUDY_TEST_DB",matches="jdbc:postgresql://127\\.0\\.0\\.1:554(?:49|52)/postgres")
+@EnabledIfEnvironmentVariable(named="STUDY_TEST_DB",matches="jdbc:postgresql://127\\.0\\.0\\.1:554(?:(?:49|52)/postgres|83/tk_pos_study_regression)")
 @SpringBootTest(classes=LearningConversationPostgresTest.Config.class,properties={"spring.flyway.enabled=false","spring.jpa.hibernate.ddl-auto=none","spring.datasource.hikari.maximum-pool-size=4"})
 class LearningConversationPostgresTest {
     static final long T=Instant.parse("2026-10-31T14:59:40Z").getEpochSecond();
@@ -44,7 +44,7 @@ class LearningConversationPostgresTest {
     }
     @DynamicPropertySource static void props(DynamicPropertyRegistry p){
         p.add("spring.datasource.url",()->System.getenv("STUDY_TEST_DB")+"?currentSchema=learning_test,public");
-        p.add("spring.datasource.username",()->"study_test");p.add("spring.datasource.password",()->"");
+        p.add("spring.datasource.username",()->System.getenv().getOrDefault("STUDY_TEST_USER","study_test"));p.add("spring.datasource.password",()->System.getenv().getOrDefault("STUDY_TEST_PASSWORD",""));
     }
     @Autowired LearningCommands commands;
     @Autowired LearningQueries read;
@@ -82,6 +82,46 @@ class LearningConversationPostgresTest {
         for(String k:List.of("topics","keyTakeaways","userInsights","openQuestions"))s.putArray(k);return s;
     }
     ObjectNode finish(int rev){return cmd(rev).set("summary",summary());}
+    @Test void hostedConsentUsesExactOwnerAndRevisionWithoutMutatingLearningRecords() throws Exception {
+        db.execute(Files.readString(Path.of("src/main/resources/db/migration/V161__study_index_consent.sql")));
+        UUID session=start();
+        time.addAndGet(60);
+        var completed=commands.execute("complete",session,finish(1),false);
+        long version=completed.path("revision").asLong();
+        var approval=new StudyIndexConsentController(user::get,new LearningRecords(db),OWNER);
+        var feed=new HostedStudyIndexExport(db,OWNER,OTHER,"e".repeat(48),"m".repeat(48));
+        var extract=new org.springframework.mock.web.MockHttpServletRequest();
+        extract.addHeader("Authorization","Bearer "+"e".repeat(48));
+        extract.addHeader("X-Study-Device",OTHER.toString());
+        var stamp=new org.springframework.mock.web.MockHttpServletRequest();
+        stamp.addHeader("Authorization","Bearer "+"m".repeat(48));
+        stamp.addHeader("X-Study-Device",OTHER.toString());
+        var request=JSON.createObjectNode().put("expectedRevision",version).put("approved",true);
+        assertThat(feed.export(extract,null).getBody().path("events").isEmpty()).isTrue();
+        assertThat(feed.export(stamp,null).getStatusCode().value()).isEqualTo(403);
+        user.set(OTHER);
+        assertThatThrownBy(()->approval.decide(session,request)).isInstanceOf(StudyException.class);
+        user.set(OWNER);
+        var initial=feed.stamp(stamp).getBody();
+        assertThatThrownBy(()->approval.decide(session,request.deepCopy().put("expectedRevision",version+1)))
+            .isInstanceOf(StudyException.class);
+        var yes=approval.decide(session,request).getBody();
+        assertThat(approval.decide(session,request).getBody()).isEqualTo(yes);
+        assertThat(feed.stamp(stamp).getBody()).isNotEqualTo(initial);
+        var exported=feed.export(extract,null).getBody().path("events").get(0);
+        assertThat(exported.path("evidence").size()).isEqualTo(1);
+        assertThat(exported.path("revision").asLong()).isEqualTo(version);
+        assertThat(exported.has("original")).isFalse();
+        var no=approval.decide(session,request.deepCopy().put("approved",false)).getBody();
+        var withdrawn=feed.export(extract,null).getBody().path("events").get(0);
+        assertThat(no.path("consentRevision").asLong()).isEqualTo(2);
+        assertThat(withdrawn.path("deleted").asBoolean()).isTrue();
+        assertThat(withdrawn.has("evidence")).isFalse();
+        assertThat(withdrawn.path("sequence").asLong()).isGreaterThan(exported.path("sequence").asLong());
+        assertThat(read.detail(session).path("revision").asLong()).isEqualTo(version);
+        assertThat(read.detail(session).path("summary")).isEqualTo(completed.path("summary"));
+        assertThatThrownBy(()->approval.decide(session,request)).isInstanceOf(StudyException.class);
+    }
     final String secret="1".repeat(64);
     String challenge(UUID id,String token){return activity.challenge(id,JSON.createObjectNode().put("deviceHash",OrbitMoneyProofFilter.digest(token))).path("challenge").asString();}
     JsonNode bind(String challenge,String token){return activity.bind(token,JSON.createObjectNode().put("challenge",challenge));}
@@ -317,6 +357,43 @@ class LearningConversationPostgresTest {
         assertThat(rows("study_learning_session",owner)).isEqualTo(1);
         assertThat(db.queryForObject("select active_profile_id from public.log_workspaces where owner_id=?",UUID.class,owner)).isEqualTo(active);
         assertThat(db.queryForObject("select text from public.log_drafts where owner_id=? and profile_id=?",String.class,owner,study)).isEqualTo("preserved draft");
+    }
+
+
+    @Test void approvedContextOutboxSurvivesFinishReplayAndIndexFailures() throws Exception {
+        var local = new org.springframework.mock.env.MockEnvironment();
+        local.setActiveProfiles("dev");
+        var outbox = new LearningContextOutbox(db, true, local,
+            "jdbc:postgresql://127.0.0.1:55483/tk_pos_study_dev", "127.0.0.1");
+        db.execute(Files.readString(Path.of(
+            "src/main/resources/db/study-context/V2026122701__learning_context_outbox.sql")));
+        commands.setContextOutbox(outbox);
+        try {
+            UUID owner = syntheticOwner();
+            UUID study = profile("study");
+            selectStudy(study, 0);
+            UUID session = timer();
+            time.addAndGet(60);
+            var approved = finishWithLog(1).put("indexLearningContext", true);
+            approved.putArray("indexDecisions").addObject().put("key", "decision-owner")
+                .put("text", "Write the concept in one's own words.");
+            JsonNode receipt = commands.execute("finish", session, approved, true);
+            String pending = db.queryForObject(
+                "select selected::text from study_learning_context_outbox where owner_id=?",
+                String.class, owner);
+            assertThat(pending).contains("decision-owner").doesNotContain("Synthetic LOG");
+            // Index delivery is independent and no index acknowledgment is required to replay a receipt.
+            assertThat(commands.execute("finish", session, approved, true)).isEqualTo(receipt);
+            assertThat(rows("study_learning_context_outbox", owner)).isEqualTo(1);
+            assertThat(rows("study_learning_operation", owner)).isEqualTo(2);
+            assertThat(rows("study_learning_session", owner)).isEqualTo(1);
+            assertThat(rows("public.log_posts", owner)).isEqualTo(1);
+            assertThat(db.queryForObject(
+                "select selected::text from study_learning_context_outbox where owner_id=?",
+                String.class, owner)).isEqualTo(pending);
+        } finally {
+            commands.setContextOutbox(null);
+        }
     }
 
     @Test void timerRejectsInstantAndStaleAndStopsAccountingDuringPause(){
