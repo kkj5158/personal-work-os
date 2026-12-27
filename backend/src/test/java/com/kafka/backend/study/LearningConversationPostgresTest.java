@@ -22,7 +22,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-@EnabledIfEnvironmentVariable(named="STUDY_TEST_DB",matches="jdbc:postgresql://127\\.0\\.0\\.1:554(?:49|52)/postgres")
+@EnabledIfEnvironmentVariable(named="STUDY_TEST_DB",matches="jdbc:postgresql://127\\.0\\.0\\.1:554(?:(?:49|52)/postgres|83/tk_pos_study_regression)")
 @SpringBootTest(classes=LearningConversationPostgresTest.Config.class,properties={"spring.flyway.enabled=false","spring.jpa.hibernate.ddl-auto=none","spring.datasource.hikari.maximum-pool-size=4"})
 class LearningConversationPostgresTest {
     static final long T=Instant.parse("2026-10-31T14:59:40Z").getEpochSecond();
@@ -44,7 +44,7 @@ class LearningConversationPostgresTest {
     }
     @DynamicPropertySource static void props(DynamicPropertyRegistry p){
         p.add("spring.datasource.url",()->System.getenv("STUDY_TEST_DB")+"?currentSchema=learning_test,public");
-        p.add("spring.datasource.username",()->"study_test");p.add("spring.datasource.password",()->"");
+        p.add("spring.datasource.username",()->System.getenv().getOrDefault("STUDY_TEST_USER","study_test"));p.add("spring.datasource.password",()->System.getenv().getOrDefault("STUDY_TEST_PASSWORD",""));
     }
     @Autowired LearningCommands commands;
     @Autowired LearningQueries read;
@@ -317,6 +317,43 @@ class LearningConversationPostgresTest {
         assertThat(rows("study_learning_session",owner)).isEqualTo(1);
         assertThat(db.queryForObject("select active_profile_id from public.log_workspaces where owner_id=?",UUID.class,owner)).isEqualTo(active);
         assertThat(db.queryForObject("select text from public.log_drafts where owner_id=? and profile_id=?",String.class,owner,study)).isEqualTo("preserved draft");
+    }
+
+
+    @Test void approvedContextOutboxSurvivesFinishReplayAndIndexFailures() throws Exception {
+        var local = new org.springframework.mock.env.MockEnvironment();
+        local.setActiveProfiles("dev");
+        var outbox = new LearningContextOutbox(db, true, local,
+            "jdbc:postgresql://127.0.0.1:55483/tk_pos_study_dev", "127.0.0.1");
+        db.execute(Files.readString(Path.of(
+            "src/main/resources/db/study-context/V2026122701__learning_context_outbox.sql")));
+        commands.setContextOutbox(outbox);
+        try {
+            UUID owner = syntheticOwner();
+            UUID study = profile("study");
+            selectStudy(study, 0);
+            UUID session = timer();
+            time.addAndGet(60);
+            var approved = finishWithLog(1).put("indexLearningContext", true);
+            approved.putArray("indexDecisions").addObject().put("key", "decision-owner")
+                .put("text", "Write the concept in one's own words.");
+            JsonNode receipt = commands.execute("finish", session, approved, true);
+            String pending = db.queryForObject(
+                "select selected::text from study_learning_context_outbox where owner_id=?",
+                String.class, owner);
+            assertThat(pending).contains("decision-owner").doesNotContain("Synthetic LOG");
+            // Index delivery is independent and no index acknowledgment is required to replay a receipt.
+            assertThat(commands.execute("finish", session, approved, true)).isEqualTo(receipt);
+            assertThat(rows("study_learning_context_outbox", owner)).isEqualTo(1);
+            assertThat(rows("study_learning_operation", owner)).isEqualTo(2);
+            assertThat(rows("study_learning_session", owner)).isEqualTo(1);
+            assertThat(rows("public.log_posts", owner)).isEqualTo(1);
+            assertThat(db.queryForObject(
+                "select selected::text from study_learning_context_outbox where owner_id=?",
+                String.class, owner)).isEqualTo(pending);
+        } finally {
+            commands.setContextOutbox(null);
+        }
     }
 
     @Test void timerRejectsInstantAndStaleAndStopsAccountingDuringPause(){

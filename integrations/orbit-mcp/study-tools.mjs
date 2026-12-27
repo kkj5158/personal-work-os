@@ -4,6 +4,8 @@ export const STUDY_READ='orbit:read:study', STUDY_WRITE='orbit:write:study';
 export const STUDY_LOG_WRITE='orbit:write:study-log';
 export const STUDY_MAP_READ='orbit:read:study-map', STUDY_MAP_PROPOSE='orbit:propose:study-map';
 export const studyLearningInstructions = [
+    'For learning resumption, use study_resume_learning_context over the local TEAM vector connection. If the tool is absent or returns no context, report that state. Use study_get_learning_context only for an explicit POS ledger request.',
+    'Include indexLearningContext:true only when the owner approves using the selected session summary for future AI retrieval. Include only explicitly confirmed decisions in indexDecisions.',
     'Use ORBIT study tools only for the study action the user requested. Starting, pausing, and reading do not finish a session or create a post or map draft.',
     'For an unqualified study wrap-up (e.g. "오늘 공부 마무리하자") when ledger, STUDY LOG and map intent is clear, confirm the current study session and use study_finish_learning for one atomic ledger-and-LOG save. Follow any narrower request: ledger only or no LOG uses study_complete_learning_session, and no map means no map calls. A requested map can also follow a ledger-only finish.',
     'Before proposing for a session, verify a confirmed completed session. If finish is uncertain, use study_get_current_learning_session with the original finish operationKey. Never start or finish again to recover a map failure.',
@@ -24,6 +26,8 @@ const summary=object({title:text(200),topics,summary:text(8000),keyTakeaways:top
     openQuestions:topics,nextStudyPoint:{anyOf:[text(2000),{type:'null'}]},
     summaryCoverage:{type:'string',enum:['AVAILABLE_CONTEXT','PARTIAL_CONTEXT']}},
     ['title','topics','summary','keyTakeaways','userInsights','openQuestions','summaryCoverage']);
+const confirmedDecision=object({key:text(80),text:text(1000),supersedes:object({sessionId:uuid,key:text(80)},['sessionId','key'])},['key','text']);
+const indexSelection={indexLearningContext:{type:'boolean'},indexCheckpoint:{type:'boolean'},indexDecisions:array(confirmedDecision,10)};
 const allocations=array(object({date,effectiveSeconds:integer(0,86400)},['date','effectiveSeconds']),93,1);
 const span={effectiveStart:text(40),effectiveEnd:text(40),allocations};
 const cmd={operationKey:uuid}, target={sessionId:uuid,...cmd,expectedRevision:integer(1,Number.MAX_SAFE_INTEGER)};
@@ -44,16 +48,16 @@ function transition(name,suffix,extra={},required=[],description='',destructive=
 }
 transition('pause_learning_session','pause',{},[],'Manually pause collection accounting.');
 transition('resume_learning_session','resume',{},[],'Resume eligible collection after a manual pause.');
-transition('complete_learning_session','complete',{summary},['summary'],'Summarize visible dialogue and saved checkpoint. Attribute only actual user insights, mark partial context. Report success and coverage only from the frozen receipt.');
-transition('finish_learning','finish',{summary,logText:{...text(8000),minLength:1}},['summary','logText'],
+transition('complete_learning_session','complete',{summary,...indexSelection},['summary'],'Summarize visible dialogue and saved checkpoint. Attribute only actual user insights, mark partial context. Report success and coverage only from the frozen receipt.');
+transition('finish_learning','finish',{summary,...indexSelection,logText:{...text(8000),minLength:1}},['summary','logText'],
     'For an explicit study wrap-up including STUDY LOG, atomically complete one learning session and publish one plain text post in the owner-configured STUDY LOG. Requires separate STUDY LOG consent. Confirm sessionId, logPostId and effective time in the receipt. If wrap-up includes a study-map draft, after confirmed completion use study_get_map_context with sourceSessionId, search with study_search_map_nodes and propose only when no draft exists. Report the three outcomes separately.');
 transition('cancel_learning_session','cancel',{reason},['reason'],'Cancel one open session on explicit request.',true);
 transition('save_learning_checkpoint','checkpoints',{summary,lastQuestion:text(2000)},['summary'],'Save a partial summary at a meaningful transition or on request.');
-add('get_learning_context','GET','learning-context',{recentLimit:integer(0,10),topic:text(200)},[],'Read latest checkpoint and bounded recent summaries in a new chat. Unsaved dialogue is unavailable. Confirm which open session to continue in this chat.');
+add('get_learning_context','GET','learning-context',{recentLimit:integer(0,10),topic:text(200)},[],'Read the POS ledger only when the owner explicitly requests existing checkpoint or session records. For learning resumption use the TEAM vector-backed local tool study_resume_learning_context. If unavailable, report the limitation without using POS history as a substitute.');
 add('list_learning_sessions','GET',base,{from:date,to:date,cursor:text(80),limit:integer(1,50),includeDeleted:{type:'boolean'}},['from','to'],'Page effective records intersecting a half-open KST date range up to 93 days.');
 add('get_learning_session','GET',item,{sessionId:uuid},['sessionId'],'Read one exact session with original and effective time, summary, coverage and revisions.');
 add('get_learning_statistics','GET','statistics',{month:text(7),from:date,to:date},[],'Read daily and aggregate completed effective time. Supply a month or half-open KST range.');
-add('update_learning_session','PATCH',item,{...target,summary,...span,reason},[...Object.keys(target),'reason'],'Correct the exact approved summary or explicit bounded daily allocations and preserve originals.',true);
+add('update_learning_session','PATCH',item,{...target,summary,...indexSelection,...span,reason},[...Object.keys(target),'reason'],'Correct the exact approved summary or explicit bounded daily allocations and preserve originals.',true);
 add('create_manual_session','POST',base+'/manual',{...cmd,...span,reason,summary},['operationKey',...Object.keys(span),'reason','summary'],'Create one explicitly requested historical manual record, with UTC instants and KST allocations.');
 add('delete_learning_session','DELETE',item,{...target,reason},[...Object.keys(target),'reason'],'Soft-delete one exact completed record on explicit instruction.',true);
 transition('restore_learning_session','restore',{reason},['reason'],'Restore one explicitly identified deleted record after overlap checks.');
@@ -74,6 +78,7 @@ export const studyTools=definitions.map(({method,path,scope,map,...tool})=>tool)
 export function validateStudy(name,args){
     const d=studyDefinition(name);if(!d)throw Error('VALIDATION');
     check(d.inputSchema,args);
+    if((args.indexDecisions || args.indexCheckpoint === true) && args.indexLearningContext !== true) throw Error('VALIDATION');
     if(name==='study_finish_learning'&&!args.logText.trim())throw Error('VALIDATION');
     if(name==='study_get_map_context'){
         const selected=Boolean(args.nodeId||args.draftId||args.coach===true);

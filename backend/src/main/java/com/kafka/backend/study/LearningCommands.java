@@ -21,6 +21,9 @@ class LearningCommands {
     final CurrentUserProvider users;
     final Clock clock;
     final LogService log;
+    private LearningContextOutbox contextOutbox;
+
+    @Autowired(required=false) void setContextOutbox(LearningContextOutbox outbox) { this.contextOutbox = outbox; }
     @Autowired LearningCommands(LearningRecords r,CurrentUserProvider u,LogService log){this(r,u,log,Clock.systemUTC());}
     LearningCommands(LearningRecords r,CurrentUserProvider u,LogService log,Clock clock){
         records=r;users=u;this.log=log;this.clock=clock;
@@ -88,7 +91,10 @@ class LearningCommands {
             transition(owner,s,action,body,key,now,delegated);
             records.db.update("update study_learning_session set revision=revision+1 where id=? and owner_id=?",id,owner);
         }
-        var result=records.detail(owner,records.session(owner,id),now);
+        var saved = records.session(owner,id);
+        if (contextOutbox != null) contextOutbox.register(owner, saved, action, body,
+            body.path("indexCheckpoint").asBoolean(false) ? records.checkpoint(owner,id) : JSON.nullNode());
+        var result=records.detail(owner,saved,now);
         if(startDisposition!=null)result.put("startDisposition",startDisposition);
         result.put("receiptId",key.toString()).put("operationKey",key.toString());
         records.db.update("""
@@ -103,7 +109,8 @@ class LearningCommands {
             if(!s.status().equals("COMPLETED") || s.deleted()!=action.equals("restore"))throw conflict();
             string(body,"reason",500);
             if(action.equals("update")){
-                fields(body,"operationKey","expectedRevision","summary","allocations","effectiveStart","effectiveEnd","reason");
+                fields(body,"operationKey","expectedRevision","summary","allocations","effectiveStart","effectiveEnd","reason","indexLearningContext","indexCheckpoint","indexDecisions");
+                LearningContextOutbox.validateSelection(body);
                 require(body.has("summary")||body.has("allocations"));
                 require(body.has("allocations")||(!body.has("effectiveStart")&&!body.has("effectiveEnd")));
                 if(body.has("summary"))records.db.update("update study_learning_session set summary=?::jsonb,provenance='USER_EDITED' where id=? and owner_id=?",
@@ -142,8 +149,10 @@ class LearningCommands {
             }
             case "complete","finish","cancel" -> {
                 boolean finish=action.equals("finish"), complete=!action.equals("cancel");
-                if(finish)fields(body,"operationKey","expectedRevision","summary","logText");
-                else fields(body,"operationKey","expectedRevision",complete?"summary":"reason");
+                if(finish)fields(body,"operationKey","expectedRevision","summary","logText","indexLearningContext","indexCheckpoint","indexDecisions");
+                else if(complete) fields(body,"operationKey","expectedRevision","summary","indexLearningContext","indexCheckpoint","indexDecisions");
+                else fields(body,"operationKey","expectedRevision","reason");
+                if(complete) LearningContextOutbox.validateSelection(body);
                 if(!complete)string(body,"reason",500);
                 if(complete)complete(owner,s,body,key,now,delegated,finish);
                 endPause(owner,id,now);
