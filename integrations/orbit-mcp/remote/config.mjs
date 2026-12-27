@@ -11,7 +11,13 @@ export function configFromEnv(env=process.env){
  const queuePhaseOne=env.WQ_PHASE1_ENABLED==='true';
  const queueOrigin=env.WQ_POS_URL;
  if(queuePhaseOne && (!queueOrigin || !exactHttpsOrigin(queueOrigin)))throw Error('WQ_POS_HTTPS_ORIGIN_REQUIRED');
- return {...target,queuePhaseOne,queueOrigin:queuePhaseOne?queueOrigin:undefined,issuer:url.origin,resource:url.origin+'/mcp',authIssuer:env.POS_AUTH_ISSUER,upstreamClient:env.ORBIT_UPSTREAM_CLIENT_ID,publishableKey:env.POS_AUTH_PUBLISHABLE_KEY,masterKey:Buffer.from(env.ORBIT_MASTER_KEY,'hex'),storeFile:(env.ORBIT_DATA_DIR||'/data')+'/oauth.sqlite',port:Number(env.PORT||3000),allowLoopback:false};
+ const studyEnabled=env.ORBIT_STUDY_CONTEXT_ENABLED==='true';
+ const studyOwner=env.ORBIT_STUDY_CONTEXT_OWNER;
+ const relayToken=env.ORBIT_STUDY_RELAY_TOKEN;
+ if(studyEnabled&&(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(studyOwner)||!/^[A-Za-z0-9_-]{43,128}$/.test(relayToken)))throw Error('STUDY_CONTEXT_CONFIG_INVALID');
+ const teamOrigin=env.ORBIT_POS_ENV==='DEV'?'https://team-kafka-api-development.up.railway.app':'https://team-kafka-api-production.up.railway.app';
+ const studyContext=studyEnabled?{owner:studyOwner,relayToken,teamOrigin}:undefined;
+ return {...target,studyContext,queuePhaseOne,queueOrigin:queuePhaseOne?queueOrigin:undefined,issuer:url.origin,resource:url.origin+'/mcp',authIssuer:env.POS_AUTH_ISSUER,upstreamClient:env.ORBIT_UPSTREAM_CLIENT_ID,publishableKey:env.POS_AUTH_PUBLISHABLE_KEY,masterKey:Buffer.from(env.ORBIT_MASTER_KEY,'hex'),storeFile:(env.ORBIT_DATA_DIR||'/data')+'/oauth.sqlite',port:Number(env.PORT||3000),allowLoopback:false};
 }
 // Claude web/desktop/mobile connectors: Anthropic's single documented hosted callback.
 export const CLAUDE_HOSTED_CALLBACK='https://claude.ai/api/mcp/auth_callback';

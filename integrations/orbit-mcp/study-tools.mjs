@@ -4,6 +4,7 @@ export const STUDY_READ='orbit:read:study', STUDY_WRITE='orbit:write:study';
 export const STUDY_LOG_WRITE='orbit:write:study-log';
 export const STUDY_MAP_READ='orbit:read:study-map', STUDY_MAP_PROPOSE='orbit:propose:study-map';
 export const studyLearningInstructions = [
+    'Use the dedicated ORBIT Study Context connection for learning resumption. The ordinary POS history tool only reads explicitly requested ledger records. Do not substitute the ledger for an unavailable vector query.',
     'Use ORBIT study tools only for the study action the user requested. Starting, pausing, and reading do not finish a session or create a post or map draft.',
     'For an unqualified study wrap-up (e.g. "오늘 공부 마무리하자") when ledger, STUDY LOG and map intent is clear, confirm the current study session and use study_finish_learning for one atomic ledger-and-LOG save. Follow any narrower request: ledger only or no LOG uses study_complete_learning_session, and no map means no map calls. A requested map can also follow a ledger-only finish.',
     'Before proposing for a session, verify a confirmed completed session. If finish is uncertain, use study_get_current_learning_session with the original finish operationKey. Never start or finish again to recover a map failure.',
